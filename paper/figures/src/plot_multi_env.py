@@ -111,7 +111,9 @@ def main():
         ax_batch.set_title(f"{panel_labels[0][col]}  {vtitle} — Batch time (lower is better)", fontweight="bold", pad=5)
         ax_batch.set_xlim(-6, 310)
         ax_batch.set_xticks([0, 64, 128, 192, 256])
-        ax_batch.set_ylim(0, top(7.8 if verts == 2048 else 15.2, 0, verts))
+        batch_default = 7.8 if verts == 2048 else 15.2
+        batch_top = top(batch_default, 0, verts)
+        ax_batch.set_ylim(0, batch_top)
         ax_batch.set_xlabel("Independent worlds ($E$, linear)")
         ax_batch.grid(True, which="major", color=figstyle.GRID, linewidth=0.45)
 
@@ -126,7 +128,7 @@ def main():
             val = data[(mode, verts, 256)][0]
             ax_batch.annotate(
                 f"{val:.2f} ms",
-                xy=(256, val), xytext=(264, val + dy),
+                xy=(256, val), xytext=(264, val + dy * batch_top / batch_default),
                 ha="left", va="center", fontsize=6.3, color=color, fontweight=fw,
             )
 
@@ -137,7 +139,9 @@ def main():
         ax_tput.set_xticks(WORLDS)
         ax_tput.set_xticklabels([str(w) for w in WORLDS])
         ax_tput.minorticks_off()
-        ax_tput.set_ylim(0, top(140 if verts == 2048 else 112, 1, verts))
+        tput_default = 140 if verts == 2048 else 112
+        tput_top = top(tput_default, 1, verts)
+        ax_tput.set_ylim(0, tput_top)
         ax_tput.set_xlabel("Independent worlds ($E$, log$_2$ scale, up to 8 streams)")
         ax_tput.grid(True, which="major", color=figstyle.GRID, linewidth=0.45)
 
@@ -149,7 +153,7 @@ def main():
             val = data[(mode, verts, 256)][1]
             ax_tput.annotate(
                 f"{val:.1f}k",
-                xy=(256, val), xytext=(285, val + dy),
+                xy=(256, val), xytext=(285, val + dy * tput_top / tput_default),
                 ha="left", va="center", fontsize=6.3, color=color, fontweight=fw,
             )
 
