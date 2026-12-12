@@ -190,6 +190,8 @@ if(BUILD_TESTING)
     )
     add_test(NAME fcd-test-core COMMAND fcd-test-core)
 
+    # fcd_test_fail_grid_hash_alloc for fcd-test-cuda; script builds do not define it.
+    target_compile_definitions(FastCollisionCUDA PRIVATE FCD_TEST_HOOKS)
     add_executable(fcd-test-cuda
         ../tests/test_cuda.cpp
     )
