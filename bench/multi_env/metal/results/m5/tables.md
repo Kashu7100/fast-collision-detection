@@ -216,7 +216,7 @@ Sum = every buffer the engine holds plus the caller's arrays; sweep slope = (pea
 | 8,192 | bvh | 256 | 1 | 392.7 | 1.99 | 2 | 0.972 | 1468.3 | 811.6 | 705.6 |
 | 8,192 | bvh | 256 | 8 | 393.9 | 1.99 | 2 | 0.994 | 319.1 | 113.1 | 17750.4 |
 
-Overlap = Σ per-world GPU time / union of busy time. Times relative to the first encode call.
+Overlap = Σ per-world GPU time / union of busy time. Times relative to the first encode call. This pass can run faster than the timed rollouts (README, Findings), so its times describe it alone.
 
 ### Isolation spot check
 

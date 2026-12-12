@@ -71,11 +71,14 @@ Cells are world-steps/s (ms/world = 1 / throughput). Memory is peak sampled MiB 
   *single* queue matches eight queues (`cb-per-world`, e.g. meshlet at 256 × 2,048: 35.4k vs
   34.2k, against 18.0k for one command buffer). Sharing one encoder or encoding on eight CPU
   threads changes throughput by at most 3% at 256 worlds. Encoder timestamps, taken in a
-  separate pass, show at most two worlds' encoders on the GPU at any moment, with one queue or
-  eight; at 256 worlds and eight queues the GPU is busy 93–99% of the batch. The one-command-buffer case is also
-  sensitive to encoder setup: attaching those timestamps to every encoder made it 1.10–1.39×
-  faster over three rounds (`sampled` variant), while eight queues did not move. That points to
-  scheduling between consecutive encoders rather than to the GPU work itself.
+  separate pass after the timed rollouts, never show more than two worlds' encoders on the GPU at
+  once, with one queue or eight. That pass ran faster than the timed rollouts of the same process,
+  though. At 256 worlds (hash, meshlet and BVH8 profiled) it was 1.12–1.84× as fast with one
+  queue; with eight queues it was 1.25–1.27× as fast for STNC-Meshlet (6.0 vs 7.5 ms at 2,048
+  vertices) and 0.94–0.99× for hash and BVH8. Attaching the
+  same timestamps during the timed rollouts (`sampled` variant, three rounds) accounts for part of
+  it, 1.10–1.39× with one queue and nothing with eight. The rest is unexplained, so the timeline's
+  absolute times describe that pass, not the CSV rows.
 - **An interleaved encoding is the one batching change that raised throughput at 8 queues.**
   The `interleaved` prototype records each world's commands, then replays all worlds of a queue
   stage by stage into one encoder, with one barrier per stage instead of one per stage per
@@ -189,7 +192,8 @@ runner waits while other GPU benchmarks run and until `ioreg` reports the GPU be
 - **Input.** Identical to the CUDA sweep: two-layer shear from the shared generator, spacing
   0.6/63 m, gap 4.5 mm, radius 7.5 mm, side lengths 32 and 64 (2,048 and 8,192 vertices).
   World *i* starts at step *i* modulo 8. Mean VT/EE counts equal the CUDA CSV's at 80 of 108
-  points and are within 0.006% at the rest (ST-kNN, whose EE output varies run to run).
+  points and are within 0.006% at the rest (27 ST-kNN points, whose output varies run to run, and
+  the EE mean of one meshlet point).
 - **Batch.** Each step uploads positions into every world's shared-storage buffer, then
   starts the clock. With *Q* queues, world *i* goes to queue *i* mod *Q*. Each queue gets one
   command buffer per step with one concurrent compute encoder per world, and is committed as
@@ -224,9 +228,11 @@ runner waits while other GPU benchmarks run and until `ioreg` reports the GPU be
   binaries. In rounds 1–3 the desktop kept the GPU about 20% busy before each point
   (`util_before` in `extra.csv`); later rounds started from an idle GPU. A light GPU user from
   another project overlapped the first 40 points of round 1 (2,048 vertices up to 64 worlds) and
-  slowed its one-world batches up to 3×; the five-round medians at those points skip them.
+  slowed batches of 1 and 4 worlds by up to 3×; the five-round medians at those points skip those
+  rows. At 16 and 64 worlds round 1 was 0.69–1.15× the other rounds' median.
 - **Encoder timeline.** `--counters` runs one extra rollout after the timed ones with
-  stage-boundary timestamps on every encoder. It never feeds the CSV row. Sampling changed the
-  one-queue timing (see `sampled`), so the timeline describes the sampled pass.
+  stage-boundary timestamps on every encoder. It never feeds the CSV row. That pass ran up to
+  1.84× faster than the timed rollouts (see Findings), only partly because of the sampling, so its
+  times describe that pass.
 - **Sanity checks.** Every step checks the encode status (BVH8 amortized steps skip) and
   rejects empty or over-capacity counters for every timed world.

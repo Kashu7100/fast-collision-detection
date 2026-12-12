@@ -279,7 +279,8 @@ def profile(path):
         print(f"| {int(r['vertices']):,} | {r['mode']} | {r['worlds']} | {r['streams']} | {r['world_gpu_us']} | "
               f"{r['overlap']} | {r['max_concurrent']} | {r['busy_over_batch']} | {r['first_start_us']} | "
               f"{r['cb_encode_us'] or '–'} | {r['cb_commit_to_start_us'] or '–'} |")
-    print("\nOverlap = Σ per-world GPU time / union of busy time. Times relative to the first encode call.\n")
+    print("\nOverlap = Σ per-world GPU time / union of busy time. Times relative to the first encode call. "
+          "This pass can run faster than the timed rollouts (README, Findings), so its times describe it alone.\n")
 
 
 def check(path):

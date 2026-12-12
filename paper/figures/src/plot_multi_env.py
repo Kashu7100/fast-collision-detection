@@ -118,11 +118,14 @@ def main():
         ax_batch.grid(True, which="major", color=figstyle.GRID, linewidth=0.45)
 
         best_mode = "hash" if verts == 2048 else "meshlet"
-        best_col = "#be4e13" if best_mode == "hash" else "#007660"
+        if args.csv.resolve() != CSV_PATH.resolve():
+            # Another sweep: highlight its own fastest STNC mode at 256 worlds.
+            best_mode = max(("hash", "fast", "meshlet"), key=lambda m: data[(m, verts, 256)][1])
+        best_col = "#be4e13" if best_mode in ("hash", "fast") else "#007660"
 
         batch_offsets = {
-            2048: [("grid", 0.0, "#666666", "normal"), ("bvh", 0.15, "#165aab", "normal"), ("hash", -0.22, best_col, "bold")],
-            8192: [("grid", 0.0, "#666666", "normal"), ("bvh", 0.25, "#165aab", "normal"), ("meshlet", -0.35, best_col, "bold")],
+            2048: [("grid", 0.0, "#666666", "normal"), ("bvh", 0.15, "#165aab", "normal"), (best_mode, -0.22, best_col, "bold")],
+            8192: [("grid", 0.0, "#666666", "normal"), ("bvh", 0.25, "#165aab", "normal"), (best_mode, -0.35, best_col, "bold")],
         }
         for mode, dy, color, fw in batch_offsets[verts]:
             val = data[(mode, verts, 256)][0]
@@ -146,8 +149,8 @@ def main():
         ax_tput.grid(True, which="major", color=figstyle.GRID, linewidth=0.45)
 
         tput_offsets = {
-            2048: [("hash", 3.0, best_col, "bold"), ("bvh", 0.0, "#165aab", "normal"), ("grid", 0.0, "#666666", "normal")],
-            8192: [("meshlet", 3.5, best_col, "bold"), ("bvh", 0.0, "#165aab", "normal"), ("grid", 0.0, "#666666", "normal")],
+            2048: [(best_mode, 3.0, best_col, "bold"), ("bvh", 0.0, "#165aab", "normal"), ("grid", 0.0, "#666666", "normal")],
+            8192: [(best_mode, 3.5, best_col, "bold"), ("bvh", 0.0, "#165aab", "normal"), ("grid", 0.0, "#666666", "normal")],
         }
         for mode, dy, color, fw in tput_offsets[verts]:
             val = data[(mode, verts, 256)][1]
