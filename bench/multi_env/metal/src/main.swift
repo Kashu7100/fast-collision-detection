@@ -6,7 +6,8 @@
 //
 // STREAMS is the number of MTLCommandQueues. The CSV row on stdout has exactly the columns of
 // bench/multi_env/results.csv. Options:
-//   --variant V      queues (default) | shared-encoder | cb-per-world | threads | interleaved
+//   --variant V      queues (default) | shared-encoder | cb-per-world | threads | interleaved |
+//                    pass-descriptor | sampled
 //   --extra PATH     append a row with host/GPU timing splits to PATH
 //   --trace PATH     append one row per committed command buffer (timed steps) to PATH
 //   --counters PATH  sample GPU timestamps at each world's encoder boundaries (perturbs timing)
@@ -56,6 +57,10 @@ enum Variant: String {
     /// Prototype: worlds of a queue are recorded, then replayed into one encoder stage by stage,
     /// so the batch has one barrier per stage instead of one per stage per world.
     case interleaved
+    /// As `queues`, but each encoder comes from an MTLComputePassDescriptor (no sampling).
+    case passDescriptor = "pass-descriptor"
+    /// As `queues`, with stage-boundary timestamps on every encoder during the timed rollouts.
+    case sampled
 }
 
 struct Options {
@@ -274,7 +279,8 @@ func run() throws {
     engines.removeAll()
     var peak = device.currentAllocatedSize
 
-    let counterSampler = try opt.countersPath.map { _ in try EncoderTimestamps(device: device, encoders: worldCount) }
+    let counterSampler = (opt.countersPath != nil || opt.variant == .sampled)
+        ? try EncoderTimestamps(device: device, encoders: worldCount) : nil
     let interleaver = opt.variant == .interleaved ? Interleaver() : nil
 
     func upload(_ t: Int) {
@@ -293,7 +299,12 @@ func run() throws {
         var committed = [(queue: Int, worlds: Int, encStart: Double, encEnd: Double, cb: MTLCommandBuffer)]()
         let lock = NSLock()
         func encoder(_ cb: MTLCommandBuffer, world i: Int) -> MTLComputeCommandEncoder {
-            if sampleCounters, let s = counterSampler { return s.makeEncoder(cb, slot: i) }
+            if sampleCounters || opt.variant == .sampled, let s = counterSampler { return s.makeEncoder(cb, slot: i) }
+            if opt.variant == .passDescriptor {
+                let pd = MTLComputePassDescriptor()
+                pd.dispatchType = .concurrent
+                return cb.makeComputeCommandEncoder(descriptor: pd)!
+            }
             return cb.makeComputeCommandEncoder(dispatchType: .concurrent)!
         }
         func encodeQueue(_ q: Int) {
@@ -301,7 +312,7 @@ func run() throws {
             let cb = queues[q].makeCommandBuffer()!
             var any = false, count = 0
             switch opt.variant {
-            case .queues, .threads:
+            case .queues, .threads, .passDescriptor, .sampled:
                 for i in stride(from: q, to: worldCount, by: opt.streams) {
                     let enc = encoder(cb, world: i)
                     any = worlds[i].encode(enc) || any
