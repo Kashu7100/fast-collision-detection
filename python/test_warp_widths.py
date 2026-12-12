@@ -142,3 +142,21 @@ def test_retained_candidates(options):
     d._retained_vt.assign(proposals)
     d.reset()
     assert np.all(d._retained_vt.numpy() == -1)
+
+
+@pytest.mark.parametrize("k", [4, 8])
+def test_meshlet_mask_boundaries(k):
+    # Keep the rest order fixed, then move the last face of the first
+    # superbox and the only face of the next one into the query radius.
+    points, faces = layers(1025)
+    d = WarpMeshletCollisionDetector(points, faces, top_k=k, high_recall=True)
+    order = d.slot_faces.numpy()[:, 3]
+    query, last, tail = order[[0, 1023, 1024]]
+    points[:, 2] = 1.0
+    points[faces[query], 2] = 0.0
+    points[faces[last], 2] = .001
+    points[faces[tail], 2] = .003
+    vt, ee = d.detect(points)
+    for vertex in faces[query]:
+        assert set(vt[vt[:, 0] == vertex, 1]) == {last, tail}
+    assert len(np.unique(ee, axis=0)) == len(ee)
