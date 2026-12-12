@@ -1,13 +1,18 @@
 // Standalone reference benchmark for upstream GIPC Morton LBVH (KemengHuang/GPU_IPC, MPL-2.0).
 // Compiles directly against upstream GPU_IPC/mlbvh.cu and GPU_IPC/cuda_cub_wrappers.cu with ZERO
-// modifications to upstream code, running the exact 9 Suite v2 cloth self-collision trajectories.
+// modifications to upstream code, running the canonical Suite v3 cloth self-collision trajectories
+// from bench/scenes.hpp (the same scenes the FastCollision scoreboard harness runs).
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <functional>
+#include <map>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -17,317 +22,63 @@
 
 #include "mlbvh.cuh"
 
-struct Scenario {
-    std::string name;
-    std::vector<float> restPos;
-    std::vector<uint32_t> faces;
-    float queryRadius = 0.0075f;
-    int steps = 30;
-    std::function<std::vector<float>(int)> makeFrame;
+
+// Suite v3 benchmark scenes: canonical copy lives in bench/scenes.hpp (shared with the CUDA
+// scoreboard harness and, through warp_oracle.cpp, with python/bench_warp.py).
+#include "../../bench/scenes.hpp"
+
+// Edge numbering of the frozen oracle's scorer (`fcd-bench-cuda --score-pairs`), so the exported
+// EE pairs use the same edge indices the scorer compares against.
+#include "../../cuda/src/collision_mesh.hpp"
+
+// FCD-PR01 pair stream (format owned by cuda/bench/main.cpp): the eight magic bytes, then for
+// every scene, for every step, a u32 VT count followed by the VT (vertex, face) index arrays and
+// a u32 EE count followed by the EE (edge, edge) index arrays, and finally the scene's median GPU
+// ms/step as f64. Indices are in the scorer's space: faces in bench/scenes.hpp order, edges in
+// fcd::CollisionMesh order. One stream scores one detector configuration.
+static void writePairBlock(std::ofstream& out, const std::vector<uint32_t>& first,
+                           const std::vector<uint32_t>& second) {
+    const uint32_t count = static_cast<uint32_t>(first.size());
+    out.write(reinterpret_cast<const char*>(&count), sizeof(count));
+    if (!count) return;
+    out.write(reinterpret_cast<const char*>(first.data()), count * sizeof(uint32_t));
+    out.write(reinterpret_cast<const char*>(second.data()), count * sizeof(uint32_t));
+}
+
+static uint64_t packEdgeKey(uint32_t a, uint32_t b) {
+    return (static_cast<uint64_t>(std::min(a, b)) << 32) | std::max(a, b);
+}
+
+struct Options {
+    std::string pairsPath;
+    uint32_t pairCapacity = 0;  // 0 keeps the shipped default sizing
 };
 
-static std::pair<std::vector<float>, std::vector<uint32_t>> makeTwoLayerCloth(
-    int gridN, float size = 0.6f, float gap = 0.0045f
-) {
-    std::vector<float> pos;
-    std::vector<uint32_t> faces;
-    const int vertsPerLayer = gridN * gridN;
-    pos.reserve(static_cast<size_t>(vertsPerLayer) * 2 * 3);
-    faces.reserve(static_cast<size_t>(gridN - 1) * (gridN - 1) * 4 * 3);
-    for (int layer = 0; layer < 2; ++layer) {
-        const float yBase = static_cast<float>(layer) * gap;
-        for (int j = 0; j < gridN; ++j) {
-            for (int i = 0; i < gridN; ++i) {
-                const float u = static_cast<float>(i) / static_cast<float>(gridN - 1) - 0.5f;
-                const float v = static_cast<float>(j) / static_cast<float>(gridN - 1) - 0.5f;
-                pos.push_back(u * size);
-                pos.push_back(yBase);
-                pos.push_back(v * size);
-            }
-        }
-        const uint32_t vOff = static_cast<uint32_t>(layer * vertsPerLayer);
-        for (int j = 0; j < gridN - 1; ++j) {
-            for (int i = 0; i < gridN - 1; ++i) {
-                const uint32_t a = vOff + static_cast<uint32_t>(j * gridN + i);
-                const uint32_t b = a + 1u;
-                const uint32_t c = a + static_cast<uint32_t>(gridN);
-                const uint32_t d = c + 1u;
-                faces.insert(faces.end(), {a, c, b, b, c, d});
-            }
+static bool parseOptions(int argc, char** argv, Options& opt) {
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        const bool hasValue = (i + 1 < argc);
+        if (arg == "--pairs-out" && hasValue) {
+            opt.pairsPath = argv[++i];
+        } else if (arg == "--pair-capacity" && hasValue) {
+            opt.pairCapacity = static_cast<uint32_t>(std::strtoul(argv[++i], nullptr, 10));
+        } else {
+            std::fprintf(stderr, "ERROR: Unknown or incomplete option `%s`.\n", arg.c_str());
+            return false;
         }
     }
-    return {std::move(pos), std::move(faces)};
+    return true;
 }
 
-static std::pair<std::vector<float>, std::vector<uint32_t>> makeSingleLayerCloth(
-    int gridN, float size = 0.6f
-) {
-    std::vector<float> pos;
-    std::vector<uint32_t> faces;
-    pos.reserve(static_cast<size_t>(gridN) * gridN * 3);
-    faces.reserve(static_cast<size_t>(gridN - 1) * (gridN - 1) * 2 * 3);
-    for (int j = 0; j < gridN; ++j) {
-        for (int i = 0; i < gridN; ++i) {
-            const float u = static_cast<float>(i) / static_cast<float>(gridN - 1) - 0.5f;
-            const float v = static_cast<float>(j) / static_cast<float>(gridN - 1) - 0.5f;
-            pos.push_back(u * size);
-            pos.push_back(0.0f);
-            pos.push_back(v * size);
-        }
-    }
-    for (int j = 0; j < gridN - 1; ++j) {
-        for (int i = 0; i < gridN - 1; ++i) {
-            const uint32_t a = static_cast<uint32_t>(j * gridN + i);
-            const uint32_t b = a + 1u;
-            const uint32_t c = a + static_cast<uint32_t>(gridN);
-            const uint32_t d = c + 1u;
-            faces.insert(faces.end(), {a, c, b, b, c, d});
-        }
-    }
-    return {std::move(pos), std::move(faces)};
-}
-
-static std::vector<Scenario> makeScenarios() {
-    const float dt = 1.0f / 300.0f;
-    std::vector<Scenario> out;
-
-    // S1: 8K Two-Layer Shear
-    auto [r8, f8] = makeTwoLayerCloth(64, 0.6f, 0.0045f);
-    out.push_back(Scenario{
-        "8K Two-Layer Shear", r8, f8, 0.0075f, 30,
-        [r8, dt](int step) {
-            std::vector<float> p = r8;
-            const float t = static_cast<float>(step) * dt;
-            const int n = 64 * 64;
-            for (int layer = 0; layer < 2; ++layer) {
-                const float sign = (layer == 0) ? 1.0f : -1.0f;
-                for (int idx = 0; idx < n; ++idx) {
-                    const int v = layer * n + idx;
-                    const float x = r8[v * 3], z = r8[v * 3 + 2];
-                    p[v * 3 + 0] = x + sign * 0.15f * t;
-                    p[v * 3 + 1] = r8[v * 3 + 1] + 0.0032f * std::sin(12.0f * x + 18.0f * t * sign) * std::cos(10.0f * z);
-                    p[v * 3 + 2] = z + sign * 0.08f * std::sin(6.0f * t);
-                }
-            }
-            return p;
-        }
-    });
-
-    // S2: 8K Folding Impact
-    out.push_back(Scenario{
-        "8K Folding Impact", r8, f8, 0.0075f, 30,
-        [r8, dt](int step) {
-            std::vector<float> p = r8;
-            const float t = static_cast<float>(step) * dt;
-            const int n = 64 * 64;
-            const float drop = std::max(0.0f, 0.016f - 0.35f * t);
-            for (int idx = 0; idx < n; ++idx) {
-                const int v = n + idx;
-                const float x = r8[v * 3], z = r8[v * 3 + 2];
-                p[v * 3 + 1] = r8[v * 3 + 1] + drop + 0.0022f * std::sin(14.0f * x + 22.0f * t) * std::cos(10.0f * z);
-            }
-            return p;
-        }
-    });
-
-    // S3: 8K Single-Layer Fold
-    auto [rFold, fFold] = makeSingleLayerCloth(90, 0.6f);
-    out.push_back(Scenario{
-        "8K Single-Layer Fold", rFold, fFold, 0.0075f, 30,
-        [rFold, dt](int step) {
-            std::vector<float> p = rFold;
-            const float t = static_cast<float>(step) * dt;
-            const int vCnt = 90 * 90;
-            const float bendR = 0.0022f;
-            const float slide = 0.06f * std::sin(10.0f * t);
-            const float pi = 3.14159265358979323846f;
-            for (int v = 0; v < vCnt; ++v) {
-                const float x = rFold[v * 3], z = rFold[v * 3 + 2];
-                if (x < -bendR) {
-                    p[v * 3 + 0] = -x - bendR;
-                    p[v * 3 + 1] = 0.0f;
-                } else if (x <= bendR) {
-                    const float ang = ((x + bendR) / (2.0f * bendR)) * pi;
-                    p[v * 3 + 0] = -std::sin(ang) * bendR;
-                    p[v * 3 + 1] = (1.0f - std::cos(ang)) * bendR;
-                } else {
-                    p[v * 3 + 0] = (x - bendR) + slide;
-                    p[v * 3 + 1] = 2.0f * bendR + 0.0018f * std::sin(14.0f * x + 16.0f * t) * std::cos(10.0f * z);
-                }
-                p[v * 3 + 2] = z;
-            }
-            return p;
-        }
-    });
-
-    // S4: 8K Rotated Crossing
-    auto [rRotBase, fRot] = makeTwoLayerCloth(64, 0.42f, 0.0032f);
-    const float cosA = 0.70710678f, sinA = 0.70710678f;
-    const float cosB = 0.86602540f, sinB = 0.5f;
-    auto rotPoint = [cosA, sinA, cosB, sinB](float x, float y, float z, float& ox, float& oy, float& oz) {
-        const float x1 = x * cosA - y * sinA;
-        const float y1 = x * sinA + y * cosA;
-        const float y2 = y1 * cosB - z * sinB;
-        const float z2 = y1 * sinB + z * cosB;
-        ox = x1; oy = y2; oz = z2;
-    };
-    std::vector<float> rRot = rRotBase;
-    for (size_t v = 0; v < rRotBase.size() / 3; ++v) {
-        rotPoint(rRotBase[v * 3], rRotBase[v * 3 + 1], rRotBase[v * 3 + 2],
-                 rRot[v * 3], rRot[v * 3 + 1], rRot[v * 3 + 2]);
-    }
-    out.push_back(Scenario{
-        "8K Rotated Crossing", rRot, fRot, 0.0050f, 30,
-        [rRotBase, rRot, dt, rotPoint](int step) {
-            std::vector<float> p = rRot;
-            const float t = static_cast<float>(step) * dt;
-            const int n = 64 * 64;
-            for (int layer = 0; layer < 2; ++layer) {
-                const float sign = (layer == 0) ? 1.0f : -1.0f;
-                for (int idx = 0; idx < n; ++idx) {
-                    const int v = layer * n + idx;
-                    const float bx = rRotBase[v * 3], by = rRotBase[v * 3 + 1], bz = rRotBase[v * 3 + 2];
-                    const float lx = bx + sign * 0.24f * t;
-                    const float ly = by + 0.0022f * std::sin(18.0f * bx + 26.0f * t * sign) * std::cos(14.0f * bz);
-                    const float lz = bz - sign * 0.16f * t;
-                    rotPoint(lx, ly, lz, p[v * 3], p[v * 3 + 1], p[v * 3 + 2]);
-                }
-            }
-            return p;
-        }
-    });
-
-    // S5: 32K Two-Layer Shear
-    auto [r32, f32] = makeTwoLayerCloth(128, 0.6f, 0.0045f);
-    out.push_back(Scenario{
-        "32K Two-Layer Shear", r32, f32, 0.0075f, 25,
-        [r32, dt](int step) {
-            std::vector<float> p = r32;
-            const float t = static_cast<float>(step) * dt;
-            const int n = 128 * 128;
-            for (int layer = 0; layer < 2; ++layer) {
-                const float sign = (layer == 0) ? 1.0f : -1.0f;
-                for (int idx = 0; idx < n; ++idx) {
-                    const int v = layer * n + idx;
-                    const float x = r32[v * 3], z = r32[v * 3 + 2];
-                    p[v * 3 + 0] = x + sign * 0.15f * t;
-                    p[v * 3 + 1] = r32[v * 3 + 1] + 0.0032f * std::sin(12.0f * x + 18.0f * t * sign) * std::cos(10.0f * z);
-                    p[v * 3 + 2] = z + sign * 0.08f * std::sin(6.0f * t);
-                }
-            }
-            return p;
-        }
-    });
-
-    // S6: 32K Single-Layer Fold
-    auto [rFold32, fFold32] = makeSingleLayerCloth(180, 0.6f);
-    out.push_back(Scenario{
-        "32K Single-Layer Fold", rFold32, fFold32, 0.0075f, 25,
-        [rFold32, dt](int step) {
-            std::vector<float> p = rFold32;
-            const float t = static_cast<float>(step) * dt;
-            const int vCnt = 180 * 180;
-            const float bendR = 0.0022f;
-            const float slide = 0.06f * std::sin(10.0f * t);
-            const float pi = 3.14159265358979323846f;
-            for (int v = 0; v < vCnt; ++v) {
-                const float x = rFold32[v * 3], z = rFold32[v * 3 + 2];
-                if (x < -bendR) {
-                    p[v * 3 + 0] = -x - bendR;
-                    p[v * 3 + 1] = 0.0f;
-                } else if (x <= bendR) {
-                    const float ang = ((x + bendR) / (2.0f * bendR)) * pi;
-                    p[v * 3 + 0] = -std::sin(ang) * bendR;
-                    p[v * 3 + 1] = (1.0f - std::cos(ang)) * bendR;
-                } else {
-                    p[v * 3 + 0] = (x - bendR) + slide;
-                    p[v * 3 + 1] = 2.0f * bendR + 0.0018f * std::sin(14.0f * x + 16.0f * t) * std::cos(10.0f * z);
-                }
-                p[v * 3 + 2] = z;
-            }
-            return p;
-        }
-    });
-
-    // S7: 8K Tight Twist
-    out.push_back(Scenario{
-        "8K Tight Twist", rFold, fFold, 0.0075f, 30,
-        [rFold, dt](int step) {
-            std::vector<float> p = rFold;
-            const float t = static_cast<float>(step) * dt;
-            const int vCnt = 90 * 90;
-            const float twistRate = 14.0f * t;
-            for (int v = 0; v < vCnt; ++v) {
-                const float x = rFold[v * 3], z = rFold[v * 3 + 2];
-                const float u = (x + 0.3f) / 0.15f;
-                const int pleat = std::min(3, std::max(0, static_cast<int>(std::floor(u))));
-                const float frac = u - static_cast<float>(pleat);
-                const float localX = (((pleat & 1) == 0) ? (frac - 0.5f) : (0.5f - frac)) * 0.14f;
-                const float localY = (static_cast<float>(pleat) - 1.5f) * 0.0038f + 0.0012f * std::sin(20.0f * z + 15.0f * t);
-                const float ang = twistRate * (z / 0.3f);
-                const float c = std::cos(ang), s = std::sin(ang);
-                const float pinch = 1.0f - 0.18f * (1.0f - (z / 0.3f) * (z / 0.3f)) * std::min(1.0f, t * 10.0f);
-                p[v * 3 + 0] = (c * localX - s * localY) * pinch;
-                p[v * 3 + 1] = (s * localX + c * localY) * pinch;
-                p[v * 3 + 2] = z;
-            }
-            return p;
-        }
-    });
-
-    // S8: 8K Fast Flick
-    out.push_back(Scenario{
-        "8K Fast Flick", r8, f8, 0.0075f, 30,
-        [r8, dt](int step) {
-            std::vector<float> p = r8;
-            const float t = static_cast<float>(step) * dt;
-            const int n = 64 * 64;
-            for (int layer = 0; layer < 2; ++layer) {
-                const float sign = (layer == 0) ? 1.0f : -1.0f;
-                for (int idx = 0; idx < n; ++idx) {
-                    const int v = layer * n + idx;
-                    const float x = r8[v * 3], z = r8[v * 3 + 2];
-                    p[v * 3 + 0] = x + sign * 1.2f * t;
-                    p[v * 3 + 1] = r8[v * 3 + 1] + 0.0030f * std::sin(16.0f * x + 65.0f * t * sign) * std::cos(12.0f * z);
-                    p[v * 3 + 2] = z + sign * 0.45f * std::sin(28.0f * t);
-                }
-            }
-            return p;
-        }
-    });
-
-    // S9: Coarse X-Crossing
-    auto [rCoarse, fCoarse] = makeTwoLayerCloth(24, 0.6f, 0.0035f);
-    out.push_back(Scenario{
-        "Coarse X-Crossing", rCoarse, fCoarse, 0.0075f, 30,
-        [rCoarse, dt](int step) {
-            std::vector<float> p = rCoarse;
-            const float t = static_cast<float>(step) * dt;
-            const int n = 24 * 24;
-            const float c45 = 0.70710678f, s45 = 0.70710678f;
-            for (int layer = 0; layer < 2; ++layer) {
-                for (int idx = 0; idx < n; ++idx) {
-                    const int v = layer * n + idx;
-                    const float x = rCoarse[v * 3], z = rCoarse[v * 3 + 2];
-                    if (layer == 0) {
-                        p[v * 3 + 0] = x + 0.18f * t;
-                        p[v * 3 + 1] = rCoarse[v * 3 + 1] + 0.0016f * std::sin(10.0f * x + 16.0f * t);
-                        p[v * 3 + 2] = z;
-                    } else {
-                        const float rx = c45 * x - s45 * z;
-                        const float rz = s45 * x + c45 * z;
-                        p[v * 3 + 0] = rx - 0.18f * t;
-                        p[v * 3 + 1] = rCoarse[v * 3 + 1] + 0.0016f * std::cos(10.0f * rz - 16.0f * t);
-                        p[v * 3 + 2] = rz;
-                    }
-                }
-            }
-            return p;
-        }
-    });
-
-    return out;
-}
+struct PairStats {
+    std::string name;
+    uint32_t capacity = 0;
+    uint32_t maxEmitted = 0;
+    uint32_t maxOverflow = 0;
+    uint32_t lastVt = 0;
+    uint32_t lastEe = 0;
+    uint32_t unmapped = 0;
+};
 
 static std::vector<uint2> extractUniqueEdges(const std::vector<uint32_t>& faces) {
     std::vector<uint2> edges;
@@ -349,15 +100,35 @@ static std::vector<uint2> extractUniqueEdges(const std::vector<uint32_t>& faces)
     return edges;
 }
 
-int main() {
+int main(int argc, char** argv) {
+    Options opt;
+    if (!parseOptions(argc, argv, opt)) return 2;
+
+    const auto scenarios = makeScenarios();
+
+    // Upstream writes into fixed-capacity buffers and silently drops what does not fit, so the
+    // stream has to record how much was dropped for the recall numbers to be interpretable.
+    const bool capture = !opt.pairsPath.empty();
+    const bool reportPairs = capture || opt.pairCapacity != 0;
+    std::ofstream pairsOut;
+    if (capture) {
+        pairsOut.open(opt.pairsPath, std::ios::binary);
+        if (!pairsOut) {
+            std::fprintf(stderr, "ERROR: Cannot open pair stream `%s`.\n", opt.pairsPath.c_str());
+            return 2;
+        }
+        pairsOut.write("FCD-PR01", 8);
+    }
+    std::vector<PairStats> pairStats;
+
     cudaDeviceProp prop{};
     cudaGetDeviceProperties(&prop, 0);
     std::printf("# Upstream GIPC Morton LBVH Reference Benchmark (`%s`)\n", prop.name);
-    std::printf("Source: KemengHuang/GPU_IPC (`mlbvh.cu`, MPL-2.0, unmodified) | Suite v2 (9 scenes)\n\n");
+    std::printf("Source: KemengHuang/GPU_IPC (`mlbvh.cu`, MPL-2.0, unmodified) | Suite v3 (%zu scenes)\n\n",
+                scenarios.size());
     std::printf("| Scene | V / F / E | Construct ms | Query ms | Total ms/step | Emitted Pairs |\n");
     std::printf("|---|---:|---:|---:|---:|---:|\n");
 
-    const auto scenarios = makeScenarios();
     double sumConstruct = 0.0, sumQuery = 0.0, sumTotal = 0.0;
 
     cudaEvent_t ev0, ev1, ev2;
@@ -383,6 +154,20 @@ int main() {
         for (uint32_t i = 0; i < vCount; ++i) hSurfVerts[i] = i;
         std::vector<int> hBtype(vCount, 0);
 
+        // Scorer-space index maps: face vertex triple -> face id, edge endpoints -> edge id.
+        const fcd::CollisionMesh mesh(sc.restPos.data(), vCount, sc.faces.data(), fCount);
+        std::unordered_map<uint64_t, uint32_t> edgeIndex;
+        edgeIndex.reserve(static_cast<size_t>(mesh.edgeCount) * 2u);
+        for (uint32_t e = 0; e < mesh.edgeCount; ++e) {
+            edgeIndex.emplace(packEdgeKey(mesh.edges[e * 2 + 0], mesh.edges[e * 2 + 1]), e);
+        }
+        std::map<std::array<uint32_t, 3>, uint32_t> faceIndex;
+        for (uint32_t f = 0; f < fCount; ++f) {
+            std::array<uint32_t, 3> key{sc.faces[f * 3 + 0], sc.faces[f * 3 + 1], sc.faces[f * 3 + 2]};
+            std::sort(key.begin(), key.end());
+            faceIndex.emplace(key, f);
+        }
+
         // Precompute frames on host as double3 (upstream GIPC uses FP64)
         std::vector<std::vector<double3>> frames(sc.steps);
         for (int s = 0; s < sc.steps; ++s) {
@@ -400,7 +185,9 @@ int main() {
         uint2* dEdges = nullptr;
         uint32_t* dSurfVerts = nullptr;
         int* dBtype = nullptr;
-        const uint32_t pairCapacity = std::max<uint32_t>(4u * 1024u * 1024u, (vCount + eCount) * 32u);
+        const uint32_t pairCapacity = opt.pairCapacity != 0
+            ? opt.pairCapacity
+            : std::max<uint32_t>(4u * 1024u * 1024u, (vCount + eCount) * 32u);
         int4* dPairs = nullptr;
         int4* dCcdPairs = nullptr;
         int* dMatIdx = nullptr;
@@ -442,6 +229,11 @@ int main() {
         // Median of 3 full-trajectory runs (device-only timing, excluding host->device memcpy)
         double medConstruct[3], medQuery[3], medTotal[3];
         uint32_t lastPairs = 0;
+        PairStats stats;
+        stats.name = sc.name;
+        stats.capacity = pairCapacity;
+        std::vector<int4> hostPairs;
+        std::vector<uint32_t> vtV, vtF, ee0, ee1;
         for (int run = 0; run < 3; ++run) {
             double cSum = 0.0, qSum = 0.0;
             for (int s = 0; s < sc.steps; ++s) {
@@ -466,6 +258,48 @@ int main() {
                 if (run == 2 && s == sc.steps - 1) {
                     cudaMemcpy(&lastPairs, dCpNum, sizeof(uint32_t), cudaMemcpyDeviceToHost);
                 }
+
+                // Run 0 only, after the timed region: read the pairs back and map them into the
+                // scorer's index space. Upstream's CCD pair buffer carries the full primitive
+                // ids for both pair types: x < 0 marks a vertex--face pair (-vertex - 1), and four
+                // non-negative ids are the two edges' endpoints.
+                if (reportPairs && run == 0) {
+                    uint32_t counts[8] = {};
+                    cudaMemcpy(counts, dCpNum, sizeof(counts), cudaMemcpyDeviceToHost);
+                    const uint32_t emitted = counts[0];
+                    const uint32_t kept = std::min(emitted, pairCapacity);
+                    stats.maxEmitted = std::max(stats.maxEmitted, emitted);
+                    stats.maxOverflow = std::max(stats.maxOverflow, emitted - kept);
+
+                    hostPairs.resize(kept);
+                    if (kept) {
+                        cudaMemcpy(hostPairs.data(), dCcdPairs, kept * sizeof(int4), cudaMemcpyDeviceToHost);
+                    }
+                    vtV.clear(); vtF.clear(); ee0.clear(); ee1.clear();
+                    for (const int4 p : hostPairs) {
+                        if (p.x < 0) {
+                            std::array<uint32_t, 3> key{static_cast<uint32_t>(p.y), static_cast<uint32_t>(p.z),
+                                                        static_cast<uint32_t>(p.w)};
+                            std::sort(key.begin(), key.end());
+                            const auto it = faceIndex.find(key);
+                            if (it == faceIndex.end()) { ++stats.unmapped; continue; }
+                            vtV.push_back(static_cast<uint32_t>(-p.x - 1));
+                            vtF.push_back(it->second);
+                        } else {
+                            const auto a = edgeIndex.find(packEdgeKey(static_cast<uint32_t>(p.x), static_cast<uint32_t>(p.y)));
+                            const auto b = edgeIndex.find(packEdgeKey(static_cast<uint32_t>(p.z), static_cast<uint32_t>(p.w)));
+                            if (a == edgeIndex.end() || b == edgeIndex.end()) { ++stats.unmapped; continue; }
+                            ee0.push_back(std::min(a->second, b->second));
+                            ee1.push_back(std::max(a->second, b->second));
+                        }
+                    }
+                    stats.lastVt = static_cast<uint32_t>(vtV.size());
+                    stats.lastEe = static_cast<uint32_t>(ee0.size());
+                    if (capture) {
+                        writePairBlock(pairsOut, vtV, vtF);
+                        writePairBlock(pairsOut, ee0, ee1);
+                    }
+                }
             }
             medConstruct[run] = cSum / sc.steps;
             medQuery[run] = qSum / sc.steps;
@@ -478,6 +312,14 @@ int main() {
         sumConstruct += medConstruct[1];
         sumQuery += medQuery[1];
         sumTotal += medTotal[1];
+
+        if (reportPairs) {
+            if (capture) {
+                const double sceneMs = medTotal[1];
+                pairsOut.write(reinterpret_cast<const char*>(&sceneMs), sizeof(sceneMs));
+            }
+            pairStats.push_back(stats);
+        }
 
         std::printf("| %-21s | %uV / %uF / %uE | %8.3f | %8.3f | **%8.3f** | %u |\n",
                     sc.name.c_str(), vCount, fCount, eCount,
@@ -495,8 +337,28 @@ int main() {
         cudaFree(dCpNum);
     }
 
-    std::printf("\n**Sum GPU ms (9 scenes):** Construct = `%.3f ms`, Query = `%.3f ms`, **Total = `%.3f ms`**\n",
-                sumConstruct, sumQuery, sumTotal);
+    std::printf("\n**Sum GPU ms (%zu scenes):** Construct = `%.3f ms`, Query = `%.3f ms`, **Total = `%.3f ms`**\n",
+                scenarios.size(), sumConstruct, sumQuery, sumTotal);
+
+    if (reportPairs) {
+        std::printf("\n### Pair buffer accounting (upstream drops pairs past the capacity)\n");
+        std::printf("| Scene | Capacity | Max emitted | Max overflow | VT (last step) | EE (last step) | Unmapped |\n");
+        std::printf("|---|---:|---:|---:|---:|---:|---:|\n");
+        for (const auto& st : pairStats) {
+            std::printf("| %-21s | %u | %u | %u | %u | %u | %u |\n", st.name.c_str(), st.capacity,
+                        st.maxEmitted, st.maxOverflow, st.lastVt, st.lastEe, st.unmapped);
+        }
+        if (capture) {
+            pairsOut.close();
+            if (!pairsOut) {
+                std::fprintf(stderr, "ERROR: Failed to write pair stream `%s`.\n", opt.pairsPath.c_str());
+                return 2;
+            }
+            std::printf("\nPair stream written to `%s`; score it with "
+                        "`.build/cuda/fcd-bench-cuda --score-pairs %s --label \"GIPC LBVH\"`.\n",
+                        opt.pairsPath.c_str(), opt.pairsPath.c_str());
+        }
+    }
 
     cudaEventDestroy(ev0);
     cudaEventDestroy(ev1);

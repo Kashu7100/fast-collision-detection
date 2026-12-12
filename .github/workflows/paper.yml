@@ -1,0 +1,32 @@
+name: Build Paper PDF
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'paper/**'
+      - '.github/workflows/paper.yml'
+  pull_request:
+    paths:
+      - 'paper/**'
+      - '.github/workflows/paper.yml'
+
+jobs:
+  build-pdf:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile paper/main.tex with Tectonic
+        uses: wtfjoke/setup-tectonic@v3
+
+      - name: Build PDF
+        working-directory: paper
+        run: tectonic -X compile main.tex
+
+      - name: Upload compiled PDF artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: stnc-paper-pdf
+          path: paper/main.pdf
+          retention-days: 14

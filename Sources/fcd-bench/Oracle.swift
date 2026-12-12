@@ -74,7 +74,20 @@ enum ExactCpuOracle {
     }
 
     @inline(__always)
+    static func pointSegmentDistSq(_ p: SIMD3<Double>, _ a: SIMD3<Double>, _ b: SIMD3<Double>) -> Double {
+        let edge = b - a, offset = p - a
+        let lengthSq = simd_length_squared(edge)
+        if lengthSq == 0 { return simd_length_squared(offset) }
+        let t = min(1, max(0, simd_dot(offset, edge) / lengthSq))
+        return simd_length_squared(offset - t * edge)
+    }
+
+    @inline(__always)
     static func triDistSq(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, _ p: SIMD3<Float>) -> Float {
+        if a == b || b == c || c == a {
+            let end = a == c ? b : c
+            return Float(pointSegmentDistSq(SIMD3<Double>(p), SIMD3<Double>(a), SIMD3<Double>(end)))
+        }
         let ab = b - a, ac = c - a, ap = p - a
         let d1 = simd_dot(ab, ap), d2 = simd_dot(ac, ap)
         if d1 <= 0 && d2 <= 0 { return simd_length_squared(ap) }
@@ -104,27 +117,22 @@ enum ExactCpuOracle {
 
     @inline(__always)
     static func edgeDistSq(_ p1: SIMD3<Float>, _ q1: SIMD3<Float>, _ p2: SIMD3<Float>, _ q2: SIMD3<Float>) -> Float {
-        let d1 = q1 - p1, d2 = q2 - p2, r = p1 - p2
-        let a = simd_dot(d1, d1), e = simd_dot(d2, d2), f = simd_dot(d2, r)
-        var s: Float = 0, t: Float = 0
-        let eps: Float = 1e-12
-        if a <= eps && e <= eps { return simd_length_squared(r) }
-        if a <= eps {
-            t = min(max(f / max(e, eps), 0), 1)
-        } else {
-            let c = simd_dot(d1, r)
-            if e <= eps {
-                s = min(max(-c / max(a, eps), 0), 1)
-            } else {
-                let b = simd_dot(d1, d2)
-                let denom = a * e - b * b
-                s = (denom > 1e-12 * a * e) ? min(max((b * f - c * e) / denom, 0), 1) : 0
-                t = (b * s + f) / e
-                if t < 0 { t = 0; s = min(max(-c / a, 0), 1) }
-                else if t > 1 { t = 1; s = min(max((b - c) / a, 0), 1) }
+        let a = SIMD3<Double>(p1), b = SIMD3<Double>(q1)
+        let c = SIMD3<Double>(p2), d = SIMD3<Double>(q2)
+        let u = b - a, v = d - c, w = c - a
+        // Squaring the cross product avoids subtracting nearly equal squared dot products.
+        let normal = simd_cross(u, v), normalSq = simd_length_squared(normal)
+        if normalSq > 0 {
+            let s = simd_dot(simd_cross(w, v), normal)
+            let t = simd_dot(simd_cross(w, u), normal)
+            if s >= 0 && s <= normalSq && t >= 0 && t <= normalSq {
+                let height = simd_dot(w, normal)
+                return Float(height * height / normalSq)
             }
         }
-        return simd_length_squared((p1 + d1 * s) - (p2 + d2 * t))
+        // Parallel segments and minima outside either segment attain the minimum at an endpoint.
+        return Float(min(pointSegmentDistSq(a, c, d), pointSegmentDistSq(b, c, d),
+                         pointSegmentDistSq(c, a, b), pointSegmentDistSq(d, a, b)))
     }
 
     @inline(__always)
@@ -132,15 +140,10 @@ enum ExactCpuOracle {
         (Int64(x & 0x1FFFFF) << 42) | (Int64(y & 0x1FFFFF) << 21) | Int64(z & 0x1FFFFF)
     }
 
+    /// Whether v and target share a mesh edge. Uses every neighbour: mesh.vertAdj8 keeps only the first 8.
     @inline(__always)
-    static func is1Ring(_ adj8: [UInt32], _ v: Int, _ target: UInt32) -> Bool {
-        let base = v * 8
-        for k in 0..<8 {
-            let nb = adj8[base + k]
-            if nb == UInt32.max { return false }
-            if nb == target { return true }
-        }
-        return false
+    static func is1Ring(_ ring: [[UInt32]], _ v: Int, _ target: UInt32) -> Bool {
+        ring[v].contains(target)
     }
 
     /// Compute exact VT + EE ground truth on a single frame using an exact CPU 3D spatial hash.
@@ -153,6 +156,13 @@ enum ExactCpuOracle {
         let critR2 = (0.5 * r) * (0.5 * r)
         let cell = max(r * 1.5, mesh.avgEdgeLen * 1.5)
         let invCell = 1.0 / cell
+
+        var ring = [[UInt32]](repeating: [], count: vCount)
+        for e in 0..<eCount {
+            let a = mesh.edges[e * 2], b = mesh.edges[e * 2 + 1]
+            ring[Int(a)].append(b)
+            ring[Int(b)].append(a)
+        }
 
         // 1) Exact Face Hash (insert every cell overlapped by each triangle's AABB)
         var faceGrid = [Int64: [Int]]()
@@ -205,7 +215,7 @@ enum ExactCpuOracle {
                             let d2 = triDistSq(a, b, c, p)
                             if d2 >= r2 { continue }
                             // Match 1-ring exclusion with 2.4mm crease guard
-                            let isAdj = is1Ring(mesh.vertAdj8, v, f0) || is1Ring(mesh.vertAdj8, v, f1) || is1Ring(mesh.vertAdj8, v, f2)
+                            let isAdj = is1Ring(ring, v, f0) || is1Ring(ring, v, f1) || is1Ring(ring, v, f2)
                             if isAdj && d2 >= creaseR2 { continue }
                             hits.append((d2, UInt32(f)))
                         }
@@ -273,8 +283,8 @@ enum ExactCpuOracle {
                             let q0 = readV3(pos, Int(v0)), q1 = readV3(pos, Int(v1))
                             let d2 = edgeDistSq(p0, p1, q0, q1)
                             if d2 >= r2 { continue }
-                            let isAdj = is1Ring(mesh.vertAdj8, Int(u0), v0) || is1Ring(mesh.vertAdj8, Int(u0), v1) ||
-                                        is1Ring(mesh.vertAdj8, Int(u1), v0) || is1Ring(mesh.vertAdj8, Int(u1), v1)
+                            let isAdj = is1Ring(ring, Int(u0), v0) || is1Ring(ring, Int(u0), v1) ||
+                                        is1Ring(ring, Int(u1), v0) || is1Ring(ring, Int(u1), v1)
                             if isAdj && d2 >= creaseR2 { continue }
                             hits.append((d2, UInt32(o)))
                         }

@@ -9,6 +9,7 @@ public struct FcdConfigC {
     public var max_ee_pairs: UInt32
     public var hash_stride: UInt32
     public var bvh_stride: UInt32
+    public var meshlet_high_recall: UInt32
 }
 
 public struct FcdDetectStatsC {
@@ -31,7 +32,8 @@ public func fcd_default_config(_ backend: Int32, _ queryRadius: Float, _ outCfg:
         max_vt_pairs: 0,
         max_ee_pairs: 0,
         hash_stride: 2,
-        bvh_stride: 1
+        bvh_stride: 1,
+        meshlet_high_recall: 0
     ), as: FcdConfigC.self)
 }
 
@@ -50,6 +52,10 @@ public func fcd_create(
     }
     let posArr = Array(UnsafeBufferPointer(start: restPositions, count: Int(vertexCount) * 3))
     let faceArr = Array(UnsafeBufferPointer(start: faces, count: Int(faceCount) * 3))
+    // CollisionMesh traps on a face index past the vertex arrays; a C caller gets NULL instead.
+    guard CollisionMesh.facesAreInRange(faceArr, vertexCount: Int(vertexCount)) else { return nil }
+    // A NaN or infinite rest position has no place in the rest-pose orderings built next.
+    guard CollisionMesh.positionsAreFinite(posArr) else { return nil }
     let mesh = CollisionMesh(restPositions: posArr, faces: faceArr)
 
     var cfg = CollisionConfig()
@@ -61,6 +67,7 @@ public func fcd_create(
         cfg.maxEePairs = Int(c.max_ee_pairs)
         cfg.hashStride = Int(c.hash_stride)
         cfg.bvhStride = max(1, Int(c.bvh_stride))
+        cfg.meshletHighRecall = c.meshlet_high_recall != 0
     }
 
     guard let engine = try? FastCollisionEngine(device: device, mesh: mesh, config: cfg) else {
@@ -82,11 +89,56 @@ public func fcd_set_backend(_ ptr: UnsafeMutableRawPointer?, _ backend: Int32) {
     box.engine.config.backend = CollisionBackend(rawValue: backend) ?? .stKnn
 }
 
+@_cdecl("fcd_set_fast_budget")
+public func fcd_set_fast_budget(_ ptr: UnsafeMutableRawPointer?, _ enabled: Int32) {
+    guard let ptr = ptr else { return }
+    let box = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue()
+    box.engine.config.fastBudget = (enabled != 0)
+}
+
 @_cdecl("fcd_reset")
 public func fcd_reset(_ ptr: UnsafeMutableRawPointer?) {
     guard let ptr = ptr else { return }
     let box = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue()
     box.engine.reset()
+}
+
+@_cdecl("fcd_get_pair_capacity")
+public func fcd_get_pair_capacity(
+    _ ptr: UnsafeRawPointer?,
+    _ outMaxVt: UnsafeMutablePointer<UInt32>?,
+    _ outMaxEe: UnsafeMutablePointer<UInt32>?
+) {
+    guard let ptr = ptr else {
+        outMaxVt?.pointee = 0
+        outMaxEe?.pointee = 0
+        return
+    }
+    let box = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue()
+    outMaxVt?.pointee = UInt32(box.engine.maxVtPairs)
+    outMaxEe?.pointee = UInt32(box.engine.maxEePairs)
+}
+
+@_cdecl("fcd_get_found_counts")
+public func fcd_get_found_counts(
+    _ ptr: UnsafeRawPointer?,
+    _ outFoundVt: UnsafeMutablePointer<UInt32>?,
+    _ outFoundEe: UnsafeMutablePointer<UInt32>?
+) {
+    let engine = ptr.map { Unmanaged<FcdBox>.fromOpaque($0).takeUnretainedValue().engine }
+    outFoundVt?.pointee = UInt32(engine?.lastFoundVtCount ?? 0)
+    outFoundEe?.pointee = UInt32(engine?.lastFoundEeCount ?? 0)
+}
+
+@_cdecl("fcd_get_result_capacity")
+public func fcd_get_result_capacity(
+    _ ptr: UnsafeRawPointer?,
+    _ outMaxVt: UnsafeMutablePointer<UInt32>?,
+    _ outMaxEe: UnsafeMutablePointer<UInt32>?
+) {
+    let engine = ptr.map { Unmanaged<FcdBox>.fromOpaque($0).takeUnretainedValue().engine }
+    outMaxVt?.pointee = UInt32(engine?.resultVtCapacity ?? 0)
+    outMaxEe?.pointee = UInt32(engine?.resultEeCapacity ?? 0)
 }
 
 @_cdecl("fcd_edge_count")
@@ -119,6 +171,25 @@ public func fcd_detect(
     _ outEe1: UnsafeMutablePointer<UInt32>?,
     _ outStatsRaw: UnsafeMutableRawPointer?
 ) -> Int32 {
+    guard let ptr else { return -1 }
+    let engine = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue().engine
+    return fcd_detect_sized(ptr, positions, queryRadius, outVtV, outVtF, outEe0, outEe1,
+                            UInt32(engine.maxVtPairs), UInt32(engine.maxEePairs), outStatsRaw)
+}
+
+@_cdecl("fcd_detect_sized")
+public func fcd_detect_sized(
+    _ ptr: UnsafeMutableRawPointer?,
+    _ positions: UnsafePointer<Float>?,
+    _ queryRadius: Float,
+    _ outVtV: UnsafeMutablePointer<UInt32>?,
+    _ outVtF: UnsafeMutablePointer<UInt32>?,
+    _ outEe0: UnsafeMutablePointer<UInt32>?,
+    _ outEe1: UnsafeMutablePointer<UInt32>?,
+    _ vtCapacity: UInt32,
+    _ eeCapacity: UInt32,
+    _ outStatsRaw: UnsafeMutableRawPointer?
+) -> Int32 {
     guard let ptr = ptr, let positions = positions else { return -1 }
     let box = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue()
     let qR = queryRadius > 0 ? queryRadius : box.engine.config.queryRadius
@@ -128,7 +199,9 @@ public func fcd_detect(
         outVtV: outVtV,
         outVtF: outVtF,
         outEe0: outEe0,
-        outEe1: outEe1
+        outEe1: outEe1,
+        vtOutputCapacity: Int(vtCapacity),
+        eeOutputCapacity: Int(eeCapacity)
     )
     if let raw = outStatsRaw {
         raw.storeBytes(of: FcdDetectStatsC(

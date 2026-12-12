@@ -35,4 +35,36 @@ final class BackendSwitchTests: XCTestCase {
             }
         }
     }
+
+    func testSwitchingToMeshletKnnBuildsLazilyAndHandlesRadiusChange() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires a Metal device") }
+        // Two parallel triangles separated by 4mm: vertex 3 sits directly over face 0, and edges cross.
+        let positions: [Float] = [
+            0.000, 0.000, 0.000,   0.040, 0.000, 0.000,   0.000, 0.040, 0.000,
+            0.005, 0.005, 0.004,   0.045, 0.005, 0.004,   0.005, 0.045, 0.004,
+        ]
+        let faces: [UInt32] = [0, 1, 2, 3, 4, 5]
+        let mesh = CollisionMesh(restPositions: positions, faces: faces)
+
+        let config = CollisionConfig(backend: .stKnn, queryRadius: 0.003, maxVtPairs: 64, maxEePairs: 64)
+        let engine = try FastCollisionEngine(device: device, mesh: mesh, config: config)
+        for initialBackend: CollisionBackend in [.stKnn, .gridHash] {
+            engine.config.backend = initialBackend
+            _ = engine.detect(positions: positions)
+            engine.reset()
+            engine.config.backend = .meshletKnn
+
+            // At 3mm radius, the 4mm-separated triangles have no contacts.
+            let miss = engine.detect(positions: positions, queryRadius: 0.003)
+            XCTAssertTrue(miss.vtV.isEmpty)
+            XCTAssertTrue(miss.ee0.isEmpty)
+
+            // At 7.5mm both VT and EE contacts appear, on the discovery step and the following reuse step.
+            for _ in 0..<2 {
+                let hit = engine.detect(positions: positions, queryRadius: 0.0075)
+                XCTAssertTrue(zip(hit.vtV, hit.vtF).contains { $0 == 3 && $1 == 0 })
+                XCTAssertFalse(hit.ee0.isEmpty)
+            }
+        }
+    }
 }

@@ -4,34 +4,43 @@
 #include <cuda_runtime.h>
 #include <cuda_fp16.h>
 
+#include "fcd_params.h"
+#include "fcd_gpu_common.h"
+
 namespace fcd {
 
-static constexpr uint32_t INVALID_ID = 0xffffffffu;
-static constexpr uint32_t CAND_STRIDE = 4u;
-static constexpr uint32_t CAND_K = 4u;
-static constexpr uint32_t HASH_SLOTS_VT = 8u;
-static constexpr float LOCAL_CREASE_R2 = 0.0024f * 0.0024f;
+static constexpr uint32_t INVALID_ID = FCD_INVALID_ID;
+#ifndef FCD_ST_KNN_SLOTS
+#define FCD_ST_KNN_SLOTS FCD_CAND_K
+#endif
+static_assert(FCD_ST_KNN_SLOTS == 4 || FCD_ST_KNN_SLOTS == 8,
+              "CUDA ST-KNN supports four or eight slots");
+static constexpr uint32_t CAND_STRIDE = FCD_ST_KNN_SLOTS;
+static constexpr uint32_t HASH_SLOTS_VT = FCD_HASH_SLOTS_VT;
+static constexpr float LOCAL_CREASE_R2 = FCD_LOCAL_CREASE_R2;
 
-struct StCudaParams {
-    uint32_t vertexCount;
-    uint32_t faceCount;
-    uint32_t edgeCount;
-    uint32_t maxVtPairs;
-    uint32_t maxEePairs;
-    uint32_t hashBuckets;
-    uint32_t hashMask;
-    uint32_t detectCount;
-    uint32_t edgeProbePhase;
-    float queryRadius;
-    float invHashCell;      // 1.0f / max(queryRadius * 0.75f + avgEdgeLen * 0.65f, avgEdgeLen)
-    uint32_t doHash;        // 0 = off-hash (check doHashFlag), 1 = hash (stride=1), 2 = hash + save prevPos (stride>1)
-};
+#ifdef FCD_EE_BOTH_SIDES
+static constexpr bool EE_BOTH_SIDES = true;
+#else
+static constexpr bool EE_BOTH_SIDES = false;
+#endif
 
-struct alignas(16) BvhBounds {
-    float loX, loY, loZ, _pad0;
-    float hiX, hiY, hiZ, _pad1;
+#ifdef FCD_SPLIT
+struct StCudaParams : FcdStParams {
+    const uint32_t* bodyIds;
+    bool external;
 };
-static_assert(sizeof(BvhBounds) == 32, "BvhBounds must be 32 bytes");
+#else
+using StCudaParams = FcdStParams;
+#endif
+using StFaceGeo = FcdStFaceGeo;
+using StEdgeGeo = FcdStEdgeGeo;
+using Bvh8CudaParams = FcdBvh8Params;
+using Bvh8UpperParams = FcdBvh8UpperParams;
+
+// Keep 16-byte alignment for vectorized 128-bit GPU scratch loads/stores (`LDG.E.128`).
+struct alignas(16) BvhBounds : FcdBvhBounds {};
+static_assert(sizeof(BvhBounds) == 32 && alignof(BvhBounds) == 16, "BvhBounds must be 32 bytes, 16-byte aligned");
 
 struct alignas(16) Bvh8Node {
     __half2 minX[4];
@@ -43,60 +52,27 @@ struct alignas(16) Bvh8Node {
 };
 static_assert(sizeof(Bvh8Node) == 96, "Bvh8Node must be 96 bytes");
 
-struct Bvh8CudaParams {
-    uint32_t vertexCount;
-    uint32_t primCount;
-    uint32_t numLevels;
-    uint32_t maxPairs;
-    float queryRadius;
-    float queryRadiusSq;
-    float predictScale;
-    uint32_t levelOffset[8];
-    uint32_t levelCount[8];
-};
-
-struct Bvh8UpperParams {
-    uint32_t startLevel;
-    uint32_t faceInCount;
-    uint32_t edgeInCount;
-    uint32_t faceTgCount;
-};
-
-// ---------- Device vector helpers ----------
-__device__ __forceinline__ float3 f3_add(float3 a, float3 b) { return make_float3(a.x + b.x, a.y + b.y, a.z + b.z); }
-__device__ __forceinline__ float3 f3_sub(float3 a, float3 b) { return make_float3(a.x - b.x, a.y - b.y, a.z - b.z); }
-__device__ __forceinline__ float3 f3_mul(float3 a, float s)  { return make_float3(a.x * s, a.y * s, a.z * s); }
-__device__ __forceinline__ float3 f3_fma(float3 a, float s, float3 b) {
-    return make_float3(fmaf(a.x, s, b.x), fmaf(a.y, s, b.y), fmaf(a.z, s, b.z));
-}
-__device__ __forceinline__ float3 f3_min(float3 a, float3 b) { return make_float3(fminf(a.x, b.x), fminf(a.y, b.y), fminf(a.z, b.z)); }
-__device__ __forceinline__ float3 f3_max(float3 a, float3 b) { return make_float3(fmaxf(a.x, b.x), fmaxf(a.y, b.y), fmaxf(a.z, b.z)); }
-__device__ __forceinline__ float  f3_dot(float3 a, float3 b) { return fmaf(a.x, b.x, fmaf(a.y, b.y, a.z * b.z)); }
-__device__ __forceinline__ float3 f3_cross(float3 a, float3 b) {
-    return make_float3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x);
-}
+// ---------- Device vector helpers (delegate to shared fcd_gpu_common.h) ----------
+__device__ __forceinline__ float3 f3_add(float3 a, float3 b) { return FcdF3(a) + FcdF3(b); }
+__device__ __forceinline__ float3 f3_sub(float3 a, float3 b) { return FcdF3(a) - FcdF3(b); }
+__device__ __forceinline__ float3 f3_mul(float3 a, float s)  { return FcdF3(a) * s; }
+__device__ __forceinline__ float3 f3_fma(float3 a, float s, float3 b) { return fcd_fma3(a, s, b); }
+__device__ __forceinline__ float3 f3_min(float3 a, float3 b) { return fcd_min3(a, b); }
+__device__ __forceinline__ float3 f3_max(float3 a, float3 b) { return fcd_max3(a, b); }
+__device__ __forceinline__ float  f3_dot(float3 a, float3 b) { return fcd_dot(a, b); }
+__device__ __forceinline__ float3 f3_cross(float3 a, float3 b) { return fcd_cross(a, b); }
+__device__ __forceinline__ float  clamp01(float x) { return fcd_clamp01(x); }
 __device__ __forceinline__ float3 readV3(const float* __restrict__ arr, uint32_t idx) {
     const uint32_t o = idx * 3u;
     return make_float3(__ldg(arr + o), __ldg(arr + o + 1u), __ldg(arr + o + 2u));
 }
-__device__ __forceinline__ float clamp01(float x) {
-    return fminf(1.0f, fmaxf(0.0f, x));
-}
 
-// Coincident corners reduce a face to one segment (or a point).
-__device__ __forceinline__ bool collapsedTriDistSq(float3 a, float3 b, float3 c, float3 p, float& distSq) {
-    const bool abCollapsed = a.x == b.x && a.y == b.y && a.z == b.z;
-    const bool acCollapsed = a.x == c.x && a.y == c.y && a.z == c.z;
-    const bool bcCollapsed = b.x == c.x && b.y == c.y && b.z == c.z;
-    if (!abCollapsed && !acCollapsed && !bcCollapsed) return false;
-
-    const float3 edge = f3_sub(abCollapsed ? c : b, a);
-    const float3 ap = f3_sub(p, a);
-    const float lenSq = f3_dot(edge, edge);
-    const float t = lenSq > 0.0f ? clamp01(f3_dot(ap, edge) / lenSq) : 0.0f;
-    const float3 diff = f3_fma(edge, -t, ap);
-    distSq = f3_dot(diff, diff);
-    return true;
+// True if any component is NaN or Inf. Apply it to loaded values: fast math may assume
+// that computed values are finite.
+__device__ __forceinline__ bool f3_non_finite(float3 a) {
+    const uint32_t e = 0x7f800000u;
+    return ((__float_as_uint(a.x) & e) == e) | ((__float_as_uint(a.y) & e) == e) |
+           ((__float_as_uint(a.z) & e) == e);
 }
 
 // Warp-level prefix-sum compaction (requires full 32-lane warp arrival; blockDim.x must be a multiple of 32).
@@ -125,23 +101,54 @@ __device__ __forceinline__ void warpReserveSlots(
 }
 
 // ---------- Kernel launchers ----------
+// Is vertex in the vertAdjFull row (r0, r1)? With RingMore, an overflow marker in slot 7 is followed.
+template <bool RingMore>
+__device__ __forceinline__ bool fcdRingHas(uint32_t vertex, uint4 r0, uint4 r1, const uint4* __restrict__ table) {
+    if (vertex == r0.x || vertex == r0.y || vertex == r0.z || vertex == r0.w
+        || vertex == r1.x || vertex == r1.y || vertex == r1.z || vertex == r1.w) return true;
+    if (!RingMore || r1.w == INVALID_ID || (r1.w & 0x80000000u) == 0u) return false;
+    const uint32_t* t = reinterpret_cast<const uint32_t*>(table) + (r1.w & 0x7fffffffu);
+    const uint32_t n = __ldg(t);
+    for (uint32_t k = 1; k <= n; ++k) {
+        if (__ldg(t + k) == vertex) return true;
+    }
+    return false;
+}
+
+// Morton re-index for ST-kNN (CollisionMesh::buildStRemap): all null when off. When on, the topology
+// passed to launchStKnn is the renumbered copy, d_pos stays the caller's array, and pos receives it
+// in the new order each step.
+struct StRemapBuffers {
+    const uint32_t* vertPerm = nullptr;   // new vertex ID -> caller's
+    const uint32_t* facePerm = nullptr;
+    const uint32_t* edgePerm = nullptr;
+    float* pos = nullptr;                 // [V * 3]
+};
+
 cudaError_t launchStKnn(
     const StCudaParams& params,
     bool cflCheck,
+    bool forgetBuild,
+    bool compactAdj,
+    bool ringMore,
+    bool fastMode,
     const float* d_pos,
     float4* d_stPrevPos4,
-    uint32_t* d_stCflFlag,
     uint32_t* d_stDoHashFlag,
+    uint32_t* d_stLongState,
+    uint32_t* d_stLongEdgeQueue,
     const uint32_t* d_faces,
     const uint32_t* d_edges,
     const uint32_t* d_vertGraph8,
-    const uint4* d_vertAdj8,
+    const void* d_vertAdj8,
     const uint32_t* d_faceAdj4,
     const uint32_t* d_faceEdges,
     const uint32_t* d_edgeAdj8,
     const uint32_t* d_vertFace2,
     uint32_t* d_faceHashCount,
     uint32_t* d_faceHashSlots,
+    StFaceGeo* d_stFaceGeo,
+    StEdgeGeo* d_stEdgeGeo,
     const uint32_t* d_vtCandIn,
     uint32_t* d_vtCandOut,
     const uint32_t* d_eeCandIn,
@@ -155,6 +162,7 @@ cudaError_t launchStKnn(
     uint32_t* d_vtPairF,
     uint32_t* d_eePair0,
     uint32_t* d_eePair1,
+    const StRemapBuffers& remap,
     cudaStream_t stream
 );
 
@@ -170,7 +178,9 @@ cudaError_t launchBvh8(
     const uint32_t* d_vertOrder,
     const uint4* d_faceVertsOrdered,
     const uint4* d_edgeVertsOrdered,
+    const uint4* d_edgeChildMaxIDs,
     const uint4* d_vertAdj8,
+    bool ringMore,
     Bvh8Node* d_faceNodes,
     Bvh8Node* d_edgeNodes,
     BvhBounds* d_faceScratchA,
@@ -184,8 +194,20 @@ cudaError_t launchBvh8(
     uint32_t* d_eePair1,
     uint32_t* d_prevVt,
     uint32_t* d_prevEe,
+    uint2* d_sweptRanges,
     cudaStream_t stream
 );
+
+struct alignas(16) GridFaceRec {
+    float4 p0Id;  // xyz = p0, w = __uint_as_float(fid)
+    float4 p1Tag; // xyz = p1, w = __uint_as_float(cellTag / mode)
+    float4 p2Pad; // xyz = p2, w = unused
+};
+
+struct alignas(16) GridEdgeRec {
+    float4 p0Id;  // xyz = p0, w = __uint_as_float(eid)
+    float4 p1Tag; // xyz = p1, w = __uint_as_float(cellTag / mode)
+};
 
 struct GridHashCudaParams {
     uint32_t vertexCount;
@@ -199,7 +221,15 @@ struct GridHashCudaParams {
     float    invCellF;
     float    invCellE;
     float    queryRadiusSq;
+    float    queryRadius;
+    uint32_t faceEntryCap;
+    uint32_t edgeEntryCap;
+    float    maxHalfExtentF;
+    float    maxHalfExtentE;
+    float    cellSizeF;
+    float    cellSizeE;
     uint32_t pad0;
+    uint32_t pad1;
 };
 
 cudaError_t launchGridHash(
@@ -208,8 +238,9 @@ cudaError_t launchGridHash(
     const uint32_t* d_faces,
     const uint32_t* d_edges,
     const uint4* d_vertAdj8,
-    uint32_t* d_faceHash,
-    uint32_t* d_edgeHash,
+    bool ringMore,
+    GridFaceRec* d_faceBoxes,
+    GridEdgeRec* d_edgeBoxes,
     uint32_t* d_faceCounts,
     uint32_t* d_edgeCounts,
     uint32_t* d_faceOffsets,
@@ -218,8 +249,15 @@ cudaError_t launchGridHash(
     uint32_t* d_edgeCursor,
     uint32_t* d_faceBlockSums,
     uint32_t* d_edgeBlockSums,
-    uint32_t* d_faceSorted,
-    uint32_t* d_edgeSorted,
+    GridFaceRec* d_faceSorted,
+    GridEdgeRec* d_edgeSorted,
+    uint32_t* d_overflowCnt,
+    GridFaceRec* d_faceOverflow,
+    GridEdgeRec* d_edgeOverflow,
+    const uint32_t* d_vertOrder,
+    const uint32_t* d_edgeOrder,
+    uint4* d_prevVt,
+    uint4* d_prevEe,
     uint32_t* d_counters,
     uint32_t* d_vtV,
     uint32_t* d_vtF,

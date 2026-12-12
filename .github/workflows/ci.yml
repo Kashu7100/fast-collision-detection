@@ -14,14 +14,59 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Build SwiftPM targets (FastCollision, FastCollisionC, fcd-bench)
+      - name: Build SwiftPM targets (FastCollisionCore, FastCollision, FastCollisionC, fcd-bench)
         run: swift build -c release
+
+      - name: Run SwiftPM tests (OracleTests + FastCollisionTests)
+        run: swift test
+
+      - name: Check shared benchmark scene header compiles cleanly
+        run: clang++ -fsyntax-only -std=c++17 -Wall -Wextra -Werror -x c++ bench/scenes.hpp
+
+      - name: Guard against duplicated benchmark scene code
+        run: |
+          DUPLICATES=$(grep -rnE '^(inline |static )?(std::vector<Scenario>|func) (makeScenarios|makeTwoLayerCloth|makeSingleLayerCloth)\(' \
+            --include='*.swift' --include='*.cpp' --include='*.cu' --include='*.hpp' . \
+            | grep -vE '^\./(bench/scenes\.hpp|Sources/fcd-bench/SuiteScenes\.swift):' || true)
+          if [ -n "$DUPLICATES" ]; then
+            echo "::error::Benchmark scenes must come from bench/scenes.hpp (C++) / Sources/fcd-bench/SuiteScenes.swift (Swift)."
+            echo "$DUPLICATES"
+            exit 1
+          fi
+
+      - name: Check C headers compile cleanly
+        run: |
+          clang -fsyntax-only -std=c99 -Wall -Wextra -Werror include/fast_collision.h
+          clang -fsyntax-only -std=c99 -Wall -Wextra -Werror -Icore/include core/include/fcd_params.h core/include/fcd_core.h
+
+      - name: Run shared C++17 core and GPU parity unit tests
+        run: |
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror \
+            -Icore/include -Icore/src -ISources/FastCollision/Resources \
+            tests/test_core.cpp core/src/collision_mesh.cpp core/src/fcd_core.cpp core/src/meshlet_build.cpp \
+            -o /tmp/fcd-test-core
+          /tmp/fcd-test-core
+
+      - name: Check rigid-deformable scenes and exhaustive oracle agreement
+        run: |
+          clang++ -std=c++17 -O2 -Wall -Wextra -Werror -Icore/include -Icore/src \
+            bench/rigid_deformable/test.cpp core/src/collision_mesh.cpp -o /tmp/fcd-test-rigid-deformable
+          /tmp/fcd-test-rigid-deformable
+
+      - name: Compile-check Metal shaders (if Metal toolchain is available)
+        run: |
+          if xcrun -sdk macosx metal --version >/dev/null 2>&1; then
+            xcrun -sdk macosx metal -std=metal3.0 -ISources/FastCollision/Resources -c Sources/FastCollision/Resources/StKnn.metal -o /tmp/StKnn.air
+            xcrun -sdk macosx metal -std=metal3.0 -ISources/FastCollision/Resources -DBVH8_TOP_K=4 -DBVH8_SWEPT=0 -c Sources/FastCollision/Resources/Bvh8.metal -o /tmp/Bvh8_k4.air
+            xcrun -sdk macosx metal -std=metal3.0 -ISources/FastCollision/Resources -DBVH8_TOP_K=8 -DBVH8_SWEPT=1 -c Sources/FastCollision/Resources/Bvh8.metal -o /tmp/Bvh8_k8_swept.air
+            xcrun -sdk macosx metal -std=metal3.0 -ISources/FastCollision/Resources -DBVH8_TOP_K=12 -DBVH8_SWEPT=1 -c Sources/FastCollision/Resources/Bvh8.metal -o /tmp/Bvh8_k12_swept.air
+            xcrun -sdk macosx metal -std=metal3.0 -ISources/FastCollision/Resources -c Sources/FastCollision/Resources/GridHash.metal -o /tmp/GridHash.air
+          else
+            echo "::warning::Metal offline compiler toolchain not present on runner; skipping offline shader check."
+          fi
 
       - name: Verify Python bindings syntax
         run: python3 -m py_compile python/fast_collision.py python/bench_temporal.py
-
-      - name: Check C header compiles cleanly
-        run: clang -fsyntax-only -std=c99 -Wall -Wextra include/fast_collision.h
 
       - name: Guard frozen oracle on PRs
         if: github.event_name == 'pull_request'
@@ -29,6 +74,30 @@ jobs:
           CHANGED=$(git diff --name-only origin/${{ github.base_ref }}...HEAD)
           echo "Changed files:"
           echo "$CHANGED"
-          if echo "$CHANGED" | grep -qE '^Sources/fcd-bench/(Oracle|main)\.swift$'; then
+          if echo "$CHANGED" | grep -qE '^(Sources/fcd-bench/(Oracle|main)\.swift|cuda/bench/(oracle\.hpp|main\.cpp))$'; then
             echo "::warning::This PR modifies the frozen benchmark/oracle files. Maintainer review required."
           fi
+
+  core-tests-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check C99 headers with GCC (-pedantic -Werror)
+        run: |
+          gcc -fsyntax-only -std=c99 -Wall -Wextra -Werror -pedantic include/fast_collision.h
+          gcc -fsyntax-only -std=c99 -Wall -Wextra -Werror -pedantic -Icore/include core/include/fcd_params.h core/include/fcd_core.h
+
+      - name: Run shared C++17 core & GPU parity tests (GCC + ASan/UBSan)
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined \
+            -Icore/include -Icore/src -ISources/FastCollision/Resources \
+            tests/test_core.cpp core/src/collision_mesh.cpp core/src/fcd_core.cpp core/src/meshlet_build.cpp \
+            -o /tmp/fcd-test-core
+          /tmp/fcd-test-core
+
+      - name: Check rigid-deformable scenes and exhaustive oracle agreement
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -Icore/include -Icore/src \
+            bench/rigid_deformable/test.cpp core/src/collision_mesh.cpp -o /tmp/fcd-test-rigid-deformable
+          /tmp/fcd-test-rigid-deformable

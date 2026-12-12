@@ -77,16 +77,32 @@ static inline void appendTieGroups(
     }
 }
 
-struct V3 {
-    float x, y, z;
-};
+template<class T> struct Vec3 { T x, y, z; };
+using V3 = Vec3<float>;
+using D3 = Vec3<double>;
 
+template<class T> static inline Vec3<T> operator-(Vec3<T> a, Vec3<T> b) {
+    return {a.x - b.x, a.y - b.y, a.z - b.z};
+}
+template<class T> static inline Vec3<T> operator*(T s, Vec3<T> a) {
+    return {s * a.x, s * a.y, s * a.z};
+}
+template<class T> static inline Vec3<T> operator*(Vec3<T> a, T s) { return s * a; }
+template<class T> static inline T dot(Vec3<T> a, Vec3<T> b) { return a.x*b.x + a.y*b.y + a.z*b.z; }
+template<class T> static inline T lenSq(Vec3<T> a) { return dot(a, a); }
 static inline V3 operator+(V3 a, V3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
-static inline V3 operator-(V3 a, V3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
-static inline V3 operator*(float s, V3 a) { return {s * a.x, s * a.y, s * a.z}; }
-static inline V3 operator*(V3 a, float s) { return {a.x * s, a.y * s, a.z * s}; }
-static inline float dot(V3 a, V3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-static inline float lenSq(V3 a) { return dot(a, a); }
+static inline bool operator==(V3 a, V3 b) { return a.x == b.x && a.y == b.y && a.z == b.z; }
+static inline D3 toDouble(V3 a) { return {a.x, a.y, a.z}; }
+static inline D3 cross(D3 a, D3 b) {
+    return {a.y*b.z - a.z*b.y, a.z*b.x - a.x*b.z, a.x*b.y - a.y*b.x};
+}
+static inline double pointSegmentDistSq(D3 p, D3 a, D3 b) {
+    const D3 edge = b - a, offset = p - a;
+    const double lengthSq = lenSq(edge);
+    if (lengthSq == 0) return lenSq(offset);
+    const double t = std::clamp(dot(offset, edge) / lengthSq, 0.0, 1.0);
+    return lenSq(offset - t * edge);
+}
 static inline V3 vmin(V3 a, V3 b) { return {std::min(a.x, b.x), std::min(a.y, b.y), std::min(a.z, b.z)}; }
 static inline V3 vmax(V3 a, V3 b) { return {std::max(a.x, b.x), std::max(a.y, b.y), std::max(a.z, b.z)}; }
 
@@ -96,6 +112,9 @@ static inline V3 readV3(const std::vector<float>& pos, uint32_t i) {
 }
 
 static inline float triDistSq(V3 a, V3 b, V3 c, V3 p) {
+    if (a == b || b == c || c == a) {
+        return static_cast<float>(pointSegmentDistSq(toDouble(p), toDouble(a), toDouble(a == c ? b : c)));
+    }
     const V3 ab = b - a, ac = c - a, ap = p - a;
     const float d1 = dot(ab, ap), d2 = dot(ac, ap);
     if (d1 <= 0.0f && d2 <= 0.0f) return lenSq(ap);
@@ -124,27 +143,21 @@ static inline float triDistSq(V3 a, V3 b, V3 c, V3 p) {
 }
 
 static inline float edgeDistSq(V3 p1, V3 q1, V3 p2, V3 q2) {
-    const V3 d1 = q1 - p1, d2 = q2 - p2, r = p1 - p2;
-    const float a = dot(d1, d1), e = dot(d2, d2), f = dot(d2, r);
-    float s = 0.0f, t = 0.0f;
-    const float eps = 1e-12f;
-    if (a <= eps && e <= eps) return lenSq(r);
-    if (a <= eps) {
-        t = std::min(std::max(f / std::max(e, eps), 0.0f), 1.0f);
-    } else {
-        const float c = dot(d1, r);
-        if (e <= eps) {
-            s = std::min(std::max(-c / std::max(a, eps), 0.0f), 1.0f);
-        } else {
-            const float b = dot(d1, d2);
-            const float denom = a * e - b * b;
-            s = (denom > 1e-12f * a * e) ? std::min(std::max((b * f - c * e) / denom, 0.0f), 1.0f) : 0.0f;
-            t = (b * s + f) / e;
-            if (t < 0.0f) { t = 0.0f; s = std::min(std::max(-c / a, 0.0f), 1.0f); }
-            else if (t > 1.0f) { t = 1.0f; s = std::min(std::max((b - c) / a, 0.0f), 1.0f); }
+    const D3 a = toDouble(p1), b = toDouble(q1), c = toDouble(p2), d = toDouble(q2);
+    const D3 u = b - a, v = d - c, w = c - a;
+    // Squaring the cross product avoids subtracting nearly equal squared dot products.
+    const D3 normal = cross(u, v);
+    const double normalSq = lenSq(normal);
+    if (normalSq > 0) {
+        const double s = dot(cross(w, v), normal), t = dot(cross(w, u), normal);
+        if (s >= 0 && s <= normalSq && t >= 0 && t <= normalSq) {
+            const double height = dot(w, normal);
+            return static_cast<float>(height * height / normalSq);
         }
     }
-    return lenSq((p1 + d1 * s) - (p2 + d2 * t));
+    // Parallel segments and minima outside either segment attain the minimum at an endpoint.
+    return static_cast<float>(std::min({pointSegmentDistSq(a, c, d), pointSegmentDistSq(b, c, d),
+                                        pointSegmentDistSq(c, a, b), pointSegmentDistSq(d, a, b)}));
 }
 
 static inline int64_t cellKey(int32_t x, int32_t y, int32_t z) {
@@ -153,14 +166,9 @@ static inline int64_t cellKey(int32_t x, int32_t y, int32_t z) {
          | static_cast<int64_t>(z & 0x1FFFFF);
 }
 
-static inline bool is1Ring(const std::vector<uint32_t>& adj8, uint32_t v, uint32_t target) {
-    const size_t base = static_cast<size_t>(v) * 8;
-    for (size_t k = 0; k < 8; ++k) {
-        const uint32_t nb = adj8[base + k];
-        if (nb == UINT32_MAX) return false;
-        if (nb == target) return true;
-    }
-    return false;
+// Whether v and target share a mesh edge. Uses every neighbour: mesh.vertAdj8 keeps only the first 8.
+static inline bool is1Ring(const std::vector<std::vector<uint32_t>>& ring, uint32_t v, uint32_t target) {
+    return std::find(ring[v].begin(), ring[v].end(), target) != ring[v].end();
 }
 
 /// Exact CPU spatial-hash oracle (1:1 port of `Sources/fcd-bench/Oracle.swift`).
@@ -180,6 +188,12 @@ static inline ExactOracleResult evaluate(
     const float invCell = 1.0f / cell;
 
     ExactOracleResult res;
+
+    std::vector<std::vector<uint32_t>> ring(vCount);
+    for (uint32_t e = 0; e < eCount; ++e) {
+        ring[mesh.edges[e * 2]].push_back(mesh.edges[e * 2 + 1]);
+        ring[mesh.edges[e * 2 + 1]].push_back(mesh.edges[e * 2]);
+    }
 
     // 1) Exact Face Hash
     std::unordered_map<int64_t, std::vector<uint32_t>> faceGrid;
@@ -234,9 +248,9 @@ static inline ExactOracleResult evaluate(
                         const V3 a = readV3(pos, f0), b = readV3(pos, f1), c = readV3(pos, f2);
                         const float d2 = triDistSq(a, b, c, p);
                         if (d2 >= r2) continue;
-                        const bool isAdj = is1Ring(mesh.vertAdj8, v, f0)
-                                        || is1Ring(mesh.vertAdj8, v, f1)
-                                        || is1Ring(mesh.vertAdj8, v, f2);
+                        const bool isAdj = is1Ring(ring, v, f0)
+                                        || is1Ring(ring, v, f1)
+                                        || is1Ring(ring, v, f2);
                         if (isAdj && d2 >= CREASE_R2) continue;
                         hits.emplace_back(d2, f);
                     }
@@ -307,8 +321,8 @@ static inline ExactOracleResult evaluate(
                         const V3 q0 = readV3(pos, v0), q1 = readV3(pos, v1);
                         const float d2 = edgeDistSq(p0, p1, q0, q1);
                         if (d2 >= r2) continue;
-                        const bool isAdj = is1Ring(mesh.vertAdj8, u0, v0) || is1Ring(mesh.vertAdj8, u0, v1)
-                                        || is1Ring(mesh.vertAdj8, u1, v0) || is1Ring(mesh.vertAdj8, u1, v1);
+                        const bool isAdj = is1Ring(ring, u0, v0) || is1Ring(ring, u0, v1)
+                                        || is1Ring(ring, u1, v0) || is1Ring(ring, u1, v1);
                         if (isAdj && d2 >= CREASE_R2) continue;
                         hits.emplace_back(d2, o);
                     }

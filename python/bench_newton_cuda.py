@@ -1,15 +1,27 @@
 #!/usr/bin/env python3
 """
 Benchmark NVIDIA Newton's Warp GPU TriMeshCollisionDetector (BVH refit & rebuild)
-on the exact 9-scene Suite v2 trajectories from fast-collision-detection.
+on the built-in Suite v2 trajectories or frames exported by the CUDA benchmark.
 
 Usage (on a CUDA machine / Google Colab):
     pip install warp-lang git+https://github.com/newton-physics/newton.git
     python3 python/bench_newton_cuda.py
+
+Score raw Newton output with the CUDA benchmark:
+    bash scripts/build_cuda.sh
+    .build/cuda/fcd-bench-cuda --export-frames frames.bin
+    python3 python/bench_newton_cuda.py --frames frames.bin --mode refit --pairs-out pairs.bin
+    .build/cuda/fcd-bench-cuda --score-pairs pairs.bin --label "Newton refit" --json newton.json
+
+Repeat with --mode rebuild for the rebuild baseline. The peak counts report
+the capacity needed per vertex and per edge to retain all entries.
 """
 
+import argparse
+from contextlib import nullcontext
 import math
-import time
+from pathlib import Path
+import struct
 import numpy as np
 import warp as wp
 import newton
@@ -17,7 +29,8 @@ from newton._src.geometry.tri_mesh_collision import TriMeshCollisionDetector
 
 
 # =========================================================================
-# Exact 9 Suite v2 Procedural Trajectories (matching Sources/fcd-bench/main.swift)
+# Exact 9 Suite v2 Procedural Trajectories (historical copy; the canonical scenes now live in
+# bench/scenes.hpp and Sources/fcd-bench/SuiteScenes.swift — prefer --frames for Suite v3 runs)
 # =========================================================================
 
 def make_two_layer_cloth(grid_n: int, size: float = 0.6, gap: float = 0.0045):
@@ -192,81 +205,184 @@ def build_newton_model(rest_pos: np.ndarray, faces: np.ndarray):
     return builder.finalize(device="cuda")
 
 
-def bench_newton_scene(name, rest_pos, faces, qr, steps, make_frame, mode="refit"):
-    model = build_newton_model(rest_pos, faces)
+def read_frames(path):
+    # The binary formats are documented in cuda/bench/main.cpp.
+    def array(source, dtype, *shape):
+        count = math.prod(shape)
+        values = np.fromfile(source, dtype=dtype, count=count)
+        if values.size != count:
+            raise ValueError("Truncated frame file")
+        return values.reshape(shape)
+
+    with open(path, "rb") as source:
+        if source.read(8) != b"FCD-FRM1":
+            raise ValueError("Invalid frame file header")
+        for _ in range(array(source, "<u4", 1).item()):
+            size = array(source, "<u4", 1).item()
+            name = array(source, "u1", size).tobytes().decode()
+            nv, nf, ne, steps = map(int, array(source, "<u4", 4))
+            radius = array(source, "<f4", 1).item()
+            rest = array(source, "<f4", nv, 3)
+            faces = array(source, "<i4", nf, 3)
+            edges = array(source, "<i4", ne, 2)
+            frames = array(source, "<f4", steps, nv, 3)
+            yield name, rest, faces, radius, steps, frames.__getitem__, edges
+        if source.read(1):
+            raise ValueError("Trailing data in frame file")
+
+
+def edge_ids(model, edges):
+    ids = {tuple(edge): i for i, edge in enumerate(edges.tolist())}
+    newton_edges = np.sort(model.edge_indices.numpy()[:, 2:4], axis=1)
+    remap = np.array([ids.get(tuple(edge), -1) for edge in newton_edges.tolist()], dtype=np.int64)
+    if not np.array_equal(np.sort(remap), np.arange(len(edges))):
+        raise ValueError("Newton and FastCollision use different edge sets")
+    return remap
+
+
+def collect_pairs(buffer, counts, capacity, stream, *, undirected=False, remap=None):
+    found = counts.numpy()
+    stored = np.minimum(found, capacity)
+    overflow = int((found - stored).sum())
+    peak = int(found.max(initial=0))
+
+    if stream is None and not undirected:
+        return int(stored.sum()), overflow, peak
+
+    raw = buffer.numpy().reshape(-1, capacity, 2)
+    pairs = raw[np.arange(capacity) < stored[:, None]]
+    if np.any(pairs < 0):
+        raise ValueError("Uninitialized Newton pair")
+    if undirected:
+        if remap is not None:
+            pairs = remap[pairs]
+        a, b = pairs.astype(np.int64, copy=False).T
+        # A pair may survive truncation in either direction.
+        keys = np.unique((np.minimum(a, b) << 32) | np.maximum(a, b))
+        first, second = keys >> 32, keys & 0xFFFFFFFF
+    else:
+        first, second = pairs.T
+
+    if stream is not None:
+        stream.write(struct.pack("<I", len(first)))
+        first.astype("<u4").tofile(stream)
+        second.astype("<u4").tofile(stream)
+    return len(first), overflow, peak
+
+
+def bench_newton_scene(model, gpu_frames, qr, mode, vt_capacity, ee_capacity, stream, remap):
     det = TriMeshCollisionDetector(
         model,
         record_triangle_contacting_vertices=False,
-        vertex_collision_buffer_pre_alloc=16,
-        edge_collision_buffer_pre_alloc=32,
+        vertex_collision_buffer_pre_alloc=vt_capacity,
+        edge_collision_buffer_pre_alloc=ee_capacity,
         init_collision_info=True,
     )
-    # Pre-upload all frames to GPU (mirrors --device-only zero-copy stream benchmark!)
-    gpu_frames = [wp.array(make_frame(s), dtype=wp.vec3, device="cuda") for s in range(steps)]
+    update = det.refit if mode == "refit" else det.rebuild
 
-    # Warmup compile + caches
+    def detect(frame):
+        update(frame)
+        det.vertex_triangle_collision_detection(qr)
+        det.edge_edge_collision_detection(qr)
+
+    # Warmup compile + caches.
     det.rebuild(gpu_frames[0])
     det.vertex_triangle_collision_detection(qr)
     det.edge_edge_collision_detection(qr)
     wp.synchronize()
 
     run_avgs = []
-    last_vt = 0
-    last_ee = 0
-    for run_idx in range(3):
+    for _ in range(3):
         det.rebuild(gpu_frames[0])
         wp.synchronize()
         ev_start = wp.Event(enable_timing=True)
         ev_end = wp.Event(enable_timing=True)
-        # Measure steady-state steps [5..steps-1] back-to-back on GPU stream
-        for s in range(5):
-            if mode == "refit":
-                det.refit(gpu_frames[s])
-            else:
-                det.rebuild(gpu_frames[s])
-            det.vertex_triangle_collision_detection(qr)
-            det.edge_edge_collision_detection(qr)
+        for frame in gpu_frames[:5]:
+            detect(frame)
 
+        # Measure steady-state steps [5..steps-1] on the GPU stream.
         wp.record_event(ev_start)
-        for s in range(5, steps):
-            if mode == "refit":
-                det.refit(gpu_frames[s])
-            else:
-                det.rebuild(gpu_frames[s])
-            det.vertex_triangle_collision_detection(qr)
-            det.edge_edge_collision_detection(qr)
+        for frame in gpu_frames[5:]:
+            detect(frame)
         wp.record_event(ev_end)
         wp.synchronize()
+        run_avgs.append(wp.get_event_elapsed_time(ev_start, ev_end) / (len(gpu_frames) - 5))
 
-        total_ms = wp.get_event_elapsed_time(ev_start, ev_end)
-        run_avgs.append(total_ms / float(steps - 5))
-        if run_idx == 0:
-            last_vt = int(det.vertex_colliding_triangles_count.numpy().sum())
-            last_ee = int(det.edge_colliding_edges_count.numpy().sum())
-
-    run_avgs.sort()
-    return run_avgs[1], last_vt, last_ee
+    # Replay for quality and overflow statistics outside the timing events.
+    totals = np.zeros((2, 3), dtype=np.int64)
+    det.rebuild(gpu_frames[0])
+    for frame in gpu_frames:
+        detect(frame)
+        vt = collect_pairs(det.vertex_colliding_triangles, det.vertex_colliding_triangles_count,
+                           vt_capacity, stream)
+        ee = collect_pairs(det.edge_colliding_edges, det.edge_colliding_edges_count,
+                           ee_capacity, stream, undirected=True, remap=remap)
+        totals[:, :2] += [vt[:2], ee[:2]]
+        totals[:, 2] = np.maximum(totals[:, 2], [vt[2], ee[2]])
+    median_ms = sorted(run_avgs)[1]
+    if stream is not None:
+        stream.write(struct.pack("<d", median_ms))
+    return median_ms, totals
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--frames", type=Path, help="use frames exported by fcd-bench-cuda")
+    parser.add_argument("--pairs-out", type=Path, help="write raw pairs for fcd-bench-cuda --score-pairs")
+    parser.add_argument("--mode", choices=["refit", "rebuild"],
+                        help="run only this BVH mode (default: both, or refit when exporting pairs)")
+    parser.add_argument("--vt-capacity", type=int, default=16, help="VT slots per vertex (default: 16)")
+    parser.add_argument("--ee-capacity", type=int, default=32, help="directed EE slots per edge (default: 32)")
+    args = parser.parse_args()
+    if args.vt_capacity < 1 or args.ee_capacity < 1:
+        parser.error("capacities must be positive")
+    if args.pairs_out:
+        if not args.frames:
+            parser.error("--pairs-out requires --frames")
+        if args.pairs_out.exists() and args.frames.exists() and args.pairs_out.samefile(args.frames):
+            parser.error("--pairs-out must differ from --frames")
+        args.mode = args.mode or "refit"
+
     wp.init()
     dev = wp.get_device("cuda")
-    print(f"# NVIDIA Newton TriMeshCollisionDetector Benchmark (`{dev.name}`, Suite v2 — 9 scenes)")
-    print("GPU-only stream timing (median of 3 runs, steps >= 5, VT + EE)\n")
-    print("| Scene | Verts | Newton BVH (`refit`) | Newton BVH (`rebuild`) | VT hits | EE hits |")
-    print("|---|---:|---:|---:|---:|---:|")
+    source = "exported CUDA frames" if args.frames else "Suite v2"
+    print(f"# NVIDIA Newton TriMeshCollisionDetector Benchmark (`{dev.name}`, {source})")
+    print("GPU-only stream timing (median of 3 runs, steps >= 5, VT + EE)")
+    print(f"Raw output, per-owner capacity {args.vt_capacity} VT / {args.ee_capacity} directed EE")
+    print("Hits and overflow are summed across all steps. EE hits are undirected.")
+    print("EE overflow and peak are measured before deduplication.\n")
+    print("| Scene | Mode | Verts | GPU ms/step | VT hits | EE hits | VT overflow | EE overflow | VT peak/owner | EE peak/owner |")
+    print("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|")
 
-    sum_refit = 0.0
-    sum_rebuild = 0.0
-    for name, rest_pos, faces, qr, steps, make_frame in make_scenarios():
-        ms_refit, vt_c, ee_c = bench_newton_scene(name, rest_pos, faces, qr, steps, make_frame, mode="refit")
-        ms_rebuild, _, _ = bench_newton_scene(name, rest_pos, faces, qr, steps, make_frame, mode="rebuild")
-        sum_refit += ms_refit
-        sum_rebuild += ms_rebuild
-        print(f"| {name:<22s} | {len(rest_pos):6d} | **{ms_refit:7.3f} ms** | **{ms_rebuild:7.3f} ms** | {vt_c:7d} | {ee_c:7d} |")
+    modes = [args.mode] if args.mode else ["refit", "rebuild"]
+    sums = dict.fromkeys(modes, 0.0)
+    if args.frames:
+        scenes = read_frames(args.frames)
+    else:
+        scenes = ((*scene, None) for scene in make_scenarios())
+    with (open(args.pairs_out, "wb") if args.pairs_out else nullcontext()) as stream:
+        if stream is not None:
+            stream.write(b"FCD-PR01")
+        for name, rest_pos, faces, qr, steps, make_frame, edges in scenes:
+            model = build_newton_model(rest_pos, faces)
+            if steps <= 5:
+                raise ValueError(f"{name}: need more than five frames")
+            remap = None
+            if stream is not None:
+                if not np.array_equal(model.tri_indices.numpy(), faces):
+                    raise ValueError(f"{name}: Newton changed triangle ordering")
+                remap = edge_ids(model, edges)
+            gpu_frames = [wp.array(make_frame(s), dtype=wp.vec3, device="cuda") for s in range(steps)]
+            for mode in modes:
+                ms, (vt, ee) = bench_newton_scene(
+                    model, gpu_frames, qr, mode, args.vt_capacity, args.ee_capacity, stream, remap
+                )
+                sums[mode] += ms
+                print(f"| {name} | {mode} | {len(rest_pos)} | {ms:.4f} | {vt[0]} | {ee[0]} | "
+                      f"{vt[1]} | {ee[1]} | {vt[2]} | {ee[2]} |", flush=True)
 
-    print("|---|---:|---:|---:|---:|---:|")
-    print(f"| **SUM (9 scenes)** | — | **{sum_refit:7.3f} ms** | **{sum_rebuild:7.3f} ms** | — | — |")
+    for mode, ms in sums.items():
+        print(f"\n**Sum GPU ms ({mode})** {ms:.4f} ms")
 
 
 if __name__ == "__main__":

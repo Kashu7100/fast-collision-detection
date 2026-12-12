@@ -1,11 +1,15 @@
 """Python + NumPy bindings for FastCollision (st-knn, bvh8 & grid-hash on Apple Metal and NVIDIA CUDA)."""
 
 from __future__ import annotations
+
 import ctypes
 import os
-from pathlib import Path
 import sys
+import warnings
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Literal, Optional, Tuple
+
 import numpy as np
 
 
@@ -17,6 +21,7 @@ class FcdConfig(ctypes.Structure):
         ("max_ee_pairs", ctypes.c_uint32),
         ("hash_stride", ctypes.c_uint32),
         ("bvh_stride", ctypes.c_uint32),
+        ("meshlet_high_recall", ctypes.c_uint32),
     ]
 
 
@@ -35,10 +40,14 @@ BACKEND_MAP = {
     "bvh": 1,
     "grid-hash": 2,
     "grid_hash": 2,
+    "meshlet-knn": 3,
+    "meshlet_knn": 3,
 }
 
 
 def _find_library() -> Path:
+    if "FCD_WARP_BUILD" in os.environ:
+        return Path(os.environ["FCD_WARP_BUILD"]).resolve() / "libFastCollisionCUDA.so"
     root = Path(__file__).resolve().parent.parent
     if sys.platform == "darwin":
         candidates = [
@@ -106,6 +115,13 @@ def _get_lib() -> ctypes.CDLL:
         lib.fcd_reset.argtypes = [ctypes.c_void_p]
         lib.fcd_reset.restype = None
 
+        lib.fcd_get_pair_capacity.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32), ctypes.POINTER(ctypes.c_uint32)]
+        lib.fcd_get_pair_capacity.restype = None
+
+        if hasattr(lib, "fcd_get_found_counts"):
+            lib.fcd_get_found_counts.argtypes = lib.fcd_get_pair_capacity.argtypes
+            lib.fcd_get_found_counts.restype = None
+
         lib.fcd_edge_count.argtypes = [ctypes.c_void_p]
         lib.fcd_edge_count.restype = ctypes.c_uint32
 
@@ -123,6 +139,13 @@ def _get_lib() -> ctypes.CDLL:
             ctypes.POINTER(FcdDetectStats),
         ]
         lib.fcd_detect.restype = ctypes.c_int32
+        if hasattr(lib, "fcd_detect_sized"):
+            lib.fcd_get_result_capacity.argtypes = lib.fcd_get_pair_capacity.argtypes
+            lib.fcd_get_result_capacity.restype = None
+            lib.fcd_detect_sized.argtypes = [
+                *lib.fcd_detect.argtypes[:-1], ctypes.c_uint32, ctypes.c_uint32, ctypes.POINTER(FcdDetectStats)
+            ]
+            lib.fcd_detect_sized.restype = ctypes.c_int32
         _LIB = lib
     return _LIB
 
@@ -134,12 +157,13 @@ class CollisionDetector:
         self,
         rest_positions: np.ndarray,
         faces: np.ndarray,
-        backend: Literal["st-knn", "bvh8", "grid-hash"] = "st-knn",
+        backend: Literal["st-knn", "bvh8", "grid-hash", "meshlet-knn"] = "st-knn",
         query_radius: float = 0.0075,
         hash_stride: int = 2,
         bvh_stride: int = 1,
         max_vt_pairs: int = 0,
         max_ee_pairs: int = 0,
+        meshlet_high_recall: bool = False,
     ):
         self._lib = _get_lib()
         pos = np.ascontiguousarray(rest_positions, dtype=np.float32).reshape(-1, 3)
@@ -154,6 +178,7 @@ class CollisionDetector:
         cfg.bvh_stride = int(bvh_stride)
         cfg.max_vt_pairs = int(max_vt_pairs)
         cfg.max_ee_pairs = int(max_ee_pairs)
+        cfg.meshlet_high_recall = 1 if meshlet_high_recall else 0
 
         handle = self._lib.fcd_create(
             pos.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
@@ -163,12 +188,21 @@ class CollisionDetector:
             ctypes.byref(cfg),
         )
         if not handle:
-            raise RuntimeError("Failed to initialize FastCollision GPU detector.")
+            raise RuntimeError(
+                "Failed to initialize FastCollision GPU detector "
+                "(no GPU device, an empty mesh, a face index >= vertex count, "
+                "or a NaN / infinite rest position)."
+            )
         self._handle = handle
         self.edge_count = int(self._lib.fcd_edge_count(self._handle))
-        pairs_per_query = min(16, max(4, 4 * max(1, int(bvh_stride)))) if b_id == 1 else 4
-        self.max_vt_pairs = max_vt_pairs if max_vt_pairs > 0 else max(64, self.vertex_count * pairs_per_query)
-        self.max_ee_pairs = max_ee_pairs if max_ee_pairs > 0 else max(64, self.edge_count * pairs_per_query)
+        # Ask the library how many pairs it may write instead of re-deriving its formula.
+        cap_vt, cap_ee = ctypes.c_uint32(0), ctypes.c_uint32(0)
+        get_capacity = getattr(self._lib, "fcd_get_result_capacity", self._lib.fcd_get_pair_capacity)
+        get_capacity(self._handle, ctypes.byref(cap_vt), ctypes.byref(cap_ee))
+        self._detect = getattr(self._lib, "fcd_detect_sized", self._lib.fcd_detect)
+        self._output_sizes = (cap_vt.value, cap_ee.value) if hasattr(self._lib, "fcd_detect_sized") else ()
+        self.max_vt_pairs = int(cap_vt.value)
+        self.max_ee_pairs = int(cap_ee.value)
 
         self._vt_v = np.empty(self.max_vt_pairs, dtype=np.uint32)
         self._vt_f = np.empty(self.max_vt_pairs, dtype=np.uint32)
@@ -183,7 +217,7 @@ class CollisionDetector:
         )
         return out
 
-    def set_backend(self, backend: Literal["st-knn", "bvh8"]) -> None:
+    def set_backend(self, backend: Literal["st-knn", "bvh8", "grid-hash", "meshlet-knn"]) -> None:
         self._lib.fcd_set_backend(self._handle, BACKEND_MAP[backend.lower()])
 
     def reset(self) -> None:
@@ -207,7 +241,7 @@ class CollisionDetector:
             raise ValueError(f"Expected {self.vertex_count} vertices, got {pos.shape[0]}")
 
         stats = FcdDetectStats()
-        rc = self._lib.fcd_detect(
+        rc = self._detect(
             self._handle,
             pos.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
             float(query_radius),
@@ -215,11 +249,13 @@ class CollisionDetector:
             self._vt_f.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
             self._ee_0.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
             self._ee_1.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
+            *self._output_sizes,
             ctypes.byref(stats),
         )
         if rc != 0:
             raise RuntimeError(f"fcd_detect failed with code {rc}")
 
+        self._warn_if_truncated(stats)
         vt = np.stack([self._vt_v[: stats.vt_count], self._vt_f[: stats.vt_count]], axis=1)
         ee = np.stack([self._ee_0[: stats.ee_count], self._ee_1[: stats.ee_count]], axis=1)
         if copy:
@@ -227,10 +263,163 @@ class CollisionDetector:
             ee = ee.copy()
         return vt, ee, float(stats.gpu_ms)
 
+    def found_counts(self) -> Tuple[int, int]:
+        """(VT, EE) pairs the last detect found before clamping to max_vt_pairs / max_ee_pairs."""
+        if not hasattr(self._lib, "fcd_get_found_counts"):
+            raise RuntimeError("this FastCollision library predates fcd_get_found_counts")
+        vt, ee = ctypes.c_uint32(0), ctypes.c_uint32(0)
+        self._lib.fcd_get_found_counts(self._handle, ctypes.byref(vt), ctypes.byref(ee))
+        return int(vt.value), int(ee.value)
+
+    def _warn_if_truncated(self, stats: FcdDetectStats) -> None:
+        if not hasattr(self._lib, "fcd_get_found_counts"):
+            return
+        found_vt, found_ee = self.found_counts()
+        if found_vt > stats.vt_count or found_ee > stats.ee_count:
+            warnings.warn(
+                f"pair capacity exceeded: kept {stats.vt_count}/{found_vt} VT and "
+                f"{stats.ee_count}/{found_ee} EE pairs; raise max_vt_pairs / max_ee_pairs",
+                RuntimeWarning,
+                stacklevel=3,
+            )
+
     def close(self) -> None:
         if getattr(self, "_handle", None):
             self._lib.fcd_destroy(self._handle)
             self._handle = None
 
     def __del__(self) -> None:
+        self.close()
+
+
+class _Search(ctypes.Structure):
+    _fields_ = [
+        ("backend", ctypes.c_int32),
+        ("k", ctypes.c_uint32),
+        ("stride", ctypes.c_uint32),
+        ("query_radius", ctypes.c_float),
+        ("meshlet_high_recall", ctypes.c_uint32),
+    ]
+
+
+@dataclass(frozen=True)
+class SearchConfig:
+    """One independent CUDA candidate cache. Stride controls periodic discovery."""
+
+    backend: Literal["hash", "meshlet", "st-knn", "meshlet-knn"] = "hash"
+    k: int = 4
+    stride: int = 2
+    query_radius: float = 0.0075
+    meshlet_high_recall: bool = False
+
+    def _native(self):
+        backend = {"hash": 0, "st-knn": 0, "meshlet": 3, "meshlet-knn": 3}.get(self.backend)
+        if backend is None:
+            raise ValueError("Expected hash or meshlet backend")
+        if not isinstance(self.k, int) or self.k not in (4, 8):
+            raise ValueError("k must be 4 or 8")
+        if not isinstance(self.stride, int) or not 1 <= self.stride <= 0xFFFFFFFF:
+            raise ValueError("stride must be a positive uint32")
+        if self.meshlet_high_recall and backend != 3:
+            raise ValueError("High recall requires the meshlet backend")
+        spec = _Search(backend, self.k, self.stride, self.query_radius, bool(self.meshlet_high_recall))
+        if not np.isfinite(spec.query_radius) or spec.query_radius <= 0:
+            raise ValueError("query_radius must be positive and finite in float32")
+        return spec
+
+
+class _Pairs(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_void_p) for name in ("v", "f", "e0", "e1", "counts")]
+
+    def __init__(self, nv, ne):
+        self.arrays = [np.empty(n, np.uint32) for n in (nv, nv, ne, ne, 2)]
+        super().__init__(*(a.ctypes.data for a in self.arrays))
+
+    def result(self):
+        v, f, e0, e1, (nv, ne) = self.arrays
+        return np.column_stack((v[:nv], f[:nv])), np.column_stack((e0[:ne], e1[:ne]))
+
+
+def _split_library():
+    path = Path(__file__).resolve().parents[1] / ".build/cuda-split/libFastCollisionSplitCUDA.so"
+    if not path.exists():
+        raise FileNotFoundError("Run bash scripts/build_cuda_split.sh on Linux with CUDA")
+    lib = ctypes.CDLL(str(path))
+    ptr, size = ctypes.c_void_p, ctypes.c_uint32
+    spec, out = ctypes.POINTER(_Search), ctypes.POINTER(_Pairs)
+    lib.fcd_cuda_split_create.argtypes = [ptr, size, ptr, size, ptr, spec, spec]
+    lib.fcd_cuda_split_create.restype = ptr
+    lib.fcd_cuda_split_edges.argtypes = [ptr, ptr]
+    lib.fcd_cuda_split_edges.restype = size
+    lib.fcd_cuda_split_detect.argtypes = [ptr, ptr, out, out]
+    lib.fcd_cuda_split_reset.argtypes = [ptr]
+    lib.fcd_cuda_split_destroy.argtypes = [ptr]
+    lib.fcd_cuda_split_destroy.restype = None
+    return lib
+
+
+def _indices(values, name):
+    a = np.asarray(values)
+    if a.dtype.kind not in "iu" or np.any(a < 0) or np.any(a > 0xFFFFFFFF):
+        raise ValueError(f"{name} must contain uint32-compatible integers")
+    return np.ascontiguousarray(a, dtype=np.uint32)
+
+
+class SplitCollisionDetector:
+    """Separate same-body and cross-body CUDA searches. Omit either to disable it."""
+
+    def __init__(
+        self,
+        rest_positions,
+        faces,
+        body_ids,
+        *,
+        self_contact: SearchConfig | None = None,
+        external_contact: SearchConfig | None = None,
+    ):
+        if self_contact is None and external_contact is None:
+            raise ValueError("Enable at least one search")
+        specs = [c._native() if c is not None else None for c in (self_contact, external_contact)]
+        pos = np.ascontiguousarray(rest_positions, dtype=np.float32).reshape(-1, 3)
+        tris = _indices(faces, "faces").reshape(-1, 3)
+        ids = _indices(body_ids, "body_ids")
+        self.vertex_count = len(pos)
+        if ids.shape != (len(pos),):
+            raise ValueError("Expected one body ID per vertex")
+        if not len(pos) or not np.isfinite(pos).all() or not len(tris) or tris.max() >= len(pos):
+            raise ValueError("Expected a nonempty finite mesh with valid triangle indices")
+        if np.any(ids[tris] != ids[tris[:, :1]]):
+            raise ValueError("A triangle cannot span multiple bodies")
+        self._lib = _split_library()
+        self._handle = self._lib.fcd_cuda_split_create(
+            pos.ctypes.data, len(pos), tris.ctypes.data, len(tris), ids.ctypes.data, *specs
+        )
+        if not self._handle:
+            raise RuntimeError("CUDA split detector creation failed")
+        self.edge_count = self._lib.fcd_cuda_split_edges(self._handle, None)
+        self.edges = np.empty((self.edge_count, 2), np.uint32)
+        self._lib.fcd_cuda_split_edges(self._handle, self.edges.ctypes.data)
+        self._outputs = tuple(
+            _Pairs(len(pos) * s.k, self.edge_count * s.k) if s is not None else None for s in specs
+        )
+
+    def detect(self, positions):
+        """Return (self, external), each a (VT, EE) array pair or None if disabled."""
+        pos = np.ascontiguousarray(positions, dtype=np.float32).reshape(-1, 3)
+        if len(pos) != self.vertex_count:
+            raise ValueError(f"Expected {self.vertex_count} vertices")
+        if self._lib.fcd_cuda_split_detect(self._handle, pos.ctypes.data, *self._outputs):
+            raise RuntimeError("CUDA split detection failed")
+        return tuple(o.result() if o is not None else None for o in self._outputs)
+
+    def reset(self):
+        if self._lib.fcd_cuda_split_reset(self._handle):
+            raise RuntimeError("CUDA split reset failed")
+
+    def close(self):
+        if getattr(self, "_handle", None):
+            self._lib.fcd_cuda_split_destroy(self._handle)
+            self._handle = None
+
+    def __del__(self):
         self.close()

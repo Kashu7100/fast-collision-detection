@@ -6,6 +6,7 @@ A standalone, zero-dependency GPU self-collision detection module & **crowdsourc
 
 - **`st-knn`** (*Spatio-Temporal k-NN*): Graph-JFA Top-K temporal propagation + alternating lossy rotating spatial hash sampler. Read the 1-page mini-paper: **[docs/st_knn_paper.html](docs/st_knn_paper.html)**.
 - **`bvh8`** (*Newton-Style 8-Wide BVH8*): 96-byte conservative FP16 8-wide GPU BVH8 with component-aware spatial-median splits and 3-dispatch fused refit + query.
+- **`meshlet-knn`** (*2-Level FP16 Meshlet + Temporal Reuse*, Metal + CUDA, PR #58+): ≤32F/≤32V meshlets under a flat 2-level FP16 `SuperBox32`/`MeshletBox32` broadphase with CFL-gated `s=6` temporal reuse and VT-derived + Graph-JFA EE.
 
 > **Crowdsourced Paper Experiment:** Want to become a co-author? Ship a PR that improves speed or quality of either `st-knn` or `bvh8`, adds a stronger baseline, or fixes a bug. See **[CONTRIBUTING.md](CONTRIBUTING.md)** and **[AUTHORS.md](AUTHORS.md)** — no need to DM, just paste your `bash scripts/score.sh` output in a PR!
 
@@ -19,39 +20,60 @@ cd fast-collision-detection
 bash scripts/score.sh
 ```
 
-Grades both `st-knn` and `bvh8` against a **frozen, independent exact CPU spatial-hash oracle** (`Sources/fcd-bench/Oracle.swift` / `cuda/bench/oracle.hpp`) across **12 dynamic over-time trajectories (Suite v3)** — 9 regular-grid stress scenes (`8K Two-Layer Shear`, `8K Folding Impact`, `8K Single-Layer Fold`, `8K Rotated Crossing`, `32K Two-Layer Shear`, `32K Single-Layer Fold`, `8K Tight Twist`, `8K Fast Flick`, `Coarse X-Crossing`) plus **3 unstructured, irregular-valence, ID-shuffled scenes** (`10K Unstructured Fold`, `12K Irregular Sleeve` 3D shell, `Coarse-on-Fine Contact`) — reporting median-of-3 hardware GPU `ms/step`, 3-substep temporal recall on critical near-penetration contacts (`d < 0.5r`) and Top-4 contacts (`VT` + `EE`), bloat ratio, and illegal-pair count.
+Grades both `st-knn` and `bvh8` against a **frozen, independent exact CPU spatial-hash oracle** (`Sources/fcd-bench/Oracle.swift` / `cuda/bench/oracle.hpp`) across **13 dynamic over-time trajectories (Suite v3)** — 10 regular-grid stress scenes (`8K Two-Layer Shear`, `8K Folding Impact`, `8K Single-Layer Fold`, `8K Rotated Crossing`, `32K Two-Layer Shear`, `32K Single-Layer Fold`, `8K Tight Twist`, `8K Fast Flick`, `Coarse X-Crossing`, and `8K Approaching Impact` catching `> 0.5r` blind reuse windows) plus **3 unstructured, irregular-valence, ID-shuffled scenes** (`10K Unstructured Fold`, `12K Irregular Sleeve` 3D shell, `Coarse-on-Fine Contact`) — reporting median-of-3 hardware GPU `ms/step`, 3-substep temporal recall on critical near-penetration contacts (`d < 0.5r`) and Top-4 contacts (`VT` + `EE`), bloat ratio, and illegal-pair count.
 
-### Current Scoreboard — Suite v3 (12 scenes — see [LEADERBOARD.md](LEADERBOARD.md))
+### Current Scoreboard — Suite v3 (13 scenes, 3 Methods × 3 Tiers per Backend — see [LEADERBOARD.md](LEADERBOARD.md))
 
-**Active Hillclimb Targets** (`st-knn` & `bvh8`) vs. **Reference Baselines** (`grid-hash`, `Metal Hardware RT`, `BVTT Front Tracking`, `Newton/Warp`, `GIPC Morton LBVH`):
+Official tables are **1 table per backend (3 methods × 3 tiers = 9 rows each)**, **maintainer-verified apples-to-apples** on reference hardware (**Apple M5** for Metal; the **exact same NVIDIA Tesla T4** for CUDA and Warp). Tiers are defined by **recall target, not algorithm** — **Tier 1 Exact (`100.0%`)**, **Tier 2 High-Recall (`≥ 99.5%` VT & EE crit)**, **Tier 3 Fast (`≥ 95.0%` VT & EE crit)** — so any method with tunable speed/recall configs can compete across all 3 tiers (`—` marks slots that are structurally approximate or still open).
 
-#### Apple M5 (Metal, `bash scripts/score.sh` — Suite v3, 12 scenes)
-| Category | Backend | Sum GPU ms (12 scenes) | Avg VT Crit (`<0.5r`) | Avg EE Crit (`<0.5r`) | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |
-|---|---|---:|---:|---:|---:|---:|---:|---|
-| Hillclimb | `bvh8 (exact, s=1)` | **8.669 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.31x | PASS |
-| Hillclimb | `bvh8 (amort, s=2)` | **6.222 ms** | 100.0% | 98.2% | 98.8% | 97.7% | 0.52x | PASS |
-| Hillclimb | `st-knn (hash s=2)` | **3.564 ms** | 99.7% | 98.6% | 98.5% | 96.0% | 0.31x | PASS |
-| Hillclimb | `st-knn (hash s=1)` | **4.640 ms** | 99.8% | 98.5% | 98.7% | 96.2% | 0.31x | PASS |
-| Reference | `grid-hash (exact)` | **30.548 ms** | 99.7% | 99.2% | 99.8% | 99.3% | 0.31x | PASS |
+#### 1. Metal (`Apple M5`, `bash scripts/score.sh` — Suite v3, 13 scenes)
+| Method | Tier | Config | Sum GPU ms | Avg VT Crit | Avg EE Crit | Avg VT Top-4 | Avg EE Top-4 | Status |
+|---|---|---|---:|---:|---:|---:|---:|---|
+| `bvh8` | Tier 1 (Exact `100%`) | `exact, s=1` | **5.547 ms** | 100.0% | 100.0% | 100.0% | 100.0% | PASS |
+| `bvh8` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
+| `bvh8` | Tier 3 (`≥95%`) | `amort, s=2` | **4.444 ms** | 100.0% | 98.3% | 98.9% | 97.9% | PASS |
+| `st-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
+| `st-knn` | Tier 2 (`≥99.5%`) | `hash s=2` | **4.154 ms** | 99.9% | 99.9% | 99.7% | 99.6% | PASS |
+| `st-knn` | Tier 3 (`≥95%`) | `fast, s=6` | **3.105 ms** | 98.5% | 99.1% | 97.7% | 97.5% | PASS |
+| `meshlet-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
+| `meshlet-knn` | Tier 2 (`≥99.5%`) | `s=6, high` | **3.564 ms** | 99.9% | 99.6% | 99.7% | 99.0% | PASS |
+| `meshlet-knn` | Tier 3 (`≥95%`) | `s=6` | **3.250 ms** | 99.9% | 99.5% | 99.7% | 98.4% | PASS |
 
-*(External Suite v2 9-scene Metal references on Apple M5: `Metal Hardware RT` [`baselines/metal_rt/`] **42.280 ms**, `BVTT Front Tracking` [`baselines/bvtt_front/`, Tang et al. style] **64.675 ms**, vs. `st-knn (hash s=2)` **2.465 ms** on the same 9 scenes.)*
+#### 2. CUDA (`NVIDIA Tesla T4`, `bash scripts/score_cuda.sh --device-only` — Suite v3, 13 scenes)
+| Method | Tier | Config | Sum GPU ms | Avg VT Crit | Avg EE Crit | Avg VT Top-4 | Avg EE Top-4 | Status |
+|---|---|---|---:|---:|---:|---:|---:|---|
+| `bvh8` | Tier 1 (Exact `100%`) | `exact, s=1` | **5.712 ms** | 100.0% | 100.0% | 100.0% | 100.0% | PASS |
+| `bvh8` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
+| `bvh8` | Tier 3 (`≥95%`) | `amort, s=2` | **4.001 ms** | 100.0% | 98.3% | 98.9% | 97.9% | PASS |
+| `st-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
+| `st-knn` | Tier 2 (`≥99.5%`) | `hash s=2` | **4.579 ms** | 99.9% | 99.9% | 99.8% | 99.6% | PASS |
+| `st-knn` | Tier 3 (`≥95%`) | `fast, s=6` | **3.041 ms** | 98.6% | 99.1% | 97.9% | 97.6% | PASS |
+| `meshlet-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
+| `meshlet-knn` | Tier 2 (`≥99.5%`) | `s=6, high` | **3.619 ms** | 99.9% | 99.8% | 99.7% | 99.1% | PASS |
+| `meshlet-knn` | Tier 3 (`≥95%`) | `s=6` | **3.083 ms** | 99.9% | 99.6% | 99.7% | 98.5% | PASS |
 
-#### NVIDIA Tesla T4 (CUDA, `bash scripts/score_cuda.sh --device-only` — Suite v2, 9 scenes)
-| Category | Backend | Sum GPU ms (9 scenes) | Avg VT Crit (`<0.5r`) | Avg EE Crit (`<0.5r`) | Avg VT Top-4 | Avg EE Top-4 | Avg Bloat | Status |
-|---|---|---:|---:|---:|---:|---:|---:|---|
-| Hillclimb | `bvh8 (exact, s=1)` | **6.789 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.31x | PASS |
-| Hillclimb | `bvh8 (amort, s=2)` | **6.457 ms** | 100.0% | 97.8% | 98.8% | 97.5% | 0.53x | PASS |
-| Hillclimb | `st-knn (hash s=2)` | **2.946 ms** | 99.9% | 99.5% | 99.8% | 98.2% | 0.31x | PASS |
-| Hillclimb | `st-knn (hash s=1)` | **3.549 ms** | 100.0% | 99.6% | 99.9% | 98.4% | 0.31x | PASS |
-| Reference | `grid-hash (exact)` | **16.019 ms** | 99.8% | 99.0% | 99.9% | 99.2% | 0.31x | PASS |
-| Reference | `Newton / Warp` (`python/bench_newton_cuda.py`) | **41.843 ms** | exhaustive | exhaustive | — | — | — | REF |
-| Reference | `GIPC Morton LBVH` (`baselines/gipc_lbvh/`, upstream FP64) | **299.354 ms** | exhaustive | exhaustive | — | — | — | REF |
+#### 3. Warp (`NVIDIA Tesla T4`, `bash scripts/score_warp.sh` — Suite v3, 13 scenes, same T4 as CUDA)
+| Method | Tier | Config | Sum GPU ms | Avg VT Crit | Avg EE Crit | Avg VT Top-4 | Avg EE Top-4 | Status |
+|---|---|---|---:|---:|---:|---:|---:|---|
+| `bvh8` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | *(open)* |
+| `bvh8` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
+| `bvh8` | Tier 3 (`≥95%`) | — | — | — | — | — | — | *(open)* |
+| `st-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
+| `st-knn` | Tier 2 (`≥99.5%`) | `warp-fast` | **7.128 ms** | 99.9% | 99.6% | 99.8% | 99.0% | PASS |
+| `st-knn` | Tier 3 (`≥95%`) | — | — | — | — | — | — | *(open)* |
+| `meshlet-knn` | Tier 1 (Exact `100%`) | — | — | — | — | — | — | — |
+| `meshlet-knn` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
+| `meshlet-knn` | Tier 3 (`≥95%`) | `s=6` | **5.163 ms** | 99.4% | 98.9% | 98.9% | 94.8% | PASS |
 
-> **Hillclimb vs. Reference Baselines:** Contributors should focus PRs on the two active hillclimb targets (**`st-knn`** and **`bvh8`**). Reference baselines (`grid-hash`, `Newton/Warp`, and external academic runners under `baselines/` / `python/bench_*`) are kept as close to upstream "as-is" as possible for fair paper comparisons and are **not** hillclimb targets.
+*(Reference baselines — `grid-hash (exact)` `17.19 ms` M5 / `15.30 ms` T4 at `100.0% / 100.0%`, `Metal Hardware RT` `42.3 ms`, `BVTT Front` `64.7 ms`, `GIPC LBVH` `299.4 ms`, `Newton / Warp` `34.8 ms` overflow-free / `68.8%` VT crit at default `16/32` slots — are listed in **[LEADERBOARD.md](LEADERBOARD.md#reference-baselines-not-hillclimb-targets)**. Contributor-reported L40 Warp numbers are in **[docs/warp.md](docs/warp.md)**.)*
 
-*Open challenges right now (Suite v3 — 12 scenes):*
-- **ST-kNN hackers:** `st-knn (s=2)` hits **99.7% VT / 98.6% EE** across all 12 scenes at **`3.56 ms`** on M5 (**2.43× faster** than exact `bvh8`, **8.57× faster** than `grid-hash`) — push it under **`2.5 ms`** on M5 without losing recall, or lift the new unstructured targets (`12K Irregular Sleeve` `94.5% EE Crit / 84.4% EE Top-4` and `Coarse-on-Fine Contact` `95.0% EE Crit`) above `98%`!
-- **BVH8 hackers:** Push `bvh8 (exact, s=1)` under **`5.0 ms`** on M5 across all 12 scenes while preserving `100.0%` recall!
+> **Hillclimb vs. Reference Baselines:** Contributors should focus PRs on the active hillclimb targets (**`st-knn`**, **`bvh8`**, and **`meshlet-knn`** on Metal & CUDA). Reference baselines (`grid-hash`, `Newton/Warp`, and external academic runners under `baselines/` / `python/bench_*`) are kept as close to upstream "as-is" as possible for fair paper comparisons and are **not** hillclimb targets.
+
+*Open challenges right now (Suite v3 — 13 scenes; **perf/recall bar:** always-on recall improvements should stay within `≤ 1–5%` runtime cost, otherwise keep the fast mode default or gate behind a budget flag):*
+- **ST-kNN hackers:** `st-knn (hash s=2)` hits **`99.9% VT / 99.9% EE` crit** (`99.7–99.8% / 99.6%` Top-4 after `#83` + `#105` + `#109`!) at **`4.15 ms`** on M5 / **`4.64 ms`** on T4, and Tier 3 (`fast, s=6` after `#87`) runs at **`3.11 ms`** on M5 / **`3.15 ms`** on T4 (`98.5–98.7% VT / 99.1% EE` crit) — push Tier 2 under **`3.0 ms`** and Tier 3 under **`2.2 ms`** on M5/T4!
+- **Meshlet-kNN hackers:** With the physical `0.45r` no-tunneling CFL bound + `#91` + `#111`, `meshlet-knn (s=6)` hits **`99.9% VT / 99.5% EE` crit** at **`3.25 ms`** M5 / **`3.03 ms`** T4 (and `s=6, high` hits **`99.9% / 99.6–99.8%` crit** at **`3.56 ms`** M5 / **`3.83 ms`** T4) — push Tier 2 under **`2.8 ms`** and Tier 3 under **`2.0 ms`**!
+- **BVH8 hackers:** `bvh8 (exact, s=1)` leads Tier 1 Exact (`100.0%`) at **`5.55 ms`** M5 / **`5.71 ms`** T4 after `#106` + `#121` + `#123`, and `bvh8 (amort, s=2)` runs at **`4.44 ms`** M5 / **`4.00 ms`** T4 — push Tier 1 Exact under **`4.5 ms`** across all 13 scenes while preserving `100.0%` recall!
+- **Shared Core (`core/` & `fcd_gpu_common.h`):** Both Metal and CUDA now share `core/src/collision_mesh.cpp`, `core/include/fcd_core.h`, and `Sources/FastCollision/Resources/fcd_gpu_common.h` (`FcdStTop4`, `FcdStVtTop4`, geometry math, reservoir sampling) to eliminate backend drift.
 
 ---
 
@@ -98,6 +120,8 @@ fcd_detect(det, cur_pos, 0.0075f, vt_v, vt_f, ee_0, ee_1, &stats);
 fcd_destroy(det);
 ```
 
+For parallel simulations, the [multi-environment CUDA benchmark](bench/multi_env/) measures batch latency, throughput and device memory with one detector per world.
+
 ## Python Interface (`python/fast_collision.py`)
 
 ```bash
@@ -118,6 +142,125 @@ det = CollisionDetector(rest_positions, faces, backend="st-knn", query_radius=0.
 vt_pairs, ee_pairs, gpu_ms = det.detect(positions)
 ```
 
+### Independent self and external searches (optional Linux CUDA)
+
+Run `bash scripts/build_cuda_split.sh --test` with nvcc and NumPy installed.
+Supply one integer body label per vertex. Each triangle must belong to one body.
+
+```python
+from fast_collision import SearchConfig, SplitCollisionDetector
+
+det = SplitCollisionDetector(
+    rest_positions, faces, body_ids,
+    self_contact=SearchConfig("meshlet", k=4, stride=2),
+    external_contact=SearchConfig("hash", k=8, stride=1),
+)
+(self_vt, self_ee), (external_vt, external_ee) = det.detect(positions)
+det.close()
+```
+
+Each search reserves its own four or eight slots per query. Omit either search
+to disable it. See [split search usage](docs/split.md) for the CUDA stream API,
+output sizes, and how labels affect exclusions.
+
+### Indexed segments (optional CUDA & Metal)
+
+For polylines, cables, or arbitrary indexed edges (no triangles required), standalone overlap detectors are available on both **Linux CUDA** ([`cuda/include/fast_collision_segments.h`](cuda/include/fast_collision_segments.h)) and **macOS Metal** (`SegmentCollisionEngine` in `FastCollision`). Both take two vertex indices and one radius per segment, rebuild a Morton-ordered 4-ary BVH on the GPU, exclude shared endpoints, support optional per-segment body labels, and use an exact division-free narrow phase.
+
+```bash
+# Linux CUDA
+bash scripts/build_cuda_segments.sh --test
+```
+
+```swift
+// macOS Metal (Swift)
+let segs = try SegmentCollisionEngine(
+    device: device, vertexCount: vCount, endpoints: edges, radii: radii, bodyIds: cableIds
+)
+let result = segs.detect(positions: positions, capacity: maxPairs)
+```
+
+Link against `.build/cuda-segments/libFastCollisionSegmentsCUDA.so`. The
+test compares CUDA results with a brute-force CPU reference and exercises
+CUDA Graph replay, count-only queries, and output truncation.
+
+* Create a handle with host endpoint indices, finite nonnegative radii and
+  optional **per-segment** body labels. With labels, only different bodies
+  interact. Segments sharing a vertex index are always excluded.
+* Enqueue detection with packed, finite float XYZ positions on the device.
+  The detector rebuilds a Morton-ordered bounding volume hierarchy and tests
+  segment distances against the sum of the radii. Tangency counts as contact.
+  Zero-length segments act as points. This is a discrete test at the supplied
+  positions, with floating-point limitations near the contact threshold.
+* Read the device count after stream completion. When it exceeds capacity,
+  rerun with more space for the complete set. A zero-capacity call returns
+  only the required size. Pair IDs refer to the original segment order.
+* Create and destroy outside graph capture. Keep the handle and device
+  buffers alive through graph replay. Use separate handles for concurrent
+  streams and drain pending work before destruction.
+
+#### Temporal segment queries (optional CUDA & Metal)
+
+For repeated queries on coherently moving geometry (e.g., long tangled cables/spaghetti or piles of short rods/worms), enable motion-bounded 8-segment meshlet caching once before capture:
+- **CUDA:** `fcd_cuda_segments_enable_temporal(det, padding, budget)` (`fcd_cuda_segments_encode_temporal` / `fcd_cuda_segments_candidates`)
+- **Metal:** `try segs.enableTemporal(padding: padding, budget: budget)` (`encodeTemporalDetect` / `encodeCandidates`, or synchronous `detectTemporal` / `detectCandidates`)
+
+The original stateless encoders (`fcd_cuda_segments_encode` / `encodeDetect`) remain available on the same handle.
+
+* `fcd_cuda_segments_encode_temporal` / `encodeTemporalDetect` return the same segment-pair format and
+  apply the same exact distance predicate as the stateless query.
+* `fcd_cuda_segments_candidates` / `encodeCandidates` return conservative broad-phase `8×8` meshlet tiles (`FcdSegmentTile` / `SegmentTile`) for
+  callers that implement their own narrow phase. For each set bit `k`, test
+  segments `first + k / 8` and `second + k % 8` at their current positions.
+  Tile orientation may change between calls. A set bit alone does not
+  establish contact.
+
+Store spatially related segments consecutively. Each group of eight forms
+one meshlet. Its bounding boxes are padded in world units and refreshed
+when any current box escapes. A refreshed group searches all other groups.
+The first query and large jumps can therefore take quadratic time in the
+number of groups. The stateless hierarchy may be preferable for incoherent
+motion or widely scattered groups.
+
+The budget caps the number of overlapping meshlet boxes retained per group,
+including its own box and before filtering. Larger padding reduces refreshes
+but increases candidate counts. The two tile buffers together use up to
+`32 * ceil(segment_count / 8) * budget` bytes. An internal budget overflow
+sets the count to `UINT32_MAX` for tiles or `UINT64_MAX` for pairs. Discard
+that output and use the stateless query or recreate with a larger budget.
+Ordinary output truncation still reports the full count.
+
+Run `bash scripts/build_cuda_segments.sh --test` for oracle comparisons.
+Use `bash scripts/build_cuda_segments.sh --bench` to time a synthetic lattice
+of independently moving crossing pairs. It checks output counts and reports
+CUDA event timings after warmup. Candidate timings exclude the narrow phase.
+The [rod benchmark](bench/rods/) runs all three queries on closed-loop
+spaghetti, worm-pile and cable-bundle trajectories and sweeps padding and budget.
+
+## Pure Warp backend
+
+Pure Warp supports Hash and Meshlet temporal searches, separate self and external contact budgets, and a refitted BVH8 search. All three detectors support K=4 and K=8, device arrays, CUDA Graph replay, and compact device output without a custom C++ extension. Python 3.11+ and Warp 1.20+ are required.
+
+```bash
+uv sync --locked
+PYTHONPATH=python uv run python your_solver.py
+# Compare against the unchanged CUDA implementations and Suite v3 oracle:
+bash scripts/score_warp.sh --json .build/cuda/warp_results.json
+```
+
+```python
+from fast_collision_warp import WarpCollisionDetector
+
+det = WarpCollisionDetector(rest_positions, faces, query_radius=0.0075)
+vt_pairs, ee_pairs = det.detect(positions)  # NumPy input/output
+# Or enqueue directly with a contiguous wp.array[wp.vec3]:
+det.encode(positions_gpu)
+```
+
+See [usage, implementation, and measured results](docs/warp.md) for graph integration, approximation limits, and benchmark methodology. Reserve the GPU when benchmarking on a shared machine.
+
+At PR #56 time on an NVIDIA L40 with CUDA 13.4, the pure Warp implementation totaled **0.651 ms** across Suite v3 versus **0.979 ms** for CUDA ST-kNN (**1.50× faster** than pre-`#20`/`#74`/`#76` CUDA ST-kNN) and **1.631 ms** for CUDA BVH8 (**2.50× faster**). Average VT recall was slightly higher than ST-kNN's at that snapshot, while EE recall was lower (`99.15%` vs current `99.7%` after `#74`/`#76`). The full report in [docs/warp.md](docs/warp.md) includes every scene, source hashes, and the historical comparisons.
+
 ## NVIDIA CUDA Backend (`cuda/`)
 
 Full feature-parity CUDA C++17 port of both **`st-knn`** and **`bvh8`** (96-byte conservative FP16 `__half2` nodes, warp-level prefix-sum compaction, identical C99 ABI `include/fast_collision.h`, plus zero-copy CUDA stream / CUDA Graph integration via `cuda/include/fast_collision_cuda.h`).
@@ -131,6 +274,8 @@ bash scripts/score_cuda.sh --device-only   # zero-copy device stream (mirrors en
 powershell -ExecutionPolicy Bypass -File scripts/score_cuda.ps1 --device-only
 ```
 
+CUDA allocates ST-kNN and BVH8 workspaces at creation for the selected backend or on the first switch to that backend. Call `fcd_set_backend` outside CUDA Graph capture. Switching can allocate and synchronize, but previously selected workspaces stay allocated until `fcd_destroy`. If the first ST-kNN or BVH8 switch fails to allocate, detection returns an error. Call `fcd_set_backend` again to retry or return to the previous backend.
+
 Zero-copy solver integration directly into an existing `cudaStream_t` (CUDA Graph capturable, zero host copies/sync):
 
 ```c
@@ -142,6 +287,22 @@ int32_t ran = fcd_cuda_encode_detect(
     0, 0, stream
 );
 ```
+
+### Opt-in CUDA builds for contact-dense solvers
+
+Two environment variables select separate builds for a solver that needs every in-radius pair, such as NeDO. The default build, its output directory and its scoreboard are unchanged.
+
+```bash
+FCD_CUDA_NEDO=1 bash scripts/build_cuda.sh                       # .build/cuda-nedo
+FCD_CUDA_NEDO=1 FCD_ST_KNN_SLOTS=8 bash scripts/build_cuda.sh    # .build/cuda-nedo-k8
+FCD_CUDA_NEDO=1 FCD_BVH_TOP_K=4 bash scripts/build_cuda.sh       # .build/cuda-nedo-bvh4 (4, 8 or 16)
+```
+
+- `FCD_CUDA_NEDO=1` admits both directions of every edge-edge pair (the default keeps one owner per pair), compiles `bvh8` with 16 slots per query (`FCD_BVH_TOP_K=16`), and adds `cuda/src/nedo_adapter.cu`, which converts the raw pairs to the solver's vertex-face and edge-edge lists: it drops pairs in the solver's 1-ring, applies an FP64 radius test, and deduplicates the two edge directions.
+- `FCD_ST_KNN_SLOTS=8` (requires `FCD_CUDA_NEDO=1`) widens the `st-knn` candidate caches from 4 to 8 slots per query. It costs about 2x the `st-knn` detector time in the closed-loop scene below.
+- Metal has no 8-slot `st-knn` yet. A port touches the shader-local slot count and caches in `StKnn.metal` (VT history, reverse hints, short and long EE caches, warm starts, scatter and compaction), the capacity and ping-pong allocation in `FastCollisionEngine.swift`, and the pipeline cache key in `CollisionPipelines.swift`.
+
+`python/bench_nedo_closed_loop.py` runs NeDO's two-layers cloth scene with FastCollision as its detector and counts cloth self-crossings per run (setup steps are in its docstring). With 4 slots per query both `st-knn` and exact `bvh8` cross in nearly every run, with 8 slots `st-knn` crosses in 5 of 60 runs, and `bvh8` with 16 slots and NeDO's own grid stay crossing-free in 60 of 60 (NVIDIA H100).
 
 ## License
 
