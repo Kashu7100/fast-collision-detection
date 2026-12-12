@@ -1,0 +1,719 @@
+mode,vertices,kind,name,storage,length,allocated,bound,changed,same_in_two_worlds,class
+hash,2048,detail,engine.bufFaces,shared,46128,49152,1,0,1,shared-topology
+hash,2048,detail,engine.bufEdges,shared,47120,49152,1,0,1,shared-topology
+hash,2048,detail,engine.bufVertGraph8,shared,65536,65536,0,0,1,unbound
+hash,2048,detail,engine.bufVertAdj8,shared,65536,65536,0,0,1,unbound
+hash,2048,detail,engine.bufFaceAdj4,shared,61504,65536,0,0,1,unbound
+hash,2048,detail,engine.bufFaceEdges,shared,46128,49152,1,0,1,shared-topology
+hash,2048,detail,engine.bufEdgeAdj8,shared,188480,196608,0,0,1,unbound
+hash,2048,detail,engine.bufVertFace2,shared,16384,16384,1,0,1,shared-topology
+hash,2048,detail,engine.bufStVertGraph8,shared,32768,32768,1,0,1,shared-topology
+hash,2048,detail,engine.bufStVertAdj8,shared,32768,32768,1,0,1,shared-topology
+hash,2048,detail,engine.bufStFaceAdj4,shared,30752,32768,1,0,1,shared-topology
+hash,2048,detail,engine.bufStEdgeAdj8,shared,94240,98304,1,0,1,shared-topology
+hash,2048,detail,engine.bufFaceHashCount,shared,131072,131072,1,1,1,per-world-state
+hash,2048,detail,engine.bufFaceHashSlots,shared,524288,524288,1,1,0,per-world-state
+hash,2048,detail,engine.stGeoBuffers.face,private,184512,196608,1,1,0,per-world-state
+hash,2048,detail,engine.stGeoBuffers.edge,private,188480,196608,1,1,0,per-world-state
+hash,2048,detail,engine.bufVtCandA,shared,32768,32768,1,1,1,per-world-state
+hash,2048,detail,engine.bufVtCandB,shared,32768,32768,1,1,1,per-world-state
+hash,2048,detail,engine.bufEeCandA,shared,94240,98304,1,1,1,per-world-state
+hash,2048,detail,engine.bufEeCandB,shared,94240,98304,1,1,1,per-world-state
+hash,2048,detail,engine.bufVtRevA,shared,32768,32768,1,1,1,per-world-state
+hash,2048,detail,engine.bufVtRevB,shared,32768,32768,1,1,1,per-world-state
+hash,2048,detail,engine.bufEeRevA,shared,94240,98304,1,1,1,per-world-state
+hash,2048,detail,engine.bufEeRevB,shared,94240,98304,1,1,1,per-world-state
+hash,2048,detail,engine.bufStPrevPos4,shared,32768,32768,1,1,0,per-world-state
+hash,2048,detail,engine.bufStDoHashFlag,shared,24,24,1,1,1,per-world-state
+hash,2048,detail,engine.bufStIndirectArgs,shared,32,32,1,0,1,shared-topology
+hash,2048,detail,engine.bufStLongEdgeQueue,private,23560,32768,1,0,1,shared-topology
+hash,2048,detail,engine.bufBvh8FastFlag,shared,16,16,0,0,1,unbound
+hash,2048,detail,engine.bufStandalonePos,shared,24576,32768,0,0,1,unbound
+hash,2048,detail,engine.bufStandaloneVtV,shared,32768,32768,0,0,1,unbound
+hash,2048,detail,engine.bufStandaloneVtF,shared,32768,32768,0,0,1,unbound
+hash,2048,detail,engine.bufStandaloneEe0,shared,94240,98304,0,0,1,unbound
+hash,2048,detail,engine.bufStandaloneEe1,shared,94240,98304,0,0,1,unbound
+hash,2048,detail,engine.bufStandaloneCounters,shared,64,64,0,0,1,unbound
+hash,2048,detail,caller.positions,shared,24576,32768,1,1,0,caller-io
+hash,2048,detail,caller.vtV,shared,32768,32768,1,1,0,caller-io
+hash,2048,detail,caller.vtF,shared,32768,32768,1,1,0,caller-io
+hash,2048,detail,caller.ee0,shared,94240,98304,1,1,0,caller-io
+hash,2048,detail,caller.ee1,shared,94240,98304,1,1,0,caller-io
+hash,2048,detail,caller.counters,shared,64,64,1,1,0,caller-io
+hash,2048,class,shared-topology,,369880,393248,,,,0.3750 MiB
+hash,2048,class,per-world-state,,1569176,1605656,,,,1.5313 MiB
+hash,2048,class,per-world-const,,0,0,,,,0.0000 MiB
+hash,2048,class,unbound,,659728,688208,,,,0.6563 MiB
+hash,2048,class,caller-io,,278656,294976,,,,0.2813 MiB
+hash,2048,reconcile,engine-buffers-per-world,,,2687112,,,,2.5626 MiB
+hash,2048,reconcile,created-delta-per-world,,,3342336,,,,3.1875 MiB (2 worlds)
+fast,2048,detail,engine.bufFaces,shared,46128,49152,1,0,1,shared-topology
+fast,2048,detail,engine.bufEdges,shared,47120,49152,1,0,1,shared-topology
+fast,2048,detail,engine.bufVertGraph8,shared,65536,65536,0,0,1,unbound
+fast,2048,detail,engine.bufVertAdj8,shared,65536,65536,0,0,1,unbound
+fast,2048,detail,engine.bufFaceAdj4,shared,61504,65536,0,0,1,unbound
+fast,2048,detail,engine.bufFaceEdges,shared,46128,49152,1,0,1,shared-topology
+fast,2048,detail,engine.bufEdgeAdj8,shared,188480,196608,0,0,1,unbound
+fast,2048,detail,engine.bufVertFace2,shared,16384,16384,1,0,1,shared-topology
+fast,2048,detail,engine.bufStVertGraph8,shared,32768,32768,1,0,1,shared-topology
+fast,2048,detail,engine.bufStVertAdj8,shared,32768,32768,1,0,1,shared-topology
+fast,2048,detail,engine.bufStFaceAdj4,shared,30752,32768,1,0,1,shared-topology
+fast,2048,detail,engine.bufStEdgeAdj8,shared,94240,98304,1,0,1,shared-topology
+fast,2048,detail,engine.bufFaceHashCount,shared,131072,131072,1,1,1,per-world-state
+fast,2048,detail,engine.bufFaceHashSlots,shared,524288,524288,1,1,0,per-world-state
+fast,2048,detail,engine.stGeoBuffers.face,private,184512,196608,1,1,0,per-world-state
+fast,2048,detail,engine.stGeoBuffers.edge,private,188480,196608,1,1,0,per-world-state
+fast,2048,detail,engine.bufVtCandA,shared,32768,32768,1,1,1,per-world-state
+fast,2048,detail,engine.bufVtCandB,shared,32768,32768,1,1,1,per-world-state
+fast,2048,detail,engine.bufEeCandA,shared,94240,98304,1,1,1,per-world-state
+fast,2048,detail,engine.bufEeCandB,shared,94240,98304,1,1,1,per-world-state
+fast,2048,detail,engine.bufVtRevA,shared,32768,32768,1,1,1,per-world-state
+fast,2048,detail,engine.bufVtRevB,shared,32768,32768,1,1,1,per-world-state
+fast,2048,detail,engine.bufEeRevA,shared,94240,98304,1,1,1,per-world-state
+fast,2048,detail,engine.bufEeRevB,shared,94240,98304,1,1,1,per-world-state
+fast,2048,detail,engine.bufStPrevPos4,shared,32768,32768,1,1,0,per-world-state
+fast,2048,detail,engine.bufStDoHashFlag,shared,24,24,1,1,1,per-world-state
+fast,2048,detail,engine.bufStIndirectArgs,shared,32,32,1,0,1,shared-topology
+fast,2048,detail,engine.bufStLongEdgeQueue,private,23560,32768,1,0,1,shared-topology
+fast,2048,detail,engine.bufBvh8FastFlag,shared,16,16,0,0,1,unbound
+fast,2048,detail,engine.bufStandalonePos,shared,24576,32768,0,0,1,unbound
+fast,2048,detail,engine.bufStandaloneVtV,shared,32768,32768,0,0,1,unbound
+fast,2048,detail,engine.bufStandaloneVtF,shared,32768,32768,0,0,1,unbound
+fast,2048,detail,engine.bufStandaloneEe0,shared,94240,98304,0,0,1,unbound
+fast,2048,detail,engine.bufStandaloneEe1,shared,94240,98304,0,0,1,unbound
+fast,2048,detail,engine.bufStandaloneCounters,shared,64,64,0,0,1,unbound
+fast,2048,detail,caller.positions,shared,24576,32768,1,1,0,caller-io
+fast,2048,detail,caller.vtV,shared,32768,32768,1,1,0,caller-io
+fast,2048,detail,caller.vtF,shared,32768,32768,1,1,0,caller-io
+fast,2048,detail,caller.ee0,shared,94240,98304,1,1,0,caller-io
+fast,2048,detail,caller.ee1,shared,94240,98304,1,1,0,caller-io
+fast,2048,detail,caller.counters,shared,64,64,1,1,0,caller-io
+fast,2048,class,shared-topology,,369880,393248,,,,0.3750 MiB
+fast,2048,class,per-world-state,,1569176,1605656,,,,1.5313 MiB
+fast,2048,class,per-world-const,,0,0,,,,0.0000 MiB
+fast,2048,class,unbound,,659728,688208,,,,0.6563 MiB
+fast,2048,class,caller-io,,278656,294976,,,,0.2813 MiB
+fast,2048,reconcile,engine-buffers-per-world,,,2687112,,,,2.5626 MiB
+fast,2048,reconcile,created-delta-per-world,,,3342336,,,,3.1875 MiB (2 worlds)
+meshlet,2048,detail,engine.bufFaces,shared,46128,49152,0,0,1,unbound
+meshlet,2048,detail,engine.bufEdges,shared,47120,49152,0,0,1,unbound
+meshlet,2048,detail,engine.bufVertGraph8,shared,65536,65536,0,0,1,unbound
+meshlet,2048,detail,engine.bufVertAdj8,shared,65536,65536,0,0,1,unbound
+meshlet,2048,detail,engine.bufFaceAdj4,shared,61504,65536,0,0,1,unbound
+meshlet,2048,detail,engine.bufFaceEdges,shared,46128,49152,0,0,1,unbound
+meshlet,2048,detail,engine.bufEdgeAdj8,shared,188480,196608,0,0,1,unbound
+meshlet,2048,detail,engine.bufVertFace2,shared,16384,16384,0,0,1,unbound
+meshlet,2048,detail,engine.bufStVertGraph8,shared,32768,32768,0,0,1,unbound
+meshlet,2048,detail,engine.bufStVertAdj8,shared,32768,32768,0,0,1,unbound
+meshlet,2048,detail,engine.bufStFaceAdj4,shared,30752,32768,0,0,1,unbound
+meshlet,2048,detail,engine.bufStEdgeAdj8,shared,94240,98304,0,0,1,unbound
+meshlet,2048,detail,engine.bufFaceHashCount,shared,131072,131072,0,0,1,unbound
+meshlet,2048,detail,engine.bufFaceHashSlots,shared,524288,524288,0,0,1,unbound
+meshlet,2048,detail,engine.bufVtCandA,shared,32768,32768,0,0,1,unbound
+meshlet,2048,detail,engine.bufVtCandB,shared,32768,32768,0,0,1,unbound
+meshlet,2048,detail,engine.bufEeCandA,shared,94240,98304,0,0,1,unbound
+meshlet,2048,detail,engine.bufEeCandB,shared,94240,98304,0,0,1,unbound
+meshlet,2048,detail,engine.bufVtRevA,shared,32768,32768,0,0,1,unbound
+meshlet,2048,detail,engine.bufVtRevB,shared,32768,32768,0,0,1,unbound
+meshlet,2048,detail,engine.bufEeRevA,shared,94240,98304,0,0,1,unbound
+meshlet,2048,detail,engine.bufEeRevB,shared,94240,98304,0,0,1,unbound
+meshlet,2048,detail,engine.bufStPrevPos4,shared,32768,32768,0,0,1,unbound
+meshlet,2048,detail,engine.bufStDoHashFlag,shared,24,24,0,0,1,unbound
+meshlet,2048,detail,engine.bufStIndirectArgs,shared,32,32,0,0,1,unbound
+meshlet,2048,detail,engine.bufStLongEdgeQueue,private,23560,32768,0,0,1,unbound
+meshlet,2048,detail,engine.bufBvh8FastFlag,shared,16,16,0,0,1,unbound
+meshlet,2048,detail,engine.meshletKnn.bufReordToOrigV,shared,8192,8192,1,0,1,shared-topology
+meshlet,2048,detail,engine.meshletKnn.bufMeshletReordVerts,shared,16896,32768,1,0,1,shared-topology
+meshlet,2048,detail,engine.meshletKnn.bufMeshletFaceCount,shared,528,528,1,0,1,shared-topology
+meshlet,2048,detail,engine.meshletKnn.bufMeshletFacesLocal,shared,16896,32768,1,0,1,shared-topology
+meshlet,2048,detail,engine.meshletKnn.bufMeshletFaceReordVerts,shared,67584,81920,1,0,1,shared-topology
+meshlet,2048,detail,engine.meshletKnn.bufMeshletFaceReordEdges,shared,67584,81920,1,0,1,shared-topology
+meshlet,2048,detail,engine.meshletKnn.bufClusterSpan,shared,512,512,1,0,1,shared-topology
+meshlet,2048,detail,engine.meshletKnn.bufReordVertAdj8,shared,65536,65536,1,0,1,shared-topology
+meshlet,2048,detail,engine.meshletKnn.bufFaceAdj4,shared,67584,81920,1,0,1,shared-topology
+meshlet,2048,detail,engine.meshletKnn.bufReordEdgeInfo,shared,94240,98304,1,0,1,shared-topology
+meshlet,2048,detail,engine.meshletKnn.bufReordEdgeAdj4,shared,94240,98304,1,0,1,shared-topology
+meshlet,2048,detail,engine.meshletKnn.bufReordEdgeHop4,shared,94240,98304,1,0,1,shared-topology
+meshlet,2048,detail,engine.meshletKnn.bufVertLocalMask,shared,49152,49152,1,0,1,shared-topology
+meshlet,2048,detail,engine.meshletKnn.bufVirtSampleInfo,shared,16,16,1,0,1,shared-topology
+meshlet,2048,detail,engine.meshletKnn.bufPos4,shared,32768,32768,1,1,0,per-world-state
+meshlet,2048,detail,engine.meshletKnn.bufPrevPos4,shared,32768,32768,1,1,0,per-world-state
+meshlet,2048,detail,engine.meshletKnn.bufTriBoxes,shared,50688,65536,1,1,0,per-world-state
+meshlet,2048,detail,engine.meshletKnn.bufMeshletBoxes32,shared,1920,1920,1,1,0,per-world-state
+meshlet,2048,detail,engine.meshletKnn.bufSuperBoxes,shared,384,384,1,1,0,per-world-state
+meshlet,2048,detail,engine.meshletKnn.bufDoDiscFlag,shared,32,32,1,1,1,per-world-state
+meshlet,2048,detail,engine.meshletKnn.bufIndirectArgs,shared,160,160,1,1,1,per-world-state
+meshlet,2048,detail,engine.meshletKnn.bufVtTop4SlotA,shared,32768,32768,1,1,1,per-world-state
+meshlet,2048,detail,engine.meshletKnn.bufVtTop4SlotB,shared,32768,32768,1,1,1,per-world-state
+meshlet,2048,detail,engine.meshletKnn.bufEeTop4A,shared,94240,98304,1,1,1,per-world-state
+meshlet,2048,detail,engine.meshletKnn.bufEeTop4B,shared,94240,98304,1,1,1,per-world-state
+meshlet,2048,detail,engine.meshletKnn.bufEeRevA,shared,94240,98304,1,1,1,per-world-state
+meshlet,2048,detail,engine.meshletKnn.bufEeRevB,shared,94240,98304,1,1,1,per-world-state
+meshlet,2048,detail,engine.bufStandalonePos,shared,24576,32768,0,0,1,unbound
+meshlet,2048,detail,engine.bufStandaloneVtV,shared,32768,32768,0,0,1,unbound
+meshlet,2048,detail,engine.bufStandaloneVtF,shared,32768,32768,0,0,1,unbound
+meshlet,2048,detail,engine.bufStandaloneEe0,shared,94240,98304,0,0,1,unbound
+meshlet,2048,detail,engine.bufStandaloneEe1,shared,94240,98304,0,0,1,unbound
+meshlet,2048,detail,engine.bufStandaloneCounters,shared,64,64,0,0,1,unbound
+meshlet,2048,detail,caller.positions,shared,24576,32768,1,1,0,caller-io
+meshlet,2048,detail,caller.vtV,shared,32768,32768,1,1,0,caller-io
+meshlet,2048,detail,caller.vtF,shared,32768,32768,1,1,0,caller-io
+meshlet,2048,detail,caller.ee0,shared,94240,98304,1,1,0,caller-io
+meshlet,2048,detail,caller.ee1,shared,94240,98304,1,1,0,caller-io
+meshlet,2048,detail,caller.counters,shared,64,64,1,1,0,caller-io
+meshlet,2048,class,shared-topology,,643200,730144,,,,0.6963 MiB
+meshlet,2048,class,per-world-state,,561216,592320,,,,0.5649 MiB
+meshlet,2048,class,per-world-const,,0,0,,,,0.0000 MiB
+meshlet,2048,class,unbound,,2225792,2293896,,,,2.1876 MiB
+meshlet,2048,class,caller-io,,278656,294976,,,,0.2813 MiB
+meshlet,2048,reconcile,engine-buffers-per-world,,,3616360,,,,3.4488 MiB
+meshlet,2048,reconcile,created-delta-per-world,,,6356992,,,,6.0625 MiB (2 worlds)
+bvh,2048,detail,engine.bufFaces,shared,46128,49152,0,0,1,unbound
+bvh,2048,detail,engine.bufEdges,shared,47120,49152,0,0,1,unbound
+bvh,2048,detail,engine.bufVertGraph8,shared,65536,65536,0,0,1,unbound
+bvh,2048,detail,engine.bufVertAdj8,shared,65536,65536,1,0,1,shared-topology
+bvh,2048,detail,engine.bufFaceAdj4,shared,61504,65536,0,0,1,unbound
+bvh,2048,detail,engine.bufFaceEdges,shared,46128,49152,0,0,1,unbound
+bvh,2048,detail,engine.bufEdgeAdj8,shared,188480,196608,0,0,1,unbound
+bvh,2048,detail,engine.bufVertFace2,shared,16384,16384,0,0,1,unbound
+bvh,2048,detail,engine.bufStVertGraph8,shared,32768,32768,0,0,1,unbound
+bvh,2048,detail,engine.bufStVertAdj8,shared,32768,32768,0,0,1,unbound
+bvh,2048,detail,engine.bufStFaceAdj4,shared,30752,32768,0,0,1,unbound
+bvh,2048,detail,engine.bufStEdgeAdj8,shared,94240,98304,0,0,1,unbound
+bvh,2048,detail,engine.bufFaceHashCount,shared,131072,131072,0,0,1,unbound
+bvh,2048,detail,engine.bufFaceHashSlots,shared,524288,524288,0,0,1,unbound
+bvh,2048,detail,engine.bufVtCandA,shared,32768,32768,0,0,1,unbound
+bvh,2048,detail,engine.bufVtCandB,shared,32768,32768,0,0,1,unbound
+bvh,2048,detail,engine.bufEeCandA,shared,94240,98304,0,0,1,unbound
+bvh,2048,detail,engine.bufEeCandB,shared,94240,98304,0,0,1,unbound
+bvh,2048,detail,engine.bufVtRevA,shared,32768,32768,0,0,1,unbound
+bvh,2048,detail,engine.bufVtRevB,shared,32768,32768,0,0,1,unbound
+bvh,2048,detail,engine.bufEeRevA,shared,94240,98304,0,0,1,unbound
+bvh,2048,detail,engine.bufEeRevB,shared,94240,98304,0,0,1,unbound
+bvh,2048,detail,engine.bufStPrevPos4,shared,32768,32768,0,0,1,unbound
+bvh,2048,detail,engine.bufStDoHashFlag,shared,24,24,0,0,1,unbound
+bvh,2048,detail,engine.bufStIndirectArgs,shared,32,32,0,0,1,unbound
+bvh,2048,detail,engine.bufStLongEdgeQueue,private,23560,32768,0,0,1,unbound
+bvh,2048,detail,engine.bufBvh8FastFlag,shared,16,16,1,0,1,shared-topology
+bvh,2048,detail,engine.bvh8Buffers.faceVerts,shared,61504,65536,1,0,1,shared-topology
+bvh,2048,detail,engine.bvh8Buffers.edgeVerts,shared,117824,131072,1,0,1,shared-topology
+bvh,2048,detail,engine.bvh8Buffers.edgeChildMaxIDs,shared,3456,3456,1,0,1,shared-topology
+bvh,2048,detail,engine.bvh8Buffers.vertOrder,shared,8192,8192,1,0,1,shared-topology
+bvh,2048,detail,engine.bvh8Buffers.faceNodes,shared,66336,81920,1,1,0,per-world-state
+bvh,2048,detail,engine.bvh8Buffers.edgeNodes,shared,182992,196608,1,1,0,per-world-state
+bvh,2048,detail,engine.bvh8Buffers.pos4A,shared,32768,32768,1,1,0,per-world-state
+bvh,2048,detail,engine.bvh8Buffers.pos4B,shared,32768,32768,1,1,0,per-world-state
+bvh,2048,detail,engine.bvh8Buffers.predPos4,shared,32768,32768,1,0,1,shared-topology
+bvh,2048,detail,engine.bvh8Buffers.indirectArgs,shared,64,64,0,0,1,unbound
+bvh,2048,detail,engine.bvh8Buffers.faceScratchA,shared,256,256,1,1,0,per-world-state
+bvh,2048,detail,engine.bvh8Buffers.faceScratchB,shared,32,32,1,0,1,shared-topology
+bvh,2048,detail,engine.bvh8Buffers.edgeScratchA,shared,384,384,1,1,0,per-world-state
+bvh,2048,detail,engine.bvh8Buffers.edgeScratchB,shared,32,32,1,0,1,shared-topology
+bvh,2048,detail,engine.bvh8Buffers.prevVt,shared,32768,32768,1,1,1,per-world-state
+bvh,2048,detail,engine.bvh8Buffers.prevEe,shared,94240,98304,1,1,1,per-world-state
+bvh,2048,detail,engine.bufStandalonePos,shared,24576,32768,0,0,1,unbound
+bvh,2048,detail,engine.bufStandaloneVtV,shared,32768,32768,0,0,1,unbound
+bvh,2048,detail,engine.bufStandaloneVtF,shared,32768,32768,0,0,1,unbound
+bvh,2048,detail,engine.bufStandaloneEe0,shared,94240,98304,0,0,1,unbound
+bvh,2048,detail,engine.bufStandaloneEe1,shared,94240,98304,0,0,1,unbound
+bvh,2048,detail,engine.bufStandaloneCounters,shared,64,64,0,0,1,unbound
+bvh,2048,detail,caller.positions,shared,24576,32768,1,1,0,caller-io
+bvh,2048,detail,caller.vtV,shared,32768,32768,1,1,0,caller-io
+bvh,2048,detail,caller.vtF,shared,32768,32768,1,1,0,caller-io
+bvh,2048,detail,caller.ee0,shared,94240,98304,1,1,0,caller-io
+bvh,2048,detail,caller.ee1,shared,94240,98304,1,1,0,caller-io
+bvh,2048,detail,caller.counters,shared,64,64,1,1,0,caller-io
+bvh,2048,class,shared-topology,,289360,306640,,,,0.2924 MiB
+bvh,2048,class,per-world-state,,442512,475776,,,,0.4537 MiB
+bvh,2048,class,per-world-const,,0,0,,,,0.0000 MiB
+bvh,2048,class,unbound,,2160304,2228408,,,,2.1252 MiB
+bvh,2048,class,caller-io,,278656,294976,,,,0.2813 MiB
+bvh,2048,reconcile,engine-buffers-per-world,,,3010824,,,,2.8713 MiB
+bvh,2048,reconcile,created-delta-per-world,,,3653632,,,,3.4844 MiB (2 worlds)
+amort,2048,detail,engine.bufFaces,shared,46128,49152,0,0,1,unbound
+amort,2048,detail,engine.bufEdges,shared,47120,49152,0,0,1,unbound
+amort,2048,detail,engine.bufVertGraph8,shared,65536,65536,0,0,1,unbound
+amort,2048,detail,engine.bufVertAdj8,shared,65536,65536,1,0,1,shared-topology
+amort,2048,detail,engine.bufFaceAdj4,shared,61504,65536,0,0,1,unbound
+amort,2048,detail,engine.bufFaceEdges,shared,46128,49152,0,0,1,unbound
+amort,2048,detail,engine.bufEdgeAdj8,shared,188480,196608,0,0,1,unbound
+amort,2048,detail,engine.bufVertFace2,shared,16384,16384,0,0,1,unbound
+amort,2048,detail,engine.bufStVertGraph8,shared,32768,32768,0,0,1,unbound
+amort,2048,detail,engine.bufStVertAdj8,shared,32768,32768,0,0,1,unbound
+amort,2048,detail,engine.bufStFaceAdj4,shared,30752,32768,0,0,1,unbound
+amort,2048,detail,engine.bufStEdgeAdj8,shared,94240,98304,0,0,1,unbound
+amort,2048,detail,engine.bufFaceHashCount,shared,131072,131072,0,0,1,unbound
+amort,2048,detail,engine.bufFaceHashSlots,shared,524288,524288,0,0,1,unbound
+amort,2048,detail,engine.bufVtCandA,shared,32768,32768,0,0,1,unbound
+amort,2048,detail,engine.bufVtCandB,shared,32768,32768,0,0,1,unbound
+amort,2048,detail,engine.bufEeCandA,shared,94240,98304,0,0,1,unbound
+amort,2048,detail,engine.bufEeCandB,shared,94240,98304,0,0,1,unbound
+amort,2048,detail,engine.bufVtRevA,shared,32768,32768,0,0,1,unbound
+amort,2048,detail,engine.bufVtRevB,shared,32768,32768,0,0,1,unbound
+amort,2048,detail,engine.bufEeRevA,shared,94240,98304,0,0,1,unbound
+amort,2048,detail,engine.bufEeRevB,shared,94240,98304,0,0,1,unbound
+amort,2048,detail,engine.bufStPrevPos4,shared,32768,32768,0,0,1,unbound
+amort,2048,detail,engine.bufStDoHashFlag,shared,24,24,0,0,1,unbound
+amort,2048,detail,engine.bufStIndirectArgs,shared,32,32,0,0,1,unbound
+amort,2048,detail,engine.bufStLongEdgeQueue,private,23560,32768,0,0,1,unbound
+amort,2048,detail,engine.bufBvh8FastFlag,shared,16,16,1,0,1,shared-topology
+amort,2048,detail,engine.bvh8SweptRanges,shared,63504,65536,1,0,1,shared-topology
+amort,2048,detail,engine.bvh8Buffers.faceVerts,shared,61504,65536,1,0,1,shared-topology
+amort,2048,detail,engine.bvh8Buffers.edgeVerts,shared,117824,131072,1,0,1,shared-topology
+amort,2048,detail,engine.bvh8Buffers.edgeChildMaxIDs,shared,3456,3456,1,0,1,shared-topology
+amort,2048,detail,engine.bvh8Buffers.vertOrder,shared,8192,8192,1,0,1,shared-topology
+amort,2048,detail,engine.bvh8Buffers.faceNodes,shared,66336,81920,1,1,0,per-world-state
+amort,2048,detail,engine.bvh8Buffers.edgeNodes,shared,182992,196608,1,1,0,per-world-state
+amort,2048,detail,engine.bvh8Buffers.pos4A,shared,32768,32768,1,1,0,per-world-state
+amort,2048,detail,engine.bvh8Buffers.pos4B,shared,32768,32768,1,1,0,per-world-state
+amort,2048,detail,engine.bvh8Buffers.predPos4,shared,32768,32768,1,1,0,per-world-state
+amort,2048,detail,engine.bvh8Buffers.indirectArgs,shared,64,64,1,0,1,shared-topology
+amort,2048,detail,engine.bvh8Buffers.faceScratchA,shared,256,256,1,1,0,per-world-state
+amort,2048,detail,engine.bvh8Buffers.faceScratchB,shared,32,32,1,0,1,shared-topology
+amort,2048,detail,engine.bvh8Buffers.edgeScratchA,shared,384,384,1,1,0,per-world-state
+amort,2048,detail,engine.bvh8Buffers.edgeScratchB,shared,32,32,1,0,1,shared-topology
+amort,2048,detail,engine.bvh8Buffers.prevVt,shared,65536,65536,1,1,1,per-world-state
+amort,2048,detail,engine.bvh8Buffers.prevEe,shared,188480,196608,1,1,1,per-world-state
+amort,2048,detail,engine.bufStandalonePos,shared,24576,32768,0,0,1,unbound
+amort,2048,detail,engine.bufStandaloneVtV,shared,131072,131072,0,0,1,unbound
+amort,2048,detail,engine.bufStandaloneVtF,shared,131072,131072,0,0,1,unbound
+amort,2048,detail,engine.bufStandaloneEe0,shared,376960,393216,0,0,1,unbound
+amort,2048,detail,engine.bufStandaloneEe1,shared,376960,393216,0,0,1,unbound
+amort,2048,detail,engine.bufStandaloneCounters,shared,64,64,0,0,1,unbound
+amort,2048,detail,caller.positions,shared,24576,32768,1,1,0,caller-io
+amort,2048,detail,caller.vtV,shared,131072,131072,1,1,0,caller-io
+amort,2048,detail,caller.vtF,shared,131072,131072,1,1,0,caller-io
+amort,2048,detail,caller.ee0,shared,376960,393216,1,1,0,caller-io
+amort,2048,detail,caller.ee1,shared,376960,393216,1,1,0,caller-io
+amort,2048,detail,caller.counters,shared,64,64,1,1,0,caller-io
+amort,2048,class,shared-topology,,320160,339472,,,,0.3237 MiB
+amort,2048,class,per-world-state,,602288,639616,,,,0.6100 MiB
+amort,2048,class,per-world-const,,0,0,,,,0.0000 MiB
+amort,2048,class,unbound,,2922288,3014776,,,,2.8751 MiB
+amort,2048,class,caller-io,,1040704,1081408,,,,1.0313 MiB
+amort,2048,reconcile,engine-buffers-per-world,,,3993864,,,,3.8088 MiB
+amort,2048,reconcile,created-delta-per-world,,,4571136,,,,4.3594 MiB (2 worlds)
+grid,2048,detail,engine.bufFaces,shared,46128,49152,1,0,1,shared-topology
+grid,2048,detail,engine.bufEdges,shared,47120,49152,1,0,1,shared-topology
+grid,2048,detail,engine.bufVertGraph8,shared,65536,65536,0,0,1,unbound
+grid,2048,detail,engine.bufVertAdj8,shared,65536,65536,1,0,1,shared-topology
+grid,2048,detail,engine.bufFaceAdj4,shared,61504,65536,0,0,1,unbound
+grid,2048,detail,engine.bufFaceEdges,shared,46128,49152,0,0,1,unbound
+grid,2048,detail,engine.bufEdgeAdj8,shared,188480,196608,0,0,1,unbound
+grid,2048,detail,engine.bufVertFace2,shared,16384,16384,0,0,1,unbound
+grid,2048,detail,engine.bufStVertGraph8,shared,32768,32768,0,0,1,unbound
+grid,2048,detail,engine.bufStVertAdj8,shared,32768,32768,0,0,1,unbound
+grid,2048,detail,engine.bufStFaceAdj4,shared,30752,32768,0,0,1,unbound
+grid,2048,detail,engine.bufStEdgeAdj8,shared,94240,98304,0,0,1,unbound
+grid,2048,detail,engine.bufFaceHashCount,shared,131072,131072,0,0,1,unbound
+grid,2048,detail,engine.bufFaceHashSlots,shared,524288,524288,0,0,1,unbound
+grid,2048,detail,engine.bufVtCandA,shared,32768,32768,0,0,1,unbound
+grid,2048,detail,engine.bufVtCandB,shared,32768,32768,0,0,1,unbound
+grid,2048,detail,engine.bufEeCandA,shared,94240,98304,0,0,1,unbound
+grid,2048,detail,engine.bufEeCandB,shared,94240,98304,0,0,1,unbound
+grid,2048,detail,engine.bufVtRevA,shared,32768,32768,0,0,1,unbound
+grid,2048,detail,engine.bufVtRevB,shared,32768,32768,0,0,1,unbound
+grid,2048,detail,engine.bufEeRevA,shared,94240,98304,0,0,1,unbound
+grid,2048,detail,engine.bufEeRevB,shared,94240,98304,0,0,1,unbound
+grid,2048,detail,engine.bufStPrevPos4,shared,32768,32768,0,0,1,unbound
+grid,2048,detail,engine.bufStDoHashFlag,shared,24,24,0,0,1,unbound
+grid,2048,detail,engine.bufStIndirectArgs,shared,32,32,0,0,1,unbound
+grid,2048,detail,engine.bufStLongEdgeQueue,private,23560,32768,0,0,1,unbound
+grid,2048,detail,engine.bufBvh8FastFlag,shared,16,16,0,0,1,unbound
+grid,2048,detail,engine.gridHashBuffers.faceBoxes,shared,184512,196608,1,1,0,per-world-state
+grid,2048,detail,engine.gridHashBuffers.edgeBoxes,shared,188480,196608,1,1,0,per-world-state
+grid,2048,detail,engine.gridHashBuffers.faceCount,shared,65536,65536,1,1,0,per-world-state
+grid,2048,detail,engine.gridHashBuffers.edgeCount,shared,65536,65536,1,1,0,per-world-state
+grid,2048,detail,engine.gridHashBuffers.faceOffset,shared,65536,65536,1,1,0,per-world-state
+grid,2048,detail,engine.gridHashBuffers.edgeOffset,shared,65536,65536,1,1,0,per-world-state
+grid,2048,detail,engine.gridHashBuffers.faceCursor,shared,65536,65536,1,1,0,per-world-state
+grid,2048,detail,engine.gridHashBuffers.edgeCursor,shared,65536,65536,1,1,0,per-world-state
+grid,2048,detail,engine.gridHashBuffers.faceBlockSums,shared,256,256,1,1,0,per-world-state
+grid,2048,detail,engine.gridHashBuffers.edgeBlockSums,shared,256,256,1,1,0,per-world-state
+grid,2048,detail,engine.gridHashBuffers.faceSorted,shared,1107072,1114112,1,1,0,per-world-state
+grid,2048,detail,engine.gridHashBuffers.edgeSorted,shared,1130880,1146880,1,1,0,per-world-state
+grid,2048,detail,engine.gridHashBuffers.overflowCnt,shared,16,16,1,0,1,shared-topology
+grid,2048,detail,engine.gridHashBuffers.faceOverflow,shared,184512,196608,1,0,1,shared-topology
+grid,2048,detail,engine.gridHashBuffers.edgeOverflow,shared,188480,196608,1,0,1,shared-topology
+grid,2048,detail,engine.gridHashBuffers.vertOrder,shared,8192,8192,1,0,1,shared-topology
+grid,2048,detail,engine.gridHashBuffers.edgeOrder,shared,23560,32768,1,0,1,shared-topology
+grid,2048,detail,engine.gridHashBuffers.prevVt,shared,32768,32768,1,1,1,per-world-state
+grid,2048,detail,engine.gridHashBuffers.prevEe,shared,94240,98304,1,1,1,per-world-state
+grid,2048,detail,engine.bufStandalonePos,shared,24576,32768,0,0,1,unbound
+grid,2048,detail,engine.bufStandaloneVtV,shared,32768,32768,0,0,1,unbound
+grid,2048,detail,engine.bufStandaloneVtF,shared,32768,32768,0,0,1,unbound
+grid,2048,detail,engine.bufStandaloneEe0,shared,94240,98304,0,0,1,unbound
+grid,2048,detail,engine.bufStandaloneEe1,shared,94240,98304,0,0,1,unbound
+grid,2048,detail,engine.bufStandaloneCounters,shared,64,64,0,0,1,unbound
+grid,2048,detail,caller.positions,shared,24576,32768,1,1,0,caller-io
+grid,2048,detail,caller.vtV,shared,32768,32768,1,1,0,caller-io
+grid,2048,detail,caller.vtF,shared,32768,32768,1,1,0,caller-io
+grid,2048,detail,caller.ee0,shared,94240,98304,1,1,0,caller-io
+grid,2048,detail,caller.ee1,shared,94240,98304,1,1,0,caller-io
+grid,2048,detail,caller.counters,shared,64,64,1,1,0,caller-io
+grid,2048,class,shared-topology,,563544,598032,,,,0.5703 MiB
+grid,2048,class,per-world-state,,3131680,3179008,,,,3.0317 MiB
+grid,2048,class,per-world-const,,0,0,,,,0.0000 MiB
+grid,2048,class,unbound,,2067008,2130056,,,,2.0314 MiB
+grid,2048,class,caller-io,,278656,294976,,,,0.2813 MiB
+grid,2048,reconcile,engine-buffers-per-world,,,5907096,,,,5.6334 MiB
+grid,2048,reconcile,created-delta-per-world,,,6553600,,,,6.2500 MiB (2 worlds)
+hash,8192,detail,engine.bufFaces,shared,190512,196608,1,0,1,shared-topology
+hash,8192,detail,engine.bufEdges,shared,192528,196608,1,0,1,shared-topology
+hash,8192,detail,engine.bufVertGraph8,shared,262144,262144,0,0,1,unbound
+hash,8192,detail,engine.bufVertAdj8,shared,262144,262144,0,0,1,unbound
+hash,8192,detail,engine.bufFaceAdj4,shared,254016,262144,0,0,1,unbound
+hash,8192,detail,engine.bufFaceEdges,shared,190512,196608,1,0,1,shared-topology
+hash,8192,detail,engine.bufEdgeAdj8,shared,770112,786432,0,0,1,unbound
+hash,8192,detail,engine.bufVertFace2,shared,65536,65536,1,0,1,shared-topology
+hash,8192,detail,engine.bufStVertGraph8,shared,131072,131072,1,0,1,shared-topology
+hash,8192,detail,engine.bufStVertAdj8,shared,131072,131072,1,0,1,shared-topology
+hash,8192,detail,engine.bufStFaceAdj4,shared,127008,131072,1,0,1,shared-topology
+hash,8192,detail,engine.bufStEdgeAdj8,shared,385056,393216,1,0,1,shared-topology
+hash,8192,detail,engine.bufFaceHashCount,shared,262144,262144,1,1,1,per-world-state
+hash,8192,detail,engine.bufFaceHashSlots,shared,1048576,1048576,1,1,0,per-world-state
+hash,8192,detail,engine.stGeoBuffers.face,private,762048,770048,1,1,0,per-world-state
+hash,8192,detail,engine.stGeoBuffers.edge,private,770112,786432,1,1,0,per-world-state
+hash,8192,detail,engine.bufVtCandA,shared,131072,131072,1,1,1,per-world-state
+hash,8192,detail,engine.bufVtCandB,shared,131072,131072,1,1,1,per-world-state
+hash,8192,detail,engine.bufEeCandA,shared,385056,393216,1,1,1,per-world-state
+hash,8192,detail,engine.bufEeCandB,shared,385056,393216,1,1,1,per-world-state
+hash,8192,detail,engine.bufVtRevA,shared,131072,131072,1,1,1,per-world-state
+hash,8192,detail,engine.bufVtRevB,shared,131072,131072,1,1,1,per-world-state
+hash,8192,detail,engine.bufEeRevA,shared,385056,393216,1,1,1,per-world-state
+hash,8192,detail,engine.bufEeRevB,shared,385056,393216,1,1,1,per-world-state
+hash,8192,detail,engine.bufStPrevPos4,shared,131072,131072,1,1,0,per-world-state
+hash,8192,detail,engine.bufStDoHashFlag,shared,24,24,1,1,1,per-world-state
+hash,8192,detail,engine.bufStIndirectArgs,shared,32,32,1,0,1,shared-topology
+hash,8192,detail,engine.bufStLongEdgeQueue,private,96264,98304,1,0,1,shared-topology
+hash,8192,detail,engine.bufBvh8FastFlag,shared,16,16,0,0,1,unbound
+hash,8192,detail,engine.bufStandalonePos,shared,98304,98304,0,0,1,unbound
+hash,8192,detail,engine.bufStandaloneVtV,shared,131072,131072,0,0,1,unbound
+hash,8192,detail,engine.bufStandaloneVtF,shared,131072,131072,0,0,1,unbound
+hash,8192,detail,engine.bufStandaloneEe0,shared,385056,393216,0,0,1,unbound
+hash,8192,detail,engine.bufStandaloneEe1,shared,385056,393216,0,0,1,unbound
+hash,8192,detail,engine.bufStandaloneCounters,shared,64,64,0,0,1,unbound
+hash,8192,detail,caller.positions,shared,98304,98304,1,1,0,caller-io
+hash,8192,detail,caller.vtV,shared,131072,131072,1,1,0,caller-io
+hash,8192,detail,caller.vtF,shared,131072,131072,1,1,0,caller-io
+hash,8192,detail,caller.ee0,shared,385056,393216,1,1,0,caller-io
+hash,8192,detail,caller.ee1,shared,385056,393216,1,1,0,caller-io
+hash,8192,detail,caller.counters,shared,64,64,1,1,0,caller-io
+hash,8192,class,shared-topology,,1509592,1540128,,,,1.4688 MiB
+hash,8192,class,per-world-state,,5038488,5095448,,,,4.8594 MiB
+hash,8192,class,per-world-const,,0,0,,,,0.0000 MiB
+hash,8192,class,unbound,,2679056,2719824,,,,2.5938 MiB
+hash,8192,class,caller-io,,1130624,1146944,,,,1.0938 MiB
+hash,8192,reconcile,engine-buffers-per-world,,,9355400,,,,8.9220 MiB
+hash,8192,reconcile,created-delta-per-world,,,10010624,,,,9.5469 MiB (2 worlds)
+fast,8192,detail,engine.bufFaces,shared,190512,196608,1,0,1,shared-topology
+fast,8192,detail,engine.bufEdges,shared,192528,196608,1,0,1,shared-topology
+fast,8192,detail,engine.bufVertGraph8,shared,262144,262144,0,0,1,unbound
+fast,8192,detail,engine.bufVertAdj8,shared,262144,262144,0,0,1,unbound
+fast,8192,detail,engine.bufFaceAdj4,shared,254016,262144,0,0,1,unbound
+fast,8192,detail,engine.bufFaceEdges,shared,190512,196608,1,0,1,shared-topology
+fast,8192,detail,engine.bufEdgeAdj8,shared,770112,786432,0,0,1,unbound
+fast,8192,detail,engine.bufVertFace2,shared,65536,65536,1,0,1,shared-topology
+fast,8192,detail,engine.bufStVertGraph8,shared,131072,131072,1,0,1,shared-topology
+fast,8192,detail,engine.bufStVertAdj8,shared,131072,131072,1,0,1,shared-topology
+fast,8192,detail,engine.bufStFaceAdj4,shared,127008,131072,1,0,1,shared-topology
+fast,8192,detail,engine.bufStEdgeAdj8,shared,385056,393216,1,0,1,shared-topology
+fast,8192,detail,engine.bufFaceHashCount,shared,262144,262144,1,1,1,per-world-state
+fast,8192,detail,engine.bufFaceHashSlots,shared,1048576,1048576,1,1,0,per-world-state
+fast,8192,detail,engine.stGeoBuffers.face,private,762048,770048,1,1,0,per-world-state
+fast,8192,detail,engine.stGeoBuffers.edge,private,770112,786432,1,1,0,per-world-state
+fast,8192,detail,engine.bufVtCandA,shared,131072,131072,1,1,1,per-world-state
+fast,8192,detail,engine.bufVtCandB,shared,131072,131072,1,1,1,per-world-state
+fast,8192,detail,engine.bufEeCandA,shared,385056,393216,1,1,1,per-world-state
+fast,8192,detail,engine.bufEeCandB,shared,385056,393216,1,1,1,per-world-state
+fast,8192,detail,engine.bufVtRevA,shared,131072,131072,1,1,1,per-world-state
+fast,8192,detail,engine.bufVtRevB,shared,131072,131072,1,1,1,per-world-state
+fast,8192,detail,engine.bufEeRevA,shared,385056,393216,1,1,1,per-world-state
+fast,8192,detail,engine.bufEeRevB,shared,385056,393216,1,1,1,per-world-state
+fast,8192,detail,engine.bufStPrevPos4,shared,131072,131072,1,1,0,per-world-state
+fast,8192,detail,engine.bufStDoHashFlag,shared,24,24,1,1,1,per-world-state
+fast,8192,detail,engine.bufStIndirectArgs,shared,32,32,1,0,1,shared-topology
+fast,8192,detail,engine.bufStLongEdgeQueue,private,96264,98304,1,0,1,shared-topology
+fast,8192,detail,engine.bufBvh8FastFlag,shared,16,16,0,0,1,unbound
+fast,8192,detail,engine.bufStandalonePos,shared,98304,98304,0,0,1,unbound
+fast,8192,detail,engine.bufStandaloneVtV,shared,131072,131072,0,0,1,unbound
+fast,8192,detail,engine.bufStandaloneVtF,shared,131072,131072,0,0,1,unbound
+fast,8192,detail,engine.bufStandaloneEe0,shared,385056,393216,0,0,1,unbound
+fast,8192,detail,engine.bufStandaloneEe1,shared,385056,393216,0,0,1,unbound
+fast,8192,detail,engine.bufStandaloneCounters,shared,64,64,0,0,1,unbound
+fast,8192,detail,caller.positions,shared,98304,98304,1,1,0,caller-io
+fast,8192,detail,caller.vtV,shared,131072,131072,1,1,0,caller-io
+fast,8192,detail,caller.vtF,shared,131072,131072,1,1,0,caller-io
+fast,8192,detail,caller.ee0,shared,385056,393216,1,1,0,caller-io
+fast,8192,detail,caller.ee1,shared,385056,393216,1,1,0,caller-io
+fast,8192,detail,caller.counters,shared,64,64,1,1,0,caller-io
+fast,8192,class,shared-topology,,1509592,1540128,,,,1.4688 MiB
+fast,8192,class,per-world-state,,5038488,5095448,,,,4.8594 MiB
+fast,8192,class,per-world-const,,0,0,,,,0.0000 MiB
+fast,8192,class,unbound,,2679056,2719824,,,,2.5938 MiB
+fast,8192,class,caller-io,,1130624,1146944,,,,1.0938 MiB
+fast,8192,reconcile,engine-buffers-per-world,,,9355400,,,,8.9220 MiB
+fast,8192,reconcile,created-delta-per-world,,,10010624,,,,9.5469 MiB (2 worlds)
+meshlet,8192,detail,engine.bufFaces,shared,190512,196608,0,0,1,unbound
+meshlet,8192,detail,engine.bufEdges,shared,192528,196608,0,0,1,unbound
+meshlet,8192,detail,engine.bufVertGraph8,shared,262144,262144,0,0,1,unbound
+meshlet,8192,detail,engine.bufVertAdj8,shared,262144,262144,0,0,1,unbound
+meshlet,8192,detail,engine.bufFaceAdj4,shared,254016,262144,0,0,1,unbound
+meshlet,8192,detail,engine.bufFaceEdges,shared,190512,196608,0,0,1,unbound
+meshlet,8192,detail,engine.bufEdgeAdj8,shared,770112,786432,0,0,1,unbound
+meshlet,8192,detail,engine.bufVertFace2,shared,65536,65536,0,0,1,unbound
+meshlet,8192,detail,engine.bufStVertGraph8,shared,131072,131072,0,0,1,unbound
+meshlet,8192,detail,engine.bufStVertAdj8,shared,131072,131072,0,0,1,unbound
+meshlet,8192,detail,engine.bufStFaceAdj4,shared,127008,131072,0,0,1,unbound
+meshlet,8192,detail,engine.bufStEdgeAdj8,shared,385056,393216,0,0,1,unbound
+meshlet,8192,detail,engine.bufFaceHashCount,shared,262144,262144,0,0,1,unbound
+meshlet,8192,detail,engine.bufFaceHashSlots,shared,1048576,1048576,0,0,1,unbound
+meshlet,8192,detail,engine.bufVtCandA,shared,131072,131072,0,0,1,unbound
+meshlet,8192,detail,engine.bufVtCandB,shared,131072,131072,0,0,1,unbound
+meshlet,8192,detail,engine.bufEeCandA,shared,385056,393216,0,0,1,unbound
+meshlet,8192,detail,engine.bufEeCandB,shared,385056,393216,0,0,1,unbound
+meshlet,8192,detail,engine.bufVtRevA,shared,131072,131072,0,0,1,unbound
+meshlet,8192,detail,engine.bufVtRevB,shared,131072,131072,0,0,1,unbound
+meshlet,8192,detail,engine.bufEeRevA,shared,385056,393216,0,0,1,unbound
+meshlet,8192,detail,engine.bufEeRevB,shared,385056,393216,0,0,1,unbound
+meshlet,8192,detail,engine.bufStPrevPos4,shared,131072,131072,0,0,1,unbound
+meshlet,8192,detail,engine.bufStDoHashFlag,shared,24,24,0,0,1,unbound
+meshlet,8192,detail,engine.bufStIndirectArgs,shared,32,32,0,0,1,unbound
+meshlet,8192,detail,engine.bufStLongEdgeQueue,private,96264,98304,0,0,1,unbound
+meshlet,8192,detail,engine.bufBvh8FastFlag,shared,16,16,0,0,1,unbound
+meshlet,8192,detail,engine.meshletKnn.bufReordToOrigV,shared,32768,32768,1,0,1,shared-topology
+meshlet,8192,detail,engine.meshletKnn.bufMeshletReordVerts,shared,70272,81920,1,0,1,shared-topology
+meshlet,8192,detail,engine.meshletKnn.bufMeshletFaceCount,shared,2196,2196,1,0,1,shared-topology
+meshlet,8192,detail,engine.meshletKnn.bufMeshletFacesLocal,shared,70272,81920,1,0,1,shared-topology
+meshlet,8192,detail,engine.meshletKnn.bufMeshletFaceReordVerts,shared,281088,294912,1,0,1,shared-topology
+meshlet,8192,detail,engine.meshletKnn.bufMeshletFaceReordEdges,shared,281088,294912,1,0,1,shared-topology
+meshlet,8192,detail,engine.meshletKnn.bufClusterSpan,shared,2048,2048,1,0,1,shared-topology
+meshlet,8192,detail,engine.meshletKnn.bufReordVertAdj8,shared,262144,262144,1,0,1,shared-topology
+meshlet,8192,detail,engine.meshletKnn.bufFaceAdj4,shared,281088,294912,1,0,1,shared-topology
+meshlet,8192,detail,engine.meshletKnn.bufReordEdgeInfo,shared,385056,393216,1,0,1,shared-topology
+meshlet,8192,detail,engine.meshletKnn.bufReordEdgeAdj4,shared,385056,393216,1,0,1,shared-topology
+meshlet,8192,detail,engine.meshletKnn.bufReordEdgeHop4,shared,385056,393216,1,0,1,shared-topology
+meshlet,8192,detail,engine.meshletKnn.bufVertLocalMask,shared,196608,196608,1,0,1,shared-topology
+meshlet,8192,detail,engine.meshletKnn.bufVirtSampleInfo,shared,16,16,1,0,1,shared-topology
+meshlet,8192,detail,engine.meshletKnn.bufPos4,shared,131072,131072,1,1,0,per-world-state
+meshlet,8192,detail,engine.meshletKnn.bufPrevPos4,shared,131072,131072,1,1,0,per-world-state
+meshlet,8192,detail,engine.meshletKnn.bufTriBoxes,shared,210816,212992,1,1,0,per-world-state
+meshlet,8192,detail,engine.meshletKnn.bufMeshletBoxes32,shared,6912,6912,1,1,0,per-world-state
+meshlet,8192,detail,engine.meshletKnn.bufSuperBoxes,shared,384,384,1,1,0,per-world-state
+meshlet,8192,detail,engine.meshletKnn.bufDoDiscFlag,shared,32,32,1,1,1,per-world-state
+meshlet,8192,detail,engine.meshletKnn.bufIndirectArgs,shared,160,160,1,1,1,per-world-state
+meshlet,8192,detail,engine.meshletKnn.bufVtTop4SlotA,shared,131072,131072,1,1,1,per-world-state
+meshlet,8192,detail,engine.meshletKnn.bufVtTop4SlotB,shared,131072,131072,1,1,1,per-world-state
+meshlet,8192,detail,engine.meshletKnn.bufEeTop4A,shared,385056,393216,1,1,1,per-world-state
+meshlet,8192,detail,engine.meshletKnn.bufEeTop4B,shared,385056,393216,1,1,1,per-world-state
+meshlet,8192,detail,engine.meshletKnn.bufEeRevA,shared,385056,393216,1,1,1,per-world-state
+meshlet,8192,detail,engine.meshletKnn.bufEeRevB,shared,385056,393216,1,1,1,per-world-state
+meshlet,8192,detail,engine.bufStandalonePos,shared,98304,98304,0,0,1,unbound
+meshlet,8192,detail,engine.bufStandaloneVtV,shared,131072,131072,0,0,1,unbound
+meshlet,8192,detail,engine.bufStandaloneVtF,shared,131072,131072,0,0,1,unbound
+meshlet,8192,detail,engine.bufStandaloneEe0,shared,385056,393216,0,0,1,unbound
+meshlet,8192,detail,engine.bufStandaloneEe1,shared,385056,393216,0,0,1,unbound
+meshlet,8192,detail,engine.bufStandaloneCounters,shared,64,64,0,0,1,unbound
+meshlet,8192,detail,caller.positions,shared,98304,98304,1,1,0,caller-io
+meshlet,8192,detail,caller.vtV,shared,131072,131072,1,1,0,caller-io
+meshlet,8192,detail,caller.vtF,shared,131072,131072,1,1,0,caller-io
+meshlet,8192,detail,caller.ee0,shared,385056,393216,1,1,0,caller-io
+meshlet,8192,detail,caller.ee1,shared,385056,393216,1,1,0,caller-io
+meshlet,8192,detail,caller.counters,shared,64,64,1,1,0,caller-io
+meshlet,8192,class,shared-topology,,2634756,2724004,,,,2.5978 MiB
+meshlet,8192,class,per-world-state,,2282816,2317632,,,,2.2103 MiB
+meshlet,8192,class,per-world-const,,0,0,,,,0.0000 MiB
+meshlet,8192,class,unbound,,7694976,7798920,,,,7.4376 MiB
+meshlet,8192,class,caller-io,,1130624,1146944,,,,1.0938 MiB
+meshlet,8192,reconcile,engine-buffers-per-world,,,12840556,,,,12.2457 MiB
+meshlet,8192,reconcile,created-delta-per-world,,,15581184,,,,14.8594 MiB (2 worlds)
+bvh,8192,detail,engine.bufFaces,shared,190512,196608,0,0,1,unbound
+bvh,8192,detail,engine.bufEdges,shared,192528,196608,0,0,1,unbound
+bvh,8192,detail,engine.bufVertGraph8,shared,262144,262144,0,0,1,unbound
+bvh,8192,detail,engine.bufVertAdj8,shared,262144,262144,1,0,1,shared-topology
+bvh,8192,detail,engine.bufFaceAdj4,shared,254016,262144,0,0,1,unbound
+bvh,8192,detail,engine.bufFaceEdges,shared,190512,196608,0,0,1,unbound
+bvh,8192,detail,engine.bufEdgeAdj8,shared,770112,786432,0,0,1,unbound
+bvh,8192,detail,engine.bufVertFace2,shared,65536,65536,0,0,1,unbound
+bvh,8192,detail,engine.bufStVertGraph8,shared,131072,131072,0,0,1,unbound
+bvh,8192,detail,engine.bufStVertAdj8,shared,131072,131072,0,0,1,unbound
+bvh,8192,detail,engine.bufStFaceAdj4,shared,127008,131072,0,0,1,unbound
+bvh,8192,detail,engine.bufStEdgeAdj8,shared,385056,393216,0,0,1,unbound
+bvh,8192,detail,engine.bufFaceHashCount,shared,262144,262144,0,0,1,unbound
+bvh,8192,detail,engine.bufFaceHashSlots,shared,1048576,1048576,0,0,1,unbound
+bvh,8192,detail,engine.bufVtCandA,shared,131072,131072,0,0,1,unbound
+bvh,8192,detail,engine.bufVtCandB,shared,131072,131072,0,0,1,unbound
+bvh,8192,detail,engine.bufEeCandA,shared,385056,393216,0,0,1,unbound
+bvh,8192,detail,engine.bufEeCandB,shared,385056,393216,0,0,1,unbound
+bvh,8192,detail,engine.bufVtRevA,shared,131072,131072,0,0,1,unbound
+bvh,8192,detail,engine.bufVtRevB,shared,131072,131072,0,0,1,unbound
+bvh,8192,detail,engine.bufEeRevA,shared,385056,393216,0,0,1,unbound
+bvh,8192,detail,engine.bufEeRevB,shared,385056,393216,0,0,1,unbound
+bvh,8192,detail,engine.bufStPrevPos4,shared,131072,131072,0,0,1,unbound
+bvh,8192,detail,engine.bufStDoHashFlag,shared,24,24,0,0,1,unbound
+bvh,8192,detail,engine.bufStIndirectArgs,shared,32,32,0,0,1,unbound
+bvh,8192,detail,engine.bufStLongEdgeQueue,private,96264,98304,0,0,1,unbound
+bvh,8192,detail,engine.bufBvh8FastFlag,shared,16,16,1,0,1,shared-topology
+bvh,8192,detail,engine.bvh8Buffers.faceVerts,shared,254016,262144,1,0,1,shared-topology
+bvh,8192,detail,engine.bvh8Buffers.edgeVerts,shared,481344,491520,1,0,1,shared-topology
+bvh,8192,detail,engine.bvh8Buffers.edgeChildMaxIDs,shared,13824,13824,1,0,1,shared-topology
+bvh,8192,detail,engine.bvh8Buffers.vertOrder,shared,32768,32768,1,0,1,shared-topology
+bvh,8192,detail,engine.bvh8Buffers.faceNodes,shared,272928,278528,1,1,0,per-world-state
+bvh,8192,detail,engine.bvh8Buffers.edgeNodes,shared,743632,753664,1,1,0,per-world-state
+bvh,8192,detail,engine.bvh8Buffers.pos4A,shared,131072,131072,1,1,0,per-world-state
+bvh,8192,detail,engine.bvh8Buffers.pos4B,shared,131072,131072,1,1,0,per-world-state
+bvh,8192,detail,engine.bvh8Buffers.predPos4,shared,131072,131072,1,0,1,shared-topology
+bvh,8192,detail,engine.bvh8Buffers.indirectArgs,shared,64,64,0,0,1,unbound
+bvh,8192,detail,engine.bvh8Buffers.faceScratchA,shared,1024,1024,1,1,0,per-world-state
+bvh,8192,detail,engine.bvh8Buffers.faceScratchB,shared,32,32,1,0,1,shared-topology
+bvh,8192,detail,engine.bvh8Buffers.edgeScratchA,shared,1536,1536,1,1,0,per-world-state
+bvh,8192,detail,engine.bvh8Buffers.edgeScratchB,shared,32,32,1,0,1,shared-topology
+bvh,8192,detail,engine.bvh8Buffers.prevVt,shared,131072,131072,1,1,1,per-world-state
+bvh,8192,detail,engine.bvh8Buffers.prevEe,shared,385056,393216,1,1,1,per-world-state
+bvh,8192,detail,engine.bufStandalonePos,shared,98304,98304,0,0,1,unbound
+bvh,8192,detail,engine.bufStandaloneVtV,shared,131072,131072,0,0,1,unbound
+bvh,8192,detail,engine.bufStandaloneVtF,shared,131072,131072,0,0,1,unbound
+bvh,8192,detail,engine.bufStandaloneEe0,shared,385056,393216,0,0,1,unbound
+bvh,8192,detail,engine.bufStandaloneEe1,shared,385056,393216,0,0,1,unbound
+bvh,8192,detail,engine.bufStandaloneCounters,shared,64,64,0,0,1,unbound
+bvh,8192,detail,caller.positions,shared,98304,98304,1,1,0,caller-io
+bvh,8192,detail,caller.vtV,shared,131072,131072,1,1,0,caller-io
+bvh,8192,detail,caller.vtF,shared,131072,131072,1,1,0,caller-io
+bvh,8192,detail,caller.ee0,shared,385056,393216,1,1,0,caller-io
+bvh,8192,detail,caller.ee1,shared,385056,393216,1,1,0,caller-io
+bvh,8192,detail,caller.counters,shared,64,64,1,1,0,caller-io
+bvh,8192,class,shared-topology,,1175248,1193552,,,,1.1383 MiB
+bvh,8192,class,per-world-state,,1797392,1821184,,,,1.7368 MiB
+bvh,8192,class,per-world-const,,0,0,,,,0.0000 MiB
+bvh,8192,class,unbound,,7432880,7536824,,,,7.1877 MiB
+bvh,8192,class,caller-io,,1130624,1146944,,,,1.0938 MiB
+bvh,8192,reconcile,engine-buffers-per-world,,,10551560,,,,10.0628 MiB
+bvh,8192,reconcile,created-delta-per-world,,,11190272,,,,10.6719 MiB (2 worlds)
+amort,8192,detail,engine.bufFaces,shared,190512,196608,0,0,1,unbound
+amort,8192,detail,engine.bufEdges,shared,192528,196608,0,0,1,unbound
+amort,8192,detail,engine.bufVertGraph8,shared,262144,262144,0,0,1,unbound
+amort,8192,detail,engine.bufVertAdj8,shared,262144,262144,1,0,1,shared-topology
+amort,8192,detail,engine.bufFaceAdj4,shared,254016,262144,0,0,1,unbound
+amort,8192,detail,engine.bufFaceEdges,shared,190512,196608,0,0,1,unbound
+amort,8192,detail,engine.bufEdgeAdj8,shared,770112,786432,0,0,1,unbound
+amort,8192,detail,engine.bufVertFace2,shared,65536,65536,0,0,1,unbound
+amort,8192,detail,engine.bufStVertGraph8,shared,131072,131072,0,0,1,unbound
+amort,8192,detail,engine.bufStVertAdj8,shared,131072,131072,0,0,1,unbound
+amort,8192,detail,engine.bufStFaceAdj4,shared,127008,131072,0,0,1,unbound
+amort,8192,detail,engine.bufStEdgeAdj8,shared,385056,393216,0,0,1,unbound
+amort,8192,detail,engine.bufFaceHashCount,shared,262144,262144,0,0,1,unbound
+amort,8192,detail,engine.bufFaceHashSlots,shared,1048576,1048576,0,0,1,unbound
+amort,8192,detail,engine.bufVtCandA,shared,131072,131072,0,0,1,unbound
+amort,8192,detail,engine.bufVtCandB,shared,131072,131072,0,0,1,unbound
+amort,8192,detail,engine.bufEeCandA,shared,385056,393216,0,0,1,unbound
+amort,8192,detail,engine.bufEeCandB,shared,385056,393216,0,0,1,unbound
+amort,8192,detail,engine.bufVtRevA,shared,131072,131072,0,0,1,unbound
+amort,8192,detail,engine.bufVtRevB,shared,131072,131072,0,0,1,unbound
+amort,8192,detail,engine.bufEeRevA,shared,385056,393216,0,0,1,unbound
+amort,8192,detail,engine.bufEeRevB,shared,385056,393216,0,0,1,unbound
+amort,8192,detail,engine.bufStPrevPos4,shared,131072,131072,0,0,1,unbound
+amort,8192,detail,engine.bufStDoHashFlag,shared,24,24,0,0,1,unbound
+amort,8192,detail,engine.bufStIndirectArgs,shared,32,32,0,0,1,unbound
+amort,8192,detail,engine.bufStLongEdgeQueue,private,96264,98304,0,0,1,unbound
+amort,8192,detail,engine.bufBvh8FastFlag,shared,16,16,1,0,1,shared-topology
+amort,8192,detail,engine.bvh8SweptRanges,shared,258064,262144,1,0,1,shared-topology
+amort,8192,detail,engine.bvh8Buffers.faceVerts,shared,254016,262144,1,0,1,shared-topology
+amort,8192,detail,engine.bvh8Buffers.edgeVerts,shared,481344,491520,1,0,1,shared-topology
+amort,8192,detail,engine.bvh8Buffers.edgeChildMaxIDs,shared,13824,13824,1,0,1,shared-topology
+amort,8192,detail,engine.bvh8Buffers.vertOrder,shared,32768,32768,1,0,1,shared-topology
+amort,8192,detail,engine.bvh8Buffers.faceNodes,shared,272928,278528,1,1,0,per-world-state
+amort,8192,detail,engine.bvh8Buffers.edgeNodes,shared,743632,753664,1,1,0,per-world-state
+amort,8192,detail,engine.bvh8Buffers.pos4A,shared,131072,131072,1,1,0,per-world-state
+amort,8192,detail,engine.bvh8Buffers.pos4B,shared,131072,131072,1,1,0,per-world-state
+amort,8192,detail,engine.bvh8Buffers.predPos4,shared,131072,131072,1,1,0,per-world-state
+amort,8192,detail,engine.bvh8Buffers.indirectArgs,shared,64,64,1,0,1,shared-topology
+amort,8192,detail,engine.bvh8Buffers.faceScratchA,shared,1024,1024,1,1,0,per-world-state
+amort,8192,detail,engine.bvh8Buffers.faceScratchB,shared,32,32,1,0,1,shared-topology
+amort,8192,detail,engine.bvh8Buffers.edgeScratchA,shared,1536,1536,1,1,0,per-world-state
+amort,8192,detail,engine.bvh8Buffers.edgeScratchB,shared,32,32,1,0,1,shared-topology
+amort,8192,detail,engine.bvh8Buffers.prevVt,shared,262144,262144,1,1,1,per-world-state
+amort,8192,detail,engine.bvh8Buffers.prevEe,shared,770112,786432,1,1,1,per-world-state
+amort,8192,detail,engine.bufStandalonePos,shared,98304,98304,0,0,1,unbound
+amort,8192,detail,engine.bufStandaloneVtV,shared,524288,524288,0,0,1,unbound
+amort,8192,detail,engine.bufStandaloneVtF,shared,524288,524288,0,0,1,unbound
+amort,8192,detail,engine.bufStandaloneEe0,shared,1540224,1556480,0,0,1,unbound
+amort,8192,detail,engine.bufStandaloneEe1,shared,1540224,1556480,0,0,1,unbound
+amort,8192,detail,engine.bufStandaloneCounters,shared,64,64,0,0,1,unbound
+amort,8192,detail,caller.positions,shared,98304,98304,1,1,0,caller-io
+amort,8192,detail,caller.vtV,shared,524288,524288,1,1,0,caller-io
+amort,8192,detail,caller.vtF,shared,524288,524288,1,1,0,caller-io
+amort,8192,detail,caller.ee0,shared,1540224,1556480,1,1,0,caller-io
+amort,8192,detail,caller.ee1,shared,1540224,1556480,1,1,0,caller-io
+amort,8192,detail,caller.counters,shared,64,64,1,1,0,caller-io
+amort,8192,class,shared-topology,,1302304,1324688,,,,1.2633 MiB
+amort,8192,class,per-world-state,,2444592,2476544,,,,2.3618 MiB
+amort,8192,class,per-world-const,,0,0,,,,0.0000 MiB
+amort,8192,class,unbound,,10529584,10649720,,,,10.1564 MiB
+amort,8192,class,caller-io,,4227392,4259904,,,,4.0626 MiB
+amort,8192,reconcile,engine-buffers-per-world,,,14450952,,,,13.7815 MiB
+amort,8192,reconcile,created-delta-per-world,,,14827520,,,,14.1406 MiB (2 worlds)
+grid,8192,detail,engine.bufFaces,shared,190512,196608,1,0,1,shared-topology
+grid,8192,detail,engine.bufEdges,shared,192528,196608,1,0,1,shared-topology
+grid,8192,detail,engine.bufVertGraph8,shared,262144,262144,0,0,1,unbound
+grid,8192,detail,engine.bufVertAdj8,shared,262144,262144,1,0,1,shared-topology
+grid,8192,detail,engine.bufFaceAdj4,shared,254016,262144,0,0,1,unbound
+grid,8192,detail,engine.bufFaceEdges,shared,190512,196608,0,0,1,unbound
+grid,8192,detail,engine.bufEdgeAdj8,shared,770112,786432,0,0,1,unbound
+grid,8192,detail,engine.bufVertFace2,shared,65536,65536,0,0,1,unbound
+grid,8192,detail,engine.bufStVertGraph8,shared,131072,131072,0,0,1,unbound
+grid,8192,detail,engine.bufStVertAdj8,shared,131072,131072,0,0,1,unbound
+grid,8192,detail,engine.bufStFaceAdj4,shared,127008,131072,0,0,1,unbound
+grid,8192,detail,engine.bufStEdgeAdj8,shared,385056,393216,0,0,1,unbound
+grid,8192,detail,engine.bufFaceHashCount,shared,262144,262144,0,0,1,unbound
+grid,8192,detail,engine.bufFaceHashSlots,shared,1048576,1048576,0,0,1,unbound
+grid,8192,detail,engine.bufVtCandA,shared,131072,131072,0,0,1,unbound
+grid,8192,detail,engine.bufVtCandB,shared,131072,131072,0,0,1,unbound
+grid,8192,detail,engine.bufEeCandA,shared,385056,393216,0,0,1,unbound
+grid,8192,detail,engine.bufEeCandB,shared,385056,393216,0,0,1,unbound
+grid,8192,detail,engine.bufVtRevA,shared,131072,131072,0,0,1,unbound
+grid,8192,detail,engine.bufVtRevB,shared,131072,131072,0,0,1,unbound
+grid,8192,detail,engine.bufEeRevA,shared,385056,393216,0,0,1,unbound
+grid,8192,detail,engine.bufEeRevB,shared,385056,393216,0,0,1,unbound
+grid,8192,detail,engine.bufStPrevPos4,shared,131072,131072,0,0,1,unbound
+grid,8192,detail,engine.bufStDoHashFlag,shared,24,24,0,0,1,unbound
+grid,8192,detail,engine.bufStIndirectArgs,shared,32,32,0,0,1,unbound
+grid,8192,detail,engine.bufStLongEdgeQueue,private,96264,98304,0,0,1,unbound
+grid,8192,detail,engine.bufBvh8FastFlag,shared,16,16,0,0,1,unbound
+grid,8192,detail,engine.gridHashBuffers.faceBoxes,shared,762048,770048,1,1,0,per-world-state
+grid,8192,detail,engine.gridHashBuffers.edgeBoxes,shared,770112,786432,1,1,0,per-world-state
+grid,8192,detail,engine.gridHashBuffers.faceCount,shared,262144,262144,1,1,0,per-world-state
+grid,8192,detail,engine.gridHashBuffers.edgeCount,shared,262144,262144,1,1,0,per-world-state
+grid,8192,detail,engine.gridHashBuffers.faceOffset,shared,262144,262144,1,1,0,per-world-state
+grid,8192,detail,engine.gridHashBuffers.edgeOffset,shared,262144,262144,1,1,0,per-world-state
+grid,8192,detail,engine.gridHashBuffers.faceCursor,shared,262144,262144,1,1,0,per-world-state
+grid,8192,detail,engine.gridHashBuffers.edgeCursor,shared,262144,262144,1,1,0,per-world-state
+grid,8192,detail,engine.gridHashBuffers.faceBlockSums,shared,1024,1024,1,1,0,per-world-state
+grid,8192,detail,engine.gridHashBuffers.edgeBlockSums,shared,1024,1024,1,1,0,per-world-state
+grid,8192,detail,engine.gridHashBuffers.faceSorted,shared,4572288,4587520,1,1,0,per-world-state
+grid,8192,detail,engine.gridHashBuffers.edgeSorted,shared,4620672,4636672,1,1,0,per-world-state
+grid,8192,detail,engine.gridHashBuffers.overflowCnt,shared,16,16,1,0,1,shared-topology
+grid,8192,detail,engine.gridHashBuffers.faceOverflow,shared,762048,770048,1,0,1,shared-topology
+grid,8192,detail,engine.gridHashBuffers.edgeOverflow,shared,770112,786432,1,0,1,shared-topology
+grid,8192,detail,engine.gridHashBuffers.vertOrder,shared,32768,32768,1,0,1,shared-topology
+grid,8192,detail,engine.gridHashBuffers.edgeOrder,shared,96264,98304,1,0,1,shared-topology
+grid,8192,detail,engine.gridHashBuffers.prevVt,shared,131072,131072,1,1,1,per-world-state
+grid,8192,detail,engine.gridHashBuffers.prevEe,shared,385056,393216,1,1,1,per-world-state
+grid,8192,detail,engine.bufStandalonePos,shared,98304,98304,0,0,1,unbound
+grid,8192,detail,engine.bufStandaloneVtV,shared,131072,131072,0,0,1,unbound
+grid,8192,detail,engine.bufStandaloneVtF,shared,131072,131072,0,0,1,unbound
+grid,8192,detail,engine.bufStandaloneEe0,shared,385056,393216,0,0,1,unbound
+grid,8192,detail,engine.bufStandaloneEe1,shared,385056,393216,0,0,1,unbound
+grid,8192,detail,engine.bufStandaloneCounters,shared,64,64,0,0,1,unbound
+grid,8192,detail,caller.positions,shared,98304,98304,1,1,0,caller-io
+grid,8192,detail,caller.vtV,shared,131072,131072,1,1,0,caller-io
+grid,8192,detail,caller.vtF,shared,131072,131072,1,1,0,caller-io
+grid,8192,detail,caller.ee0,shared,385056,393216,1,1,0,caller-io
+grid,8192,detail,caller.ee1,shared,385056,393216,1,1,0,caller-io
+grid,8192,detail,caller.counters,shared,64,64,1,1,0,caller-io
+grid,8192,class,shared-topology,,2306392,2342928,,,,2.2344 MiB
+grid,8192,class,per-world-state,,12816160,12879872,,,,12.2832 MiB
+grid,8192,class,per-world-const,,0,0,,,,0.0000 MiB
+grid,8192,class,unbound,,7049792,7143560,,,,6.8126 MiB
+grid,8192,class,caller-io,,1130624,1146944,,,,1.0938 MiB
+grid,8192,reconcile,engine-buffers-per-world,,,22366360,,,,21.3302 MiB
+grid,8192,reconcile,created-delta-per-world,,,23019520,,,,21.9531 MiB (2 worlds)
