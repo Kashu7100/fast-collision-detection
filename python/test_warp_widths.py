@@ -43,6 +43,28 @@ def test_cache_width(detector, k):
     np.testing.assert_array_equal(peak, [k, k])
 
 
+def test_meshlet_k8_discovery_block_equivalence():
+    # Multiple full blocks and a partial tail. Many equal-distance candidates
+    # make ordering differences in the saved rows visible on reuse.
+    points, faces = layers(13)
+    points[:, 2] = np.round(points[:, 2], 3)
+    d = WarpMeshletCollisionDetector(points, faces, top_k=8, stride=3)
+    results = []
+    for width in (8, 32):
+        d._vt_block = width
+        d.reset()
+        rows = []
+        for _ in range(4):
+            vt, ee = d.detect(points)
+            # Block reservations may change the global compact output order.
+            for pairs in (vt, ee):
+                rows.append(pairs[np.lexsort((pairs[:, 1], pairs[:, 0]))])
+            rows.extend((d.vt_prev.numpy(), d.ee_prev.numpy(), d.ee_rev.numpy()))
+        results.append(rows)
+    for small, full in zip(*results):
+        np.testing.assert_array_equal(small, full)
+
+
 @pytest.mark.parametrize("detector", [WarpCollisionDetector, WarpMeshletCollisionDetector])
 def test_stride_and_radius(detector):
     points, faces = layers(2)

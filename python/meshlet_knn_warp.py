@@ -881,7 +881,7 @@ def ms_warp_query_vt_k8_kernel(
     tid = wp.tid()
     if tid == 0 and state[2] != 0:
         state[1] = 0
-    lane = tid & 31
+    lane = tid % wp.block_dim()
     q_idx = wp.min(tid, total_q - 1)
     active = tid < total_q
     rv = query_order[q_idx]
@@ -1229,6 +1229,10 @@ class WarpMeshletCollisionDetector(CollisionMesh):
         self.high_recall = bool(high_recall)
         self.virt_count = virt_count
         self.total_q = self.vertex_count + virt_count
+        # Small K8 grids have too few warps to hide divergent box walks.
+        # Aim for 16 resident groups per SM using 8 queries per block.
+        # Larger grids already have enough work to fill whole warps.
+        self._vt_block = 8 if self.top_k == 8 and self.total_q <= 128 * self.device.sm_count else 32
         self.meshlet_count = max(1, (self.face_count + 31) // 32)
         self.super_count = max(1, (self.meshlet_count + 31) // 32)
 
@@ -1316,7 +1320,7 @@ class WarpMeshletCollisionDetector(CollisionMesh):
              self.meshlet_lo, self.meshlet_hi, self.super_lo, self.super_hi,
              self.vt_prev, self.counts, self.vt_query, self.vt_target, self.state,
              radius_sq, self.vertex_count, self.total_q, self.super_count],
-            block_dim=32,
+            block_dim=self._vt_block,
             device=self.device,
         )
         wp.launch(
