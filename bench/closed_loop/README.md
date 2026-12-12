@@ -96,6 +96,19 @@ python bench/closed_loop/closed_loop.py --device cuda:0 --scene crumple --n 64 \
     --frames 60 --warp-k 8 --arm warp-hash warp-frontier warp-meshlet warp-meshlet-high
 ```
 
+Use `warp-retained` with `--warp-k 8` to test extra triangle proposals
+without widening the solver rows. After building the native
+K8 library with `FCD_ST_KNN_SLOTS=8 bash scripts/build_cuda.sh`, run
+
+```sh
+FCD_WARP_BUILD=.build/cuda-k8 python bench/closed_loop/closed_loop.py \
+    --device cuda:0 --scene crumple --mesh right --size 0.6 --gap 0.0055 \
+    --n 180 --frames 60 --rows 128 --warp-k 8 --arm st-knn warp-hash warp-retained
+```
+
+Repeat the comparison across starts. Parallel hash insertion and solver
+row ordering can change whether a run develops a crossing.
+
 For detector throughput alone, build the Suite v3 bridge with
 `bash scripts/build_warp_benchmark.sh` and run
 
