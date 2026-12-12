@@ -112,6 +112,8 @@ typedef struct FcdCoreMeshletView {
     uint32_t virt_sample_count;
     uint32_t total_query_count;                /* vertex_count + virt_sample_count */
     uint32_t high_recall;
+    uint32_t anchor_rv;                        /* reordered vertex nearest the rest-pose bounds centre; its current
+                                                  position anchors the FP16 box frame far from the origin (#79) */
 
     const uint32_t* reord_to_orig_v;           /* [vertex_count] */
     const uint32_t* meshlet_reord_verts;       /* [slot_count] */

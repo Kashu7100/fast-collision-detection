@@ -2583,27 +2583,6 @@ static T* msUploadDevice(const void* data, size_t count) {
     return ptr;
 }
 
-// The vertex nearest the centre of the rest-pose bounds (lowest index on ties). Its current position
-// anchors the FP16 box frame far from the world origin (#79), keeping box coordinates small.
-static uint32_t centralVertex(const float* restPos, uint32_t v) {
-    if (!restPos || v == 0u) return 0u;
-    float loX = restPos[0], loY = restPos[1], loZ = restPos[2];
-    float hiX = loX, hiY = loY, hiZ = loZ;
-    for (uint32_t i = 1u; i < v; ++i) {
-        const float x = restPos[i * 3u], y = restPos[i * 3u + 1u], z = restPos[i * 3u + 2u];
-        loX = std::min(loX, x); loY = std::min(loY, y); loZ = std::min(loZ, z);
-        hiX = std::max(hiX, x); hiY = std::max(hiY, y); hiZ = std::max(hiZ, z);
-    }
-    const float cx = (loX + hiX) * 0.5f, cy = (loY + hiY) * 0.5f, cz = (loZ + hiZ) * 0.5f;
-    uint32_t best = 0u;
-    float bestD = std::numeric_limits<float>::max();
-    for (uint32_t i = 0u; i < v; ++i) {
-        const float dx = restPos[i * 3u] - cx, dy = restPos[i * 3u + 1u] - cy, dz = restPos[i * 3u + 2u] - cz;
-        const float d = dx * dx + dy * dy + dz * dz;
-        if (d < bestD) { bestD = d; best = i; }
-    }
-    return best;
-}
 } // namespace
 
 struct MeshletParityGraph {
@@ -3021,13 +3000,6 @@ MeshletKnnCuda::MeshletKnnCuda(
     impl->d_vertLocalMask         = msUploadDevice<MeshletVertLocalMask>(view.vert_local_mask, std::max<uint32_t>(1u, totalQ));
     impl->d_virtSampleInfo        = msUploadDevice<uint4>(view.virt_sample_info, view.virt_sample_count);
     impl->d_faceAdj4              = msUploadDevice<uint4>(view.face_adj4, slotCount);
-    uint32_t anchorRv = 0u;
-    if (v > 0u && view.reord_to_orig_v) {
-        const uint32_t bestOrig = centralVertex(mesh.restPositions.data(), v);
-        for (uint32_t rv = 0u; rv < v; ++rv) {
-            if (view.reord_to_orig_v[rv] == bestOrig) { anchorRv = rv; break; }
-        }
-    }
     fcd_core_meshlet_destroy(built);
 
     impl->d_pos4           = msAllocZeroDevice<float4>(std::max<uint32_t>(1u, totalQ));
@@ -3055,7 +3027,7 @@ MeshletKnnCuda::MeshletKnnCuda(
     impl->params.edgeCount = e;
     impl->params.meshletCount = mCount;
     impl->params.queryClusterCount = clusterCount;
-    impl->params.anchorRv = anchorRv;
+    impl->params.anchorRv = view.anchor_rv;
     impl->params.spatial = spatial ? 1u : 0u;
 
     valid = impl->d_reordToOrigV && impl->d_meshletReordVerts && impl->d_meshletFaceCount &&
