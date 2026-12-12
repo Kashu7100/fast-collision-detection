@@ -960,7 +960,7 @@ __device__ __forceinline__ void msFlushCandList(
     const uint32_t* sCand, uint32_t head, uint32_t tail,
     bool active, bool isVirt, uint32_t myU0, uint32_t myU1, float3 myP,
 #if FCD_ST_KNN_SLOTS == 8
-    float3 origin, const MeshletVertLocalMask* __restrict__ masks, uint32_t query,
+    const MeshletParams& u, const MeshletVertLocalMask* __restrict__ masks, uint32_t query,
 #else
     __half myLoX, __half myLoY, __half myLoZ, __half myHiX, __half myHiY, __half myHiZ,
     const MeshletVertLocalMask& myLoc, __half creaseH,
@@ -973,6 +973,9 @@ __device__ __forceinline__ void msFlushCandList(
     Top4& top, __half& worstD2H
 ) {
 #if FCD_ST_KNN_SLOTS == 8
+    // FP16 query bounds in the frame ms_build_boxes used for this step's boxes. Re-read from the kernel
+    // parameters and pos4 here rather than kept live across the candidate loop (it would spill at 80 registers).
+    const float3 origin = msFrameOrigin(u, pos4);
     const float3 safeP = active ? myP : origin;
     const __half myLoX = msHalfDown(safeP.x, origin.x), myLoY = msHalfDown(safeP.y, origin.y), myLoZ = msHalfDown(safeP.z, origin.z);
     const __half myHiX = msHalfUp(safeP.x, origin.x),   myHiY = msHalfUp(safeP.y, origin.y),   myHiZ = msHalfUp(safeP.z, origin.z);
@@ -1288,7 +1291,7 @@ __global__ void ms_query_vt_kernel(
                     msFlushCandList(
                         sWork[sgId], head, tail, active, isVirt, myU0, myU1, myP,
 #if FCD_ST_KNN_SLOTS == 8
-                        origin, vertLocalMask, myRv,
+                        u, vertLocalMask, myRv,
 #else
                         myLoX, myLoY, myLoZ, myHiX, myHiY, myHiZ, myLoc, creaseH,
 #endif
@@ -1314,7 +1317,7 @@ __global__ void ms_query_vt_kernel(
         msFlushCandList(
             sWork[sgId], head, tail, active, isVirt, myU0, myU1, myP,
 #if FCD_ST_KNN_SLOTS == 8
-            origin, vertLocalMask, myRv,
+            u, vertLocalMask, myRv,
 #else
             myLoX, myLoY, myLoZ, myHiX, myHiY, myHiZ, myLoc, creaseH,
 #endif
