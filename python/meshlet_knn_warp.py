@@ -310,8 +310,6 @@ def ms_warp_query_vt_kernel(
     radius_sq: float,
     v_count: int,
     total_q: int,
-    face_count: int,
-    meshlet_count: int,
     super_count: int,
 ):
     if state[2] == 0 and state[3] == 0:
@@ -324,18 +322,6 @@ def ms_warp_query_vt_kernel(
     active = tid < total_q
     rv = query_order[q_idx]
     is_virt = rv >= v_count
-    u0 = rv
-    u1 = rv
-    if is_virt:
-        vi = virt_info[rv - v_count]
-        u0 = vi[0]
-        u1 = vi[1]
-    p = query_pos[rv]
-    if active and not is_virt and state[2] != 0:
-        prev_disc_pos[rv] = p
-    ring0 = load_ring(rings, u0)
-    ring1 = load_ring(rings, u1)
-
     new_phase = state[0] & 1
     old_phase = 1 - new_phase
 
@@ -344,6 +330,17 @@ def ms_warp_query_vt_kernel(
 
     # Warm-start from previous top-4 + adjacent faces
     if active:
+        u0 = rv
+        u1 = rv
+        if is_virt:
+            vi = virt_info[rv - v_count]
+            u0 = vi[0]
+            u1 = vi[1]
+        p = query_pos[rv]
+        if not is_virt and state[2] != 0:
+            prev_disc_pos[rv] = p
+        ring0 = load_ring(rings, u0)
+        ring1 = load_ring(rings, u1)
         own = vt_prev[old_phase, rv]
         for k in range(4):
             s = ms_select4(own, k)
@@ -620,6 +617,8 @@ def ms_warp_ee_kernel(
                     while faces != wp.uint32(0):
                         fi, faces = pop_first(faces)
                         fe = slot_face_edges[start_face + fi]
+                        if fe[3] <= edge_id:
+                            continue
                         for j in range(3):
                             candidate = ms_select4(fe, j)
                             if candidate > edge_id:
@@ -872,8 +871,6 @@ def ms_warp_query_vt_k8_kernel(
     radius_sq: float,
     v_count: int,
     total_q: int,
-    face_count: int,
-    meshlet_count: int,
     super_count: int,
 ):
     if state[2] == 0 and state[3] == 0:
@@ -886,18 +883,6 @@ def ms_warp_query_vt_k8_kernel(
     active = tid < total_q
     rv = query_order[q_idx]
     is_virt = rv >= v_count
-    u0 = rv
-    u1 = rv
-    if is_virt:
-        vi = virt_info[rv - v_count]
-        u0 = vi[0]
-        u1 = vi[1]
-    p = query_pos[rv]
-    if active and not is_virt and state[2] != 0:
-        prev_disc_pos[rv] = p
-    ring0 = load_ring(rings, u0)
-    ring1 = load_ring(rings, u1)
-
     new_phase = state[0] & 1
     old_phase = 1 - new_phase
 
@@ -905,6 +890,17 @@ def ms_warp_query_vt_k8_kernel(
     dists = vec8f(radius_sq)
 
     if active:
+        u0 = rv
+        u1 = rv
+        if is_virt:
+            vi = virt_info[rv - v_count]
+            u0 = vi[0]
+            u1 = vi[1]
+        p = query_pos[rv]
+        if not is_virt and state[2] != 0:
+            prev_disc_pos[rv] = p
+        ring0 = load_ring(rings, u0)
+        ring1 = load_ring(rings, u1)
         own = vt_prev[old_phase, rv]
         for k in range(8):
             s = ms_select8(own, k)
@@ -1177,6 +1173,8 @@ def ms_warp_ee_k8_kernel(
                     while faces != wp.uint32(0):
                         fi, faces = pop_first(faces)
                         fe = slot_face_edges[start_face + fi]
+                        if fe[3] <= edge_id:
+                            continue
                         for j in range(3):
                             candidate = ms_select4(fe, j)
                             if candidate > edge_id:
@@ -1307,7 +1305,7 @@ class WarpMeshletCollisionDetector(CollisionMesh):
              self.rings, self.slot_faces, self.face_adj4, self.tri_lo, self.tri_hi,
              self.meshlet_lo, self.meshlet_hi, self.super_lo, self.super_hi,
              self.vt_prev, self.counts, self.vt_query, self.vt_target, self.state,
-             radius_sq, self.vertex_count, self.total_q, self.face_count, self.meshlet_count, self.super_count],
+             radius_sq, self.vertex_count, self.total_q, self.super_count],
             block_dim=32,
             device=self.device,
         )
