@@ -91,3 +91,54 @@ def test_meshlet_spatial_recovery(k):
         assert d.state.numpy()[2] == expected
         assert np.any((ee[:, 0] == 0) & (ee[:, 1] == 3))
         assert len(np.unique(ee, axis=0)) == len(ee)
+
+
+def test_retained_width():
+    with pytest.raises(ValueError, match="top_k=8"):
+        WarpCollisionDetector(*layers(), retain_vt_candidates=True)
+    assert WarpCollisionDetector(*layers(), top_k=8)._retained_vt is None
+
+
+@pytest.mark.parametrize("options", [{}, {"frontier": True}, {"merged_expansion": False}])
+def test_retained_candidates(options):
+    points, faces = layers()
+    d = WarpCollisionDetector(points, faces, top_k=8, stride=8, retain_vt_candidates=True, **options)
+    d.encode(d.positions)
+    wp.synchronize()
+    with wp.ScopedCapture() as capture:
+        d.encode(d.positions)
+
+    # Force a crowded row without relying on hash insertion order. Each lane
+    # sees the eight common seeds and a closer private proposal.
+    d.reset()
+    d.encode(d.positions)
+    d.vertex_reverse.fill_(-1)
+    previous = np.full_like(d.previous_vt.numpy(), -1)
+    previous[0, 0] = np.arange(4, 12)
+    d.previous_vt.assign(previous)
+    proposals = np.full_like(d._retained_vt.numpy(), -1)
+    proposals[0, :4] = [1, 2, 3, 1]
+    d._retained_vt.assign(proposals)
+    wp.capture_launch(capture.graph)
+    vt, ee = d.pairs()
+    np.testing.assert_array_equal(np.sort(vt[vt[:, 0] == 0, 1]), np.arange(1, 9))
+    assert set(d._retained_vt.numpy()[0]) == {9, 10}
+    for pairs in (vt, ee):
+        assert len(np.unique(pairs, axis=0)) == len(pairs)
+        assert np.bincount(pairs[:, 0]).max(initial=0) <= 8
+
+    # Remove all other paths to the saved targets. Moving layer 10 just
+    # outside the new row's reach must leave only layer 9, once.
+    d.vertex_reverse.fill_(-1)
+    d.previous_vt.fill_(-1)
+    points[30:33, 2] += .1
+    d.positions.assign(points)
+    d.last_positions.assign(points)  # Suppress a spatial rebuild for this isolated test.
+    wp.capture_launch(capture.graph)
+    vt, _ = d.pairs()
+    assert d.hash_counts.numpy().sum() == 0
+    assert vt[vt[:, 0] == 0, 1].tolist() == [9]
+    assert np.all(d._retained_vt.numpy()[0] == -1)
+    d._retained_vt.assign(proposals)
+    d.reset()
+    assert np.all(d._retained_vt.numpy() == -1)

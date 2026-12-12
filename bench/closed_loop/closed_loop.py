@@ -42,6 +42,7 @@ ARMS = {
     "meshlet-high": dict(backend="meshlet-knn", meshlet_high_recall=True),
     "meshlet": dict(backend="meshlet-knn"),
     "warp-hash": dict(backend="hash"),
+    "warp-retained": dict(backend="hash", retain_vt_candidates=True),
     "warp-frontier": dict(backend="hash", frontier=True),
     "warp-meshlet": dict(backend="meshlet"),
     "warp-meshlet-high": dict(backend="meshlet", high_recall=True),
@@ -501,6 +502,8 @@ def main():
     p.add_argument("--tag", default="", help="label for this run, such as _r1")
     p.add_argument("--out", type=Path, default=Path("closed_loop_out"), help="folder for results.jsonl")
     opt = p.parse_args()
+    if "warp-retained" in opt.arm and opt.warp_k != 8:
+        p.error("warp-retained requires --warp-k 8")
     wp.config.quiet = True
     opt.out.mkdir(parents=True, exist_ok=True)
     edge = mean_edge(opt)

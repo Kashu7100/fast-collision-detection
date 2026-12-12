@@ -101,12 +101,14 @@ def check_pairs(vt, ee, faces, edges, vertex_count, top_k=4):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--scenes", nargs="*", type=int, default=list(range(13)))
-    parser.add_argument("--backends", nargs="+", choices=("warp-bvh8", "warp", "warp-fast", "warp-frontier", "meshlet-warp", "meshlet-warp-high", "meshlet-high", "st-knn", "meshlet-knn", "bvh8"), default=["warp", "st-knn", "bvh8"])
+    parser.add_argument("--backends", nargs="+", choices=("warp-bvh8", "warp", "warp-retained", "warp-fast", "warp-frontier", "meshlet-warp", "meshlet-warp-high", "meshlet-high", "st-knn", "meshlet-knn", "bvh8"), default=["warp", "st-knn", "bvh8"])
     parser.add_argument("--skip-quality", action="store_true")
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--top-k", type=int, choices=(4, 8), default=4)
     parser.add_argument("--json", type=Path)
     arguments = parser.parse_args()
+    if "warp-retained" in arguments.backends and arguments.top_k != 8:
+        parser.error("warp-retained requires --top-k 8")
     if arguments.repeats < 1:
         parser.error("--repeats must be positive")
     if not arguments.scenes or any(index < 0 or index >= 13 for index in arguments.scenes):
@@ -135,6 +137,9 @@ def main():
                 detectors[backend] = WarpBVH8CollisionDetector(rest, faces, radius, top_k=k)
             elif backend == "warp":
                 detectors[backend] = WarpCollisionDetector(rest, faces, radius, top_k=arguments.top_k)
+            elif backend == "warp-retained":
+                detectors[backend] = WarpCollisionDetector(
+                    rest, faces, radius, top_k=k, retain_vt_candidates=True)
             elif backend == "warp-frontier":
                 detectors[backend] = WarpCollisionDetector(rest, faces, radius, frontier=True, top_k=k)
             elif backend == "warp-fast":

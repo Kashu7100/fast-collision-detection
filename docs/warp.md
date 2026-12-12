@@ -153,6 +153,24 @@ The NeDO builds emit both EE orientations and are unsuitable for this comparison
 The report records K and uses width-specific recall keys. The historical
 tables above measure Top-4.
 
+### Increase candidate coverage at K8
+
+Pass `retain_vt_candidates=True` to `WarpCollisionDetector` with `top_k=8`
+to retry triangles that narrowly missed selection in a crowded fold.
+Each of the four lanes saves the next two IDs left in its sorted list after
+the first merge, before expanding the winning faces. The lanes can save
+duplicates. These IDs have no guaranteed global rank. On the next search
+the kernel rechecks them against the current geometry, radius and filters.
+`reset()` clears them along with the ordinary history.
+
+Retaining VT candidates adds 32 bytes per vertex. Both output limits remain eight.
+The default search, K4 and the meshlet backend are unchanged. Compare
+against native CUDA and standard Warp with the same oracle using
+
+```bash
+bash scripts/score_warp.sh --top-k 8 --backends st-knn warp warp-retained --json .build/retained.json
+```
+
 ## Native Warp split detection
 
 ```python

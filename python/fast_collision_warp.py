@@ -1,4 +1,4 @@
-"""Detect approximate top-four mesh proximity contacts using pure Warp kernels.
+"""Detect approximate top-K mesh proximity contacts using pure Warp kernels.
 
 The GPU path uses four launches: motion/hash preparation, hash insertion,
 vertex-triangle propagation, and edge-edge propagation with compact output.
@@ -768,12 +768,13 @@ def merge_entry8(result: vec8i, result_distances: vec8f, entry: MinimumContact):
     return insert_contact8(result, result_distances, candidate, entry.distance)
 
 
-def make_vertex_k8_kernel():
+def make_vertex_k8_kernel(retain=False):
     @wp.kernel
     def vertex_st_k8_kernel(order: wp.array[int], positions: wp.array[wp.vec3], faces: wp.array[wp.vec3i], rings: Rings,
                             face_neighbors: wp.array[wp.vec4i], previous: wp.array2d[vec8i],
                             hash_counts: wp.array[int], slots: wp.array2d[int], cell_size: float, hash_mask: int, radius: float,
-                            counts: wp.array[int], query_ids: wp.array[int], target_ids: wp.array[int], step: wp.array[int], motion: wp.array[int], last_positions: wp.array[wp.vec3], vertex_reverse: wp.array2d[int], vertex_faces: wp.array[wp.vec2i]):
+                            counts: wp.array[int], query_ids: wp.array[int], target_ids: wp.array[int], step: wp.array[int], motion: wp.array[int], last_positions: wp.array[wp.vec3], vertex_reverse: wp.array2d[int], vertex_faces: wp.array[wp.vec2i],
+                            retained: wp.array2d[int]):
         thread = wp.tid()
         block_slot = thread % 128
         raw_vertex, lane = (thread // 128) * 32 + (block_slot % 32), block_slot // 32
@@ -798,6 +799,13 @@ def make_vertex_k8_kernel():
             distance = wp.tile_extract(seed_d_hi, (raw_vertex % 32) + seed_slot * 32)
             if distance < distances[7]:
                 ids, distances = insert_contact8(ids, distances, own[seed_slot + 4], distance)
+        if wp.static(retain):
+            # Each lane owns two private proposals. Recheck both against the
+            # current geometry and filters just like any other candidate.
+            for offset in range(2):
+                candidate = retained[vertex, lane + 4 * offset]
+                if candidate >= 0:
+                    ids, distances = evaluate_triangle8(vertex, p, ring, candidate, positions, faces, ids, distances)
         hint = vertex_reverse[vertex, old_phase * 4 + lane]
         if hint >= 0:
             if raw_vertex < positions.shape[0]:
@@ -830,6 +838,13 @@ def make_vertex_k8_kernel():
                 result[rank] = selected
                 selected_distances[rank] = minimum_distance
             ids, distances = erase_contact8(ids, distances, selected, radius * radius)
+        if wp.static(retain):
+            # The merge removed the eight winners from every sorted lane.
+            # Save the next two before expansion overwrites the lane list.
+            # The lane owns these slots across calls, so no ping-pong is needed.
+            if raw_vertex < positions.shape[0]:
+                retained[vertex, lane] = ids[0]
+                retained[vertex, lane + 4] = ids[1]
         frontier = wp.vec4i(result[0], result[1], result[2], result[3])
         ids, distances = result, selected_distances
         for expansion_index_round in range(4):
@@ -1030,6 +1045,7 @@ edge_st_kernel = make_edge_kernel(False, True)
 edge_st_frontier_kernel = make_edge_kernel(False, True, True)
 edge_st_fast_kernel = make_edge_kernel(False, False)
 vertex_st_k8_kernel = make_vertex_k8_kernel()
+vertex_st_k8_retained_kernel = make_vertex_k8_kernel(retain=True)
 edge_st_k8_kernel = make_edge_k8_kernel(True)
 edge_st_frontier_k8_kernel = make_edge_k8_kernel(True, True)
 edge_st_fast_k8_kernel = make_edge_k8_kernel(False)
@@ -1072,20 +1088,29 @@ class WarpCollisionDetector(CollisionMesh):
     excluded; the crease filter checks the full one-ring.
     The edge-neighbor and reverse-hint tables are ordered by rest geometry, so
     renumbering vertices or reordering faces does not change which neighbors are searched.
+    With top_k=8, retain_vt_candidates=True saves two unselected triangle
+    IDs per lane for the next search. It costs 32 extra bytes per vertex.
     Use one detector per trajectory and stream. Call reset() before an independent
     run. Discrete contact selection does not support autodiff.
     """
-    def __init__(self, rest_positions, faces, query_radius=0.0075, device="cuda", merged_expansion=True, top_k=4, stride=2, *, frontier=False, _shared=None):
+    def __init__(self, rest_positions, faces, query_radius=0.0075, device="cuda", merged_expansion=True,
+                 top_k=4, stride=2, *, frontier=False, retain_vt_candidates=False, _shared=None):
         """`merged_expansion=False` skips the EE step-4 expansion from the merged list: faster, lower EE recall."""
+        if retain_vt_candidates and top_k != 8:
+            raise ValueError("retain_vt_candidates requires top_k=8")
         super().__init__(rest_positions, faces, query_radius, device, top_k=top_k, stride=stride, _shared=_shared)
+        self._retained_vt = None
+        if retain_vt_candidates:
+            self._retained_vt = wp.full((self.vertex_count, 8), -1, dtype=int, device=self.device)
+        vertex8 = vertex_st_k8_retained_kernel if retain_vt_candidates else vertex_st_k8_kernel
         if frontier and not merged_expansion:
             raise ValueError("frontier requires merged_expansion")
         if frontier:
-            self._kernels = ((vertex_st_k8_kernel, edge_st_frontier_k8_kernel) if self.top_k == 8
+            self._kernels = ((vertex8, edge_st_frontier_k8_kernel) if self.top_k == 8
                              else (vertex_st_kernel, edge_st_frontier_kernel))
         elif not hasattr(self, "_kernels"):
             if self.top_k == 8:
-                self._kernels = (vertex_st_k8_kernel, edge_st_k8_kernel if merged_expansion else edge_st_fast_k8_kernel)
+                self._kernels = (vertex8, edge_st_k8_kernel if merged_expansion else edge_st_fast_k8_kernel)
             else:
                 self._kernels = (vertex_st_kernel, edge_st_kernel if merged_expansion else edge_st_fast_kernel)
         face_edges, face_neighbors = propagation_topology(np.asarray(faces), self.edges)
@@ -1125,6 +1150,8 @@ class WarpCollisionDetector(CollisionMesh):
         """Clear results and temporal candidates before an independent trajectory."""
         self.counts.zero_()
         self.vertex_reverse.fill_(-1)
+        if self._retained_vt is not None:
+            self._retained_vt.fill_(-1)
         self.previous_vt.fill_(-1)
         self.previous_ee.fill_(-1)
         self.reverse.fill_(-1)
@@ -1150,10 +1177,15 @@ class WarpCollisionDetector(CollisionMesh):
         wp.launch(clear_hash_kernel, max(self.hash_buckets, self.vertex_count), [self.hash_counts, self.counts, self.step, positions, self.last_positions, self.epochs, self.motion, radius, self.stride, self.last_radius], block_dim=128, device=self.device)
         wp.launch(insert_hash_kernel, self.face_count,
                   [positions, self.faces, cell_size, self.hash_mask, self.hash_counts, self.hash_slots, self.step, self.motion], block_dim=128, device=self.device)
-        wp.launch(self._kernels[0], self._threads(self.vertex_count),
-                  [self.vertex_order, positions, self.faces, self.rings, self.face_neighbors, self.previous_vt,
-                   self.hash_counts, self.hash_slots, cell_size, self.hash_mask, radius, self.counts, self.vt_query, self.vt_target, self.step, self.motion, self.last_positions, self.vertex_reverse, self.vertex_faces],
-                  block_dim=128, device=self.device)
+        vertex_inputs = [
+            self.vertex_order, positions, self.faces, self.rings, self.face_neighbors, self.previous_vt,
+            self.hash_counts, self.hash_slots, cell_size, self.hash_mask, radius, self.counts,
+            self.vt_query, self.vt_target, self.step, self.motion, self.last_positions,
+            self.vertex_reverse, self.vertex_faces,
+        ]
+        if self.top_k == 8:
+            vertex_inputs.append(self._retained_vt)
+        wp.launch(self._kernels[0], self._threads(self.vertex_count), vertex_inputs, block_dim=128, device=self.device)
         wp.launch(self._kernels[1], self._threads(self.edge_count),
                   [self.edge_order, positions, self.edge_vertices, self.rings, self.face_edges, self.edge_neighbors,
                    self.previous_vt, self.previous_ee, self.reverse,
