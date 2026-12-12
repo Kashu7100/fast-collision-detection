@@ -33,6 +33,26 @@ MS_CFL_CUM_SQ = wp.constant(0.45 * 0.45)
 
 
 @wp.func
+def box_mask(lo: wp.array[wp.vec3], hi: wp.array[wp.vec3], start: int,
+             q_lo: wp.vec3, q_hi: wp.vec3, threshold: float):
+    """One bit per child of a superbox or meshlet, including partial groups."""
+    # The cutoff can only shrink. A set bit still needs an exact distance
+    # test with the current cutoff, but a rejected child cannot become valid.
+    mask = wp.uint32(0)
+    for i in range(start, wp.min(start + 32, lo.shape[0])):
+        hit = box_distance_squared(lo[i], hi[i], q_lo, q_hi) < threshold
+        mask |= wp.uint32(hit) << wp.uint32(i - start)
+    return mask
+
+
+@wp.func
+def pop_first(mask: wp.uint32):
+    """Consume the lowest set bit first to preserve traversal order on ties."""
+    lower = mask - wp.uint32(1)
+    return int(wp.bit_count(lower & ~mask)), mask & lower
+
+
+@wp.func
 def ms_select4(v: wp.vec4i, idx: int):
     lo = wp.where((idx & 1) == 0, v[0], v[1])
     hi = wp.where((idx & 1) == 0, v[2], v[3])
@@ -338,38 +358,19 @@ def ms_warp_query_vt_kernel(
                     if nf >= 0:
                         ids, dists = ms_eval_tri(u0, u1, is_virt, p, ring0, ring1, nf, positions, slot_faces, tri_lo, tri_hi, True, ids, dists)
 
-    # Warp-cooperative cluster AABB via component-wise wp.tile_min / wp.tile_max
-    t_px = wp.tile(p[0])
-    t_py = wp.tile(p[1])
-    t_pz = wp.tile(p[2])
-    q_lo = wp.vec3(
-        wp.tile_extract(wp.tile_min(t_px), 0),
-        wp.tile_extract(wp.tile_min(t_py), 0),
-        wp.tile_extract(wp.tile_min(t_pz), 0),
-    )
-    q_hi = wp.vec3(
-        wp.tile_extract(wp.tile_max(t_px), 0),
-        wp.tile_extract(wp.tile_max(t_py), 0),
-        wp.tile_extract(wp.tile_max(t_pz), 0),
-    )
-    t_w = wp.tile(wp.where(active, dists[3], 0.0))
-    sg_worst = wp.tile_extract(wp.tile_max(t_w), 0)
+        for sb in range(super_count):
+            if box_distance_squared(super_lo[sb], super_hi[sb], p, p) >= dists[3]:
+                continue
+            meshlets = box_mask(meshlet_lo, meshlet_hi, sb * 32, p, p, dists[3])
+            while meshlets != wp.uint32(0):
+                mi, meshlets = pop_first(meshlets)
+                start_face = (sb * 32 + mi) * 32
+                faces = box_mask(tri_lo, tri_hi, start_face, p, p, dists[3])
+                while faces != wp.uint32(0):
+                    fi, faces = pop_first(faces)
+                    ids, dists = ms_eval_tri(u0, u1, is_virt, p, ring0, ring1, start_face + fi,
+                        positions, slot_faces, tri_lo, tri_hi, True, ids, dists)
 
-    for sb in range(super_count):
-        if box_distance_squared(super_lo[sb], super_hi[sb], q_lo, q_hi) <= sg_worst:
-            m_start = sb * 32
-            m_end = wp.min(m_start + 32, meshlet_count)
-            for m in range(m_start, m_end):
-                if box_distance_squared(meshlet_lo[m], meshlet_hi[m], q_lo, q_hi) <= sg_worst:
-                    if active and box_distance_squared(meshlet_lo[m], meshlet_hi[m], p, p) <= dists[3]:
-                        f_start = m * 32
-                        f_end = wp.min(f_start + 32, face_count)
-                        for slot in range(f_start, f_end):
-                            ids, dists = ms_eval_tri(u0, u1, is_virt, p, ring0, ring1, slot, positions, slot_faces, tri_lo, tri_hi, True, ids, dists)
-            t_w = wp.tile(wp.where(active, dists[3], 0.0))
-            sg_worst = wp.tile_extract(wp.tile_max(t_w), 0)
-
-    if active:
         vt_prev[new_phase, rv] = ids
 
     emit_cnt = int(0)
@@ -487,28 +488,6 @@ class DiscoveryBoxes:
     meshlet_hi: wp.array[wp.vec3]
     super_lo: wp.array[wp.vec3]
     super_hi: wp.array[wp.vec3]
-
-
-@wp.func
-def edge_candidates(boxes: DiscoveryBoxes, slot_edges: wp.array[wp.vec4i], edge_id: int,
-                    lo: wp.vec3, hi: wp.vec3, threshold: float, slot: int):
-    """Advance to a potentially closer triangle, skipping whole subtrees."""
-    while slot < slot_edges.shape[0]:
-        if slot % 1024 == 0:
-            sb = slot // 1024
-            if box_distance_squared(boxes.super_lo[sb], boxes.super_hi[sb], lo, hi) >= threshold:
-                slot += 1024
-                continue
-        if slot % 32 == 0:
-            m = slot // 32
-            if box_distance_squared(boxes.meshlet_lo[m], boxes.meshlet_hi[m], lo, hi) >= threshold:
-                slot += 32
-                continue
-        if slot_edges[slot][3] > edge_id:
-            if box_distance_squared(boxes.tri_lo[slot], boxes.tri_hi[slot], lo, hi) < threshold:
-                return slot
-        slot += 1
-    return -1
 
 
 @wp.kernel
@@ -630,18 +609,22 @@ def ms_warp_ee_kernel(
 
         # Spatial edge recovery also covers contacts with no endpoint VT seed.
         if high_recall and is_disc:
-            cursor = int(0)
-            while cursor < slot_face_edges.shape[0]:
-                slot = edge_candidates(boxes, slot_face_edges, edge_id, e_lo, e_hi, dists[3], cursor)
-                if slot < 0:
-                    break
-                fe = slot_face_edges[slot]
-                for j in range(3):
-                    candidate = ms_select4(fe, j)
-                    if candidate > edge_id:
-                        ids, dists = ms_eval_edge(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1,
-                            candidate, positions, edges, ids, dists, ee_rev, 0, False)
-                cursor = slot + 1
+            for sb in range(boxes.super_lo.shape[0]):
+                if box_distance_squared(boxes.super_lo[sb], boxes.super_hi[sb], e_lo, e_hi) >= dists[3]:
+                    continue
+                meshlets = box_mask(boxes.meshlet_lo, boxes.meshlet_hi, sb * 32, e_lo, e_hi, dists[3])
+                while meshlets != wp.uint32(0):
+                    mi, meshlets = pop_first(meshlets)
+                    start_face = (sb * 32 + mi) * 32
+                    faces = box_mask(boxes.tri_lo, boxes.tri_hi, start_face, e_lo, e_hi, dists[3])
+                    while faces != wp.uint32(0):
+                        fi, faces = pop_first(faces)
+                        fe = slot_face_edges[start_face + fi]
+                        for j in range(3):
+                            candidate = ms_select4(fe, j)
+                            if candidate > edge_id:
+                                ids, dists = ms_eval_edge(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1,
+                                    candidate, positions, edges, ids, dists, ee_rev, 0, False)
 
         ee_prev[new_phase, edge_id] = ids
 
@@ -937,37 +920,19 @@ def ms_warp_query_vt_k8_kernel(
                     if nf >= 0:
                         ids, dists = ms_eval_tri8(u0, u1, is_virt, p, ring0, ring1, nf, positions, slot_faces, tri_lo, tri_hi, True, ids, dists)
 
-    t_px = wp.tile(p[0])
-    t_py = wp.tile(p[1])
-    t_pz = wp.tile(p[2])
-    q_lo = wp.vec3(
-        wp.tile_extract(wp.tile_min(t_px), 0),
-        wp.tile_extract(wp.tile_min(t_py), 0),
-        wp.tile_extract(wp.tile_min(t_pz), 0),
-    )
-    q_hi = wp.vec3(
-        wp.tile_extract(wp.tile_max(t_px), 0),
-        wp.tile_extract(wp.tile_max(t_py), 0),
-        wp.tile_extract(wp.tile_max(t_pz), 0),
-    )
-    t_w = wp.tile(wp.where(active, dists[7], 0.0))
-    sg_worst = wp.tile_extract(wp.tile_max(t_w), 0)
+        for sb in range(super_count):
+            if box_distance_squared(super_lo[sb], super_hi[sb], p, p) >= dists[7]:
+                continue
+            meshlets = box_mask(meshlet_lo, meshlet_hi, sb * 32, p, p, dists[7])
+            while meshlets != wp.uint32(0):
+                mi, meshlets = pop_first(meshlets)
+                start_face = (sb * 32 + mi) * 32
+                faces = box_mask(tri_lo, tri_hi, start_face, p, p, dists[7])
+                while faces != wp.uint32(0):
+                    fi, faces = pop_first(faces)
+                    ids, dists = ms_eval_tri8(u0, u1, is_virt, p, ring0, ring1, start_face + fi,
+                        positions, slot_faces, tri_lo, tri_hi, True, ids, dists)
 
-    for sb in range(super_count):
-        if box_distance_squared(super_lo[sb], super_hi[sb], q_lo, q_hi) <= sg_worst:
-            m_start = sb * 32
-            m_end = wp.min(m_start + 32, meshlet_count)
-            for m in range(m_start, m_end):
-                if box_distance_squared(meshlet_lo[m], meshlet_hi[m], q_lo, q_hi) <= sg_worst:
-                    if active and box_distance_squared(meshlet_lo[m], meshlet_hi[m], p, p) <= dists[7]:
-                        f_start = m * 32
-                        f_end = wp.min(f_start + 32, face_count)
-                        for slot in range(f_start, f_end):
-                            ids, dists = ms_eval_tri8(u0, u1, is_virt, p, ring0, ring1, slot, positions, slot_faces, tri_lo, tri_hi, True, ids, dists)
-            t_w = wp.tile(wp.where(active, dists[7], 0.0))
-            sg_worst = wp.tile_extract(wp.tile_max(t_w), 0)
-
-    if active:
         vt_prev[new_phase, rv] = ids
 
     emit_cnt = int(0)
@@ -1201,18 +1166,22 @@ def ms_warp_ee_k8_kernel(
 
         # Spatial edge recovery also covers contacts with no endpoint VT seed.
         if high_recall and is_disc:
-            cursor = int(0)
-            while cursor < slot_face_edges.shape[0]:
-                slot = edge_candidates(boxes, slot_face_edges, edge_id, e_lo, e_hi, dists[7], cursor)
-                if slot < 0:
-                    break
-                fe = slot_face_edges[slot]
-                for j in range(3):
-                    candidate = ms_select4(fe, j)
-                    if candidate > edge_id:
-                        ids, dists = ms_eval_edge8(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1,
-                            candidate, positions, edges, ids, dists, ee_rev, 0, False)
-                cursor = slot + 1
+            for sb in range(boxes.super_lo.shape[0]):
+                if box_distance_squared(boxes.super_lo[sb], boxes.super_hi[sb], e_lo, e_hi) >= dists[7]:
+                    continue
+                meshlets = box_mask(boxes.meshlet_lo, boxes.meshlet_hi, sb * 32, e_lo, e_hi, dists[7])
+                while meshlets != wp.uint32(0):
+                    mi, meshlets = pop_first(meshlets)
+                    start_face = (sb * 32 + mi) * 32
+                    faces = box_mask(boxes.tri_lo, boxes.tri_hi, start_face, e_lo, e_hi, dists[7])
+                    while faces != wp.uint32(0):
+                        fi, faces = pop_first(faces)
+                        fe = slot_face_edges[start_face + fi]
+                        for j in range(3):
+                            candidate = ms_select4(fe, j)
+                            if candidate > edge_id:
+                                ids, dists = ms_eval_edge8(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1,
+                                    candidate, positions, edges, ids, dists, ee_rev, 0, False)
 
         ee_prev[new_phase, edge_id] = ids
 
