@@ -2288,7 +2288,7 @@ int32_t DirectedVtCudaEngine::setGroups(const uint32_t* queryGroupIds, const uin
     if (!impl->d_queryGroupIds) {
         uint32_t* newQ = dvtAllocDevice<uint32_t>(queryCount);
         uint32_t* newF = dvtAllocDevice<uint32_t>(faceCount);
-        uint32_t* newE = dvtAllocZeroDevice<uint32_t>(1u);
+        uint32_t* newE = dvtAllocDevice<uint32_t>(1u);
         if (!newQ || !newF || !newE) {
             cudaFree(newQ);
             cudaFree(newF);
