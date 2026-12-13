@@ -20,6 +20,7 @@
 
 #include "fast_collision.h"
 #include "fast_collision_cuda.h"
+#include "fcd_params.h"
 #include "../src/collision_mesh.hpp"
 #include "oracle.hpp"
 
@@ -273,6 +274,9 @@ int main(int argc, char** argv) {
             }
         }
         std::unordered_set<uint64_t> vtFound, eeFound;
+#ifdef FCD_EE_BOTH_SIDES
+        std::unordered_set<uint64_t> directedEe;
+#endif
         int invalid = 0;
         for (uint32_t i = 0; i < stats.vt_count; ++i) {
             const uint32_t q = vtV[i], target = vtF[i];
@@ -282,13 +286,25 @@ int main(int argc, char** argv) {
         }
         for (uint32_t i = 0; i < stats.ee_count; ++i) {
             const uint32_t a = ee0[i], b = ee1[i];
-            if (a >= mesh.edgeCount || b >= mesh.edgeCount || a >= b) { ++invalid; continue; }
+            if (a >= mesh.edgeCount || b >= mesh.edgeCount || a == b) { ++invalid; continue; }
             const uint32_t a0 = mesh.edges[a * 2u], a1 = mesh.edges[a * 2u + 1u];
             const uint32_t b0 = mesh.edges[b * 2u], b1 = mesh.edges[b * 2u + 1u];
             if (a0 == b0 || a0 == b1 || a1 == b0 || a1 == b1) ++invalid;
-            else if (!eeFound.insert(oracle::packKey(a, b)).second) ++invalid;
+#ifdef FCD_EE_BOTH_SIDES
+            // Reject repeats from the same owner, but score either direction
+            // once against the canonical, undirected oracle.
+            else if (!directedEe.insert(oracle::packKey(a, b)).second) ++invalid;
+            else eeFound.insert(oracle::packKey(std::min(a, b), std::max(a, b)));
+#else
+            else if (a > b || !eeFound.insert(oracle::packKey(a, b)).second) ++invalid;
+#endif
         }
-        const uint32_t width = maxVt / v;
+        // Pair buffers are shared across backends and can be sized for BVH8 K=16.
+#ifdef FCD_ST_KNN_SLOTS
+        constexpr uint32_t width = FCD_ST_KNN_SLOTS;
+#else
+        constexpr uint32_t width = FCD_CAND_K;
+#endif
         const auto exact = oracle::evaluate(mesh, frame, sc.queryRadius, width);
         const auto vt = frameMisses(exact.vtTopKGroups, vtFound);
         const auto ee = frameMisses(exact.eeTopKGroups, eeFound);

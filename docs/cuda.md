@@ -19,9 +19,10 @@ powershell -ExecutionPolicy Bypass -File scripts/score_cuda.ps1 --device-only
 `FcdConfig.meshlet_high_recall = 2` enables the CUDA Meshlet direct EE spatial
 discovery preset. It is off by default, implies high recall, and uses the core
 rest-midpoint ordering plus refitted 16-edge leaves and 256-edge blocks on
-discovery steps. K=4 emits up to four ranked higher-ID EE targets per owner;
-K=8 emits up to eight and retains all eight in its temporal cache. Only this
-preset allocates the extra edge bounds; the existing `meshlet-knn (s=6)` and
+discovery steps. Each owner keeps up to K targets (4 or 8). Standard builds
+only accept higher-ID targets. NeDO builds allow either direction on both
+discovery and reuse, so the reverse owner can retain an otherwise dropped pair.
+Only this preset allocates the extra edge bounds; the existing `meshlet-knn (s=6)` and
 `meshlet-knn (s=6, high)` paths retain their buffers and ordering.
 
 For a cold or temporal single-frame Top-K audit, replay the scene up to the
@@ -32,9 +33,11 @@ bash scripts/score_cuda.sh --meshlet-spatial --audit-frame "<Suite v3 scene name
 FCD_ST_KNN_SLOTS=8 bash scripts/score_cuda.sh --device-only --meshlet-spatial
 ```
 
-The audit uses the build's output width (4 or 8) and exits nonzero on a VT/EE
-Top-K miss or malformed pair. The frozen three-frame scoreboard always
-evaluates Top-4, even with an eight-slot build.
+The audit uses the compiled Meshlet width (4 or 8), even when the shared
+buffers are sized for BVH8 K=16. In NeDO builds it rejects repeated directed
+pairs but counts opposite directions once against the undirected oracle.
+It exits nonzero on a VT/EE Top-K miss or malformed pair. The frozen
+three-frame scoreboard always evaluates Top-4, even with an eight-slot build.
 
 In the initial T4 run (sm_75, CUDA 13.5, before specializing the reuse
 kernels by mode), the spatial preset reached 100% VT/EE
@@ -79,6 +82,11 @@ FCD_CUDA_NEDO=1 bash scripts/build_cuda.sh                       # .build/cuda-n
 FCD_CUDA_NEDO=1 FCD_ST_KNN_SLOTS=8 bash scripts/build_cuda.sh    # .build/cuda-nedo-k8
 FCD_CUDA_NEDO=1 FCD_BVH_TOP_K=4 bash scripts/build_cuda.sh       # .build/cuda-nedo-bvh4 (4, 8 or 16)
 ```
+
+To test spatial discovery with the default NeDO BVH8 width of 16, build the
+first two variants above and run `bash scripts/test_cuda_spatial_nedo.sh`.
+It checks reverse ownership on cold and reuse steps with more than K targets,
+then checks that the frame audit reports Top-4 and Top-8 respectively.
 
 - `FCD_CUDA_NEDO=1` admits both directions of every edge-edge pair (the default keeps one owner per pair), compiles `bvh8` with 16 slots per query (`FCD_BVH_TOP_K=16`), and adds `cuda/src/nedo_adapter.cu`, which converts the raw pairs to the solver's vertex-face and edge-edge lists: it drops pairs in the solver's 1-ring, applies an FP64 radius test, and deduplicates the two edge directions.
 - `FCD_ST_KNN_SLOTS=8` (requires `FCD_CUDA_NEDO=1`) widens the `st-knn` candidate caches from 4 to 8 slots per query. It costs about 2× the `st-knn` detector time in the closed-loop scene below.

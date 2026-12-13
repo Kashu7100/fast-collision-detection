@@ -1716,7 +1716,7 @@ __device__ __forceinline__ void msTestEeCand(
     if (!doRevScatter && top.worst == 0.0f) return;
     const uint4 oInfo = msEdgeInfo(__ldg(reordEdgeInfo + oe));
     const bool isHi = (oInfo.z > qe.origE);
-    if ((!EE_BOTH_SIDES || qe.spatial) && !isHi && !doRevScatter) return;
+    if (!EE_BOTH_SIDES && !isHi && !doRevScatter) return;
     const uint32_t v0 = oInfo.x, v1 = oInfo.y;
     if (!top.filter.accepts(qe.u0, v0)) return;
     if (!top.filter.external && (qe.u0 == v0 || qe.u0 == v1 || qe.u1 == v0 || qe.u1 == v1)) return;
@@ -2036,7 +2036,8 @@ __device__ __forceinline__ bool msEdgeBoxNear(const MsEdgeBound* b, const QueryE
     // Keep the 16-way mask scan branchless, including owner rejection.
     const MsEdgeBound box = *b;
     const float gap = fcd_box_dist_sq(qe.loP, qe.hiP, box.lo, box.hi);
-    return (box.maxId > qe.origE) & (gap <= worst * 1.005f + 1.0e-6f);
+    // In a two-sided build the higher-ID edge has its own K slots.
+    return (EE_BOTH_SIDES || box.maxId > qe.origE) & (gap <= worst * 1.005f + 1.0e-6f);
 }
 
 __device__ __forceinline__ uint32_t msEdgeMask16(const MsEdgeBound* boxes, const QueryEdge& qe, float worst) {
