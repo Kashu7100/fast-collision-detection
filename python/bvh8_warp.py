@@ -15,6 +15,7 @@ class Tree:
     levels: wp.array[wp.vec2i]  # (base, width), starting at the primitives
     lower: wp.array[wp.vec3]
     upper: wp.array[wp.vec3]
+    max_id: wp.array[int]
 
 
 @wp.kernel
@@ -47,12 +48,16 @@ def refit_level(tree: Tree, base: int, parent: int):
 
 
 def make_query(ee, k):
+    prev_type = wp.vec4i if k == 4 else vec8i
+
     @wp.kernel
     def query(tree: Tree, order: wp.array[int], positions: wp.array[wp.vec3],
               faces: wp.array[wp.vec3i], edges: wp.array[wp.vec2i], rings: Rings,
               radius: float, counts: wp.array[int], queries: wp.array[int],
-              targets: wp.array[int], unused: wp.array2d[int]):
-        source = order[wp.tid()]
+              targets: wp.array[int], unused: wp.array2d[int],
+              prev_ids: wp.array[prev_type]):
+        tid = wp.tid()
+        source = order[tid]
         if wp.static(ee):
             edge = edges[source]
             p, q = positions[edge[0]], positions[edge[1]]
@@ -66,6 +71,25 @@ def make_query(ee, k):
             ids, dists = wp.vec4i(-1), wp.vec4(radius * radius)
         else:
             ids, dists = vec8i(-1), vec8f(radius * radius)
+
+        # Warm-start from previous frame's top-K to tighten dists[k - 1] before traversal.
+        warm = prev_ids[tid]
+        for j in range(wp.static(k)):
+            cand = warm[j]
+            if cand < 0:
+                break
+            if wp.static(ee):
+                if wp.static(k == 4):
+                    ids, dists = evaluate_edge(source, edge, p, q, first, second, cand,
+                                               positions, edges, ids, dists, unused, 0, 0, False, 0)
+                else:
+                    ids, dists = evaluate_edge8(source, edge, p, q, first, second, cand,
+                                                positions, edges, ids, dists, unused, 0, 0, False, 0)
+            else:
+                if wp.static(k == 4):
+                    ids, dists = evaluate_triangle(source, p, first, cand, positions, faces, ids, dists)
+                else:
+                    ids, dists = evaluate_triangle8(source, p, first, cand, positions, faces, ids, dists)
 
         # Visit eight siblings together. A pending bit at depth d records
         # one intersecting child that has yet to be visited. Int32 capacity
@@ -83,6 +107,9 @@ def make_query(ee, k):
                 for lane in range(8):
                     child = base + lane
                     if index + lane < tree.levels[level][1]:
+                        if wp.static(ee):
+                            if tree.max_id[child] <= source:
+                                continue
                         if box_distance_squared(tree.lower[child], tree.upper[child], lo, hi) < dists[k - 1]:
                             mask |= 1 << lane
                 high = (high << wp.uint64(8)) | (pending >> wp.uint64(56))
@@ -117,6 +144,7 @@ def make_query(ee, k):
             index = (index // 8) * 8 + lane_id
             pending ^= wp.uint64(1 << lane_id)
 
+        prev_ids[tid] = ids
         count = int(0)
         for j in range(wp.static(k)):
             count += int(ids[j] >= 0)
@@ -138,6 +166,11 @@ class WarpBVH8CollisionDetector(CollisionMesh):
         face_order = wp.array(spatial_order(centers), dtype=int, device=self.device)
         self.trees = []
         self.unused = wp.empty((0, 0), dtype=int, device=self.device)
+        prev_dtype = wp.vec4i if self.top_k == 4 else vec8i
+        self.prev_ids = [
+            wp.full(len(self.vertex_order), -1, dtype=prev_dtype, device=self.device),
+            wp.full(len(self.edge_order), -1, dtype=prev_dtype, device=self.device),
+        ]
         for ee, order in enumerate((face_order, self.edge_order)):
             levels = []
             size, width = 0, len(order)
@@ -147,27 +180,40 @@ class WarpBVH8CollisionDetector(CollisionMesh):
                 if width == 1:
                     break
                 width = (width + 7) // 8
+            max_id_np = np.zeros(size if ee else 1, dtype=np.int32)
+            if ee and len(order):
+                max_id_np[:len(order)] = order.numpy()
+                for i, (parent, w) in enumerate(levels[1:]):
+                    base, child_w = levels[i]
+                    for j in range(w):
+                        s = base + 8 * j
+                        e = min(s + 8, base + child_w)
+                        max_id_np[parent + j] = max_id_np[s:e].max()
             tree = Tree()
             tree.order = order
             tree.levels = wp.array(levels, dtype=wp.vec2i, device=self.device)
             tree.lower = wp.empty(size, dtype=wp.vec3, device=self.device)
             tree.upper = wp.empty_like(tree.lower)
+            tree.max_id = wp.array(max_id_np, dtype=int, device=self.device)
             self.trees.append((tree, levels, make_query(bool(ee), self.top_k)))
 
     def reset(self):
         self.counts.zero_()
+        for prev in self.prev_ids:
+            prev.fill_(-1)
 
     def encode(self, positions, query_radius=None):
         radius = self._validate_positions(positions, query_radius)
-        self.reset()
+        self.counts.zero_()
         buffers = ((self.vertex_order, self.vt_query, self.vt_target),
                    (self.edge_order, self.ee_query, self.ee_target))
         for ee, (tree, levels, query) in enumerate(self.trees):
             wp.launch(refit_leaves, len(tree.order), [tree, positions, self.faces, self.edge_vertices, ee],
-                      device=self.device)
+                      block_dim=128, device=self.device)
             for i, (parent, width) in enumerate(levels[1:]):
-                wp.launch(refit_level, width, [tree, levels[i][0], parent], device=self.device)
+                wp.launch(refit_level, width, [tree, levels[i][0], parent], block_dim=128, device=self.device)
             order, queries, targets = buffers[ee]
             wp.launch(query, len(order), [tree, order, positions, self.faces, self.edge_vertices,
-                      self.rings, radius, self.counts, queries, targets, self.unused], device=self.device)
+                      self.rings, radius, self.counts, queries, targets, self.unused, self.prev_ids[ee]],
+                      block_dim=128, device=self.device)
         return self.counts
