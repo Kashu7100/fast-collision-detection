@@ -28,11 +28,13 @@ struct Mode {
     let backend: CollisionBackend
     var stride = 1
     var high = false
+    var spatial = false
     var fast = false
 
     func engine(_ device: MTLDevice, _ mesh: CollisionMesh, _ k: Int) throws -> FastCollisionEngine {
         let cfg = CollisionConfig(backend: backend, queryRadius: radius, hashStride: stride,
                                   bvhStride: 1, bvhTopK: k, meshletHighRecall: high,
+                                  meshletSpatialDiscovery: spatial,
                                   fastBudget: fast, stTopK: k)
         return try FastCollisionEngine(device: device, mesh: mesh, config: cfg)
     }
@@ -42,6 +44,7 @@ let modes = [
     Mode(name: "bvh8", backend: .bvh8),
     Mode(name: "meshlet", backend: .meshletKnn, stride: 6),
     Mode(name: "meshlet-high", backend: .meshletKnn, stride: 6, high: true),
+    Mode(name: "meshlet-spatial", backend: .meshletKnn, stride: 6, high: true, spatial: true),
     Mode(name: "hash2", backend: .stKnn, stride: 2),
     Mode(name: "hash6-fast", backend: .stKnn, stride: 6, fast: true)
 ]
@@ -118,6 +121,7 @@ func runFold(_ fold: Fold, _ device: MTLDevice?, _ k: Int) throws {
     guard let device else { return }
     for mode in modes {
         let engine = try mode.engine(device, mesh, k)
+        let recovery = mode.spatial && k == 4
         var history = [Pairs]()
         var firstMiss = true
         var lastDiscovery = 0
@@ -127,7 +131,10 @@ func runFold(_ fold: Fold, _ device: MTLDevice?, _ k: Int) throws {
             let excursion = abs(fold.gaps[t] - fold.gaps[lastDiscovery]) / 2
             if mode.backend == .meshletKnn {
                 let scheduled = t == 0 || t - lastDiscovery == 6
-                expect(refresh == (scheduled || excursion > 0.45), "\(fold.name) \(mode.name) K=\(k) unexpected refresh at \(t)")
+                // Opposite translations give a relative displacement twice
+                // the per-wing excursion, regardless of the anchor wing.
+                let relative = recovery && 2 * excursion >= 0.125
+                expect(refresh == (scheduled || excursion > 0.45 || relative), "\(fold.name) \(mode.name) K=\(k) unexpected refresh at \(t)")
             }
             if refresh { lastDiscovery = t }
             history.append(pairs)
@@ -147,17 +154,20 @@ func runFold(_ fold: Fold, _ device: MTLDevice?, _ k: Int) throws {
                     firstMiss = false
                 }
             }
-            if mode.backend == .meshletKnn && t == cross.step && fold.name != "cold-024" {
+            if recovery {
+                expect(pairs.vt == ref.vtTopK && pairs.ee == ref.eeTopK,
+                       "\(fold.name) spatial K=4 lost a current-pose pair at \(t)")
+            } else if mode.backend == .meshletKnn && t == cross.step && fold.name != "cold-024" {
                 expect(refresh && pairs.vt.contains(witness), "\(fold.name) \(mode.name) K=\(k) no post-crossing discovery of VT 3:0")
             }
             if t == last {
                 let released = releaseGap(fold.gaps[t], velocity, pairs.vt)
                 print("release \(mode.name) from=\(t) solved_gap/r=\(number(released)) crossed=\(released < 0)")
                 if mode.backend == .meshletKnn {
-                    expect((released < 0) == (fold.name != "cold-024"), "\(fold.name) \(mode.name) K=\(k) release boundary changed")
+                    expect(recovery ? released > 0 : ((released < 0) == (fold.name != "cold-024")), "\(fold.name) \(mode.name) K=\(k) release boundary changed")
                 }
             }
-            if mode.backend == .meshletKnn && fold.name == "return-022" && t == 7 {
+            if mode.backend == .meshletKnn && !recovery && fold.name == "return-022" && t == 7 {
                 expect(!pairs.vt.contains(witness) && vtWindow.contains(witness), "\(mode.name) K=\(k) window did not mask VT 3:0")
             }
         }

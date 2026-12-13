@@ -1,5 +1,11 @@
 # A slower closing fold crosses before Meshlet discovers it
 
+The original trace below records the failure on the pinned revision. The current
+probe retains the original modes. For opt-in spatial K=4 it now
+requires all eligible pairs on every pose of each two-triangle trajectory,
+including the return from separation. The one-step release must stay positive.
+This checks a small prescribed approach and release, without simulating cloth.
+
 On an Apple M3, two cloth patches moving **0.22 query radii per wing per substep**
 missed all 15 critical contacts on the last search before crossing. Moving slightly
 faster, at **0.24 radii per wing**, triggered Meshlet discovery in time to prevent

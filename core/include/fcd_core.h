@@ -131,6 +131,10 @@ typedef struct FcdCoreMeshletView {
     const uint32_t* virt_sample_info;          /* [virt_sample_count * 4] when virt_sample_count > 0, else NULL */
 } FcdCoreMeshletView;
 
+/* Pass as high_recall to group edges by rest midpoint for direct spatial queries.
+ * The ordinary high-recall mode (1) keeps its vertex-based order. */
+#define FCD_MESHLET_HIGH_RECALL_SPATIAL 2
+
 /* Build meshlet-knn static tables from raw mesh arrays.
  * Returns NULL if required pointers are NULL, indices are out of range, query_radius is
  * non-finite or <= 0, virtual-sample packing limits are exceeded, or allocation fails.
