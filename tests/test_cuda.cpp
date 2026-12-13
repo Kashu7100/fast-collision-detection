@@ -1635,7 +1635,7 @@ void testDirectedVtGroupExclusion() {
         int32_t* dFace = nullptr;
         float* dDist2 = nullptr;
         cudaStream_t stream = nullptr;
-        CHECK(cudaStreamCreate(&stream) == cudaSuccess, "cudaStreamCreate failed");
+        CHECK(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) == cudaSuccess, "cudaStreamCreateWithFlags failed");
         CHECK(cudaMalloc(reinterpret_cast<void**>(&dPos), allPos.size() * sizeof(float)) == cudaSuccess, "cudaMalloc dPos failed");
         CHECK(cudaMalloc(reinterpret_cast<void**>(&dFace), static_cast<size_t>(W) * totalVerts * sizeof(int32_t)) == cudaSuccess, "cudaMalloc dFace failed");
         CHECK(cudaMalloc(reinterpret_cast<void**>(&dDist2), static_cast<size_t>(W) * totalVerts * sizeof(float)) == cudaSuccess, "cudaMalloc dDist2 failed");

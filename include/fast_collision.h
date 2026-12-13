@@ -98,8 +98,10 @@ void fcd_reset(FcdDetector* det);
 //
 // CUDA Graph lifetime: once allocated on the first non-NULL call, the internal group
 // buffers keep stable device addresses until fcd_destroy (in-place updates and (NULL, NULL)
-// clears never cause use-after-free on replay). However, enabling groups after capturing a
-// graph while filtering was disabled requires recapturing the graph.
+// clears never cause use-after-free on replay). Updates synchronize before returning so
+// subsequent launches on nonblocking caller streams observe the new state immediately.
+// However, enabling groups after capturing a graph while filtering was disabled requires
+// recapturing the graph.
 //
 // Returns 0 on success, non-zero on invalid arguments or unsupported detector type.
 int32_t fcd_set_directed_groups(
