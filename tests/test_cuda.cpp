@@ -12,6 +12,10 @@
 #include "fast_collision.h"
 #include "fast_collision_cuda.h"
 
+// Test hooks exported by FastCollisionCUDA when it is built with FCD_TEST_HOOKS.
+extern "C" void fcd_test_fail_grid_hash_alloc(int32_t enabled);
+extern "C" uint32_t fcd_test_grid_hash_buffer_count(const FcdDetector* det);
+
 namespace {
 
 int g_failures = 0;
@@ -1750,6 +1754,40 @@ void testDirectedVtGroupExclusion() {
     }
 }
 
+// Make the grid-hash workspace allocation fail partway through on first selection, then
+// let the retry succeed. The failed attempt must not keep any of the partial workspace.
+void testGridHashAllocationRetry() {
+    std::printf("[test] grid-hash allocation retry after a failed allocation\n");
+    std::vector<float> pos;
+    std::vector<uint32_t> faces;
+    makeTwoSheets(128, 0.01f, 0.004f, pos, faces);
+    const uint32_t nv = static_cast<uint32_t>(pos.size() / 3);
+    const uint32_t nf = static_cast<uint32_t>(faces.size() / 3);
+    const float qR = 0.01f;
+    FcdConfig cfg{};
+    fcd_default_config(FCD_BACKEND_ST_KNN, qR, &cfg);
+    FcdDetectStats stats{};
+
+    // Selecting grid-hash on an ST-kNN detector allocates only the grid-hash workspace.
+    FcdDetector* det = fcd_create(pos.data(), nv, faces.data(), nf, &cfg);
+    CHECK(det != nullptr, "st-knn create failed");
+    if (!det) return;
+    CHECK(fcd_detect(det, pos.data(), qR, nullptr, nullptr, nullptr, nullptr, &stats) == 0, "st-knn detect failed");
+
+    fcd_test_fail_grid_hash_alloc(1);
+    fcd_set_backend(det, FCD_BACKEND_GRID_HASH);
+    CHECK(fcd_detect(det, pos.data(), qR, nullptr, nullptr, nullptr, nullptr, &stats) == -1,
+          "grid-hash detect should fail while the allocation fails");
+    fcd_test_fail_grid_hash_alloc(0);
+    const uint32_t kept = fcd_test_grid_hash_buffer_count(det);
+    CHECKF(kept == 0u, "failed grid-hash allocation kept %u buffers", kept);
+
+    CHECK(fcd_detect(det, pos.data(), qR, nullptr, nullptr, nullptr, nullptr, &stats) == 0,
+          "grid-hash detect failed after the allocation recovered");
+    CHECKF(stats.vt_count > 0u && stats.ee_count > 0u, "grid-hash retry found (%u, %u) pairs", stats.vt_count, stats.ee_count);
+    fcd_destroy(det);
+}
+
 } // namespace
 
 int main() {
@@ -1776,6 +1814,7 @@ int main() {
     testDirectedVtApproachingMaskAndSingleStepGraph();
     testDirectedVtRadiusShrinkAndGrow();
     testDirectedVtGroupExclusion();
+    testGridHashAllocationRetry();
 
     if (g_failures == 0) {
         std::printf("ALL CUDA REGRESSION TESTS PASSED\n");
