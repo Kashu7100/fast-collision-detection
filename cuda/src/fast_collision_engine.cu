@@ -567,7 +567,11 @@ public:
     }
 
     bool initStTopology() {
+#if defined(FCD_ST_ABLATE) && (FCD_ST_ABLATE & 256)
+        const bool stRemap = false;   // ablation (scripts/build_cuda.sh FCD_ST_ABLATE=remap): keep the caller's IDs
+#else
         const bool stRemap = mesh.wantsStRemap();
+#endif
         StRemap remap;
         if (stRemap) remap = mesh.buildStRemap();
 #ifdef FCD_SPLIT

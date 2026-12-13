@@ -347,7 +347,8 @@ Duplicating detector state increases requested device allocations by $38$--$46\%
 
 \subsection{Unified Ablations, Closed-Loop Simulation \& Scaling}
 % TODO (Coalition, Paper RFC #114):
-% - Reference-hardware (M5 & T4) columns for the operator ablation table (CUDA harness claimed by @Frank-ZY-Dou)
+% - Reference-hardware (M5 & T4) columns for the operator ablation tables: Metal via bench/ablation/run_ablation_metal.sh,
+%   CUDA via bench/ablation/run_ablation_cuda.sh (RTX 5080 in tab:operator-ablation-cuda)
 % - Refresh tab:pareto & pareto_frontier.pdf after final Metal/CUDA tuning settles
 
 \paragraph{Unified operator ablation.}
@@ -392,6 +393,67 @@ Surface-column wide-face filing moves \emph{32K Single-Layer Fold} VT critical r
     w/o Morton mesh remap & 5.446 & $+0.9\%$ & 99.92\% & 99.89\% & 99.75\% & 99.55\% & \emph{12K Irregular Sleeve} (99.4\%) \\
     \midrule
     Tier~3 preset (\code{fast, s=6}) & 4.371 & $-19.0\%$ & 99.89\% & 99.75\% & 99.57\% & 98.95\% & \emph{12K Irregular Sleeve} (98.9\%) \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\paragraph{CUDA operator ablation.}
+\begin{sloppypar}
+Table~\ref{tab:operator-ablation-cuda} repeats the ablation in CUDA \STNCHash{} for both budgets.
+Each variant is its own opt-in build (\code{FCD\_ST\_ABLATE} and \code{FCD\_ST\_WING} in \code{scripts/build\_cuda.sh}); the default build compiles none of it, and its kernels have the same SASS as without the switches.
+These are contributor measurements on one RTX~5080 over 5 rounds with the variant order rotated: no time range spans more than 0.3\%, and no average recall varies by more than 0.06 points.
+\end{sloppypar}
+
+\emph{Agreement with the Apple~M3.}
+Where both tables turn off the same operator at \code{hash s=2}, the average recall changes agree to within 0.1 points, with one exception: without reverse feedback CUDA keeps Tier~2 (99.74\% EE crit), whereas the Metal kernels fall to 98.79\%.
+The time shares differ more: without temporal reuse CUDA is 6.6\% slower (1.9\% on the M3), and turning off reverse feedback or VT-derived EE saves 6.8\% or 13.9\% of its time (16.3\% or 22.5\% on the M3).
+Wide-face filing costs 1.4--1.7\% here and moves no scene by more than 0.05 points.
+Without the Morton re-index, which CUDA now shares, \emph{12K Irregular Sleeve} takes 22\% longer (12\% on the M3) and \emph{10K Unstructured Fold} 7.7\% longer, 2.6\% in total, while their recall moves by at most 0.07 points.
+
+\emph{The fast budget.}
+\code{fast, s=6}, which hashes only every sixth substep, keeps Tier~2 without reverse feedback (99.57\% EE crit) but drops to Tier~3 without Graph-JFA (99.48\% VT crit), which alone is worth 5.6 VT crit points on \emph{32K Single-Layer Fold}.
+It also leans harder on the other operators than \code{hash s=2} does: without temporal reuse it loses 3.0 VT crit points (21 on \emph{32K Single-Layer Fold}), without VT-derived EE 17.2 EE crit points (69 on \emph{8K Approaching Impact}), and without the CFL gate about 10 points in every column: \emph{8K Approaching Impact} then loses every critical pair, and \emph{8K Fast Flick} drops to 75\% as at $s=2$; the gate takes 13.8\% of its time (2.4\% at $s=2$).
+Dropping all three operators that read the previous substep's lists ($C_{t-1}$, $R_{t-1}$ and $N_Q$) saves 29--36\% of the time but leaves about 88--89\% critical recall at $s=2$ and 73--75\% at $s=6$.
+
+\emph{Wing frontier in VT and EE.}
+Unlike the EE sweep of Table~\ref{tab:operator-ablation}, the depths here apply to VT and EE together.
+Recall saturates at $K-1=3$ expansions, the budget of Corollary~\ref{cor:frontier}, in VT as well: a fourth expansion adds at most 0.04 points at $s=2$ and 0.06 at $s=6$, and the \code{hash s=2} default spends 1.4\% of the time (0.012\,ms) on a fourth VT expansion.
+With two expansions both budgets drop to Tier~3, and without the frontier VT crit drops by 3.1 points at $s=2$ and 8.5 at $s=6$ (by 16 and 36 on \emph{32K Two-Layer Shear}).
+At $s=6$ the default spends a single EE expansion, on the nearest entry or, when that entry is unchanged from the previous substep, on the runner-up; three expansions add 0.10 EE crit and 0.43 EE Top-4 points for 5.0\% more time and still run 13\% faster than \code{hash s=2} on this GPU.
+
+\begin{table*}[t]
+  \centering
+  \caption{\textbf{CUDA \STNCHash{} operator ablation on Suite~v3 (13 scenes), RTX~5080, contributor-measured} (\code{bench/ablation/run\_ablation\_cuda.sh}; Table~\ref{tab:operator-ablation} is the Apple~M3 counterpart for \code{hash s=2}). Each row turns one operator off in its own build; the wing-frontier rows give $F_t$ that many best-first expansions in both VT and EE instead of each budget's default (VT~4 / EE~3 for \code{hash s=2}, VT~3 / EE~1 for \code{fast, s=6}). Time: sum of the 13 per-scene GPU ms, median of 5 interleaved rounds. Recall: 13-scene average. The full build gives both in absolute terms (ms, \%); every other row gives the change in time (\%) and in recall (points). Tier applies the Tier thresholds (Sec.~\ref{sec:method}) to the average critical recall (---: below Tier~3). \code{Invalid == 0} on every row.}
+  \label{tab:operator-ablation-cuda}
+  \small
+  \setlength{\tabcolsep}{3pt}
+  \begin{tabular}{@{}lrrrrrcrrrrrc@{}}
+    \toprule
+    & \multicolumn{6}{c}{\textbf{\code{hash s=2}}} & \multicolumn{6}{c}{\textbf{\code{fast, s=6}}} \\
+    \cmidrule(lr){2-7} \cmidrule(l){8-13}
+    & & \multicolumn{2}{c}{\textbf{Crit}} & \multicolumn{2}{c}{\textbf{Top-4}} & & & \multicolumn{2}{c}{\textbf{Crit}} & \multicolumn{2}{c}{\textbf{Top-4}} & \\
+    \cmidrule(lr){3-4} \cmidrule(lr){5-6} \cmidrule(lr){9-10} \cmidrule(lr){11-12}
+    \textbf{Operator turned off} & \textbf{Time} & \textbf{VT} & \textbf{EE} & \textbf{VT} & \textbf{EE} & \textbf{Tier} & \textbf{Time} & \textbf{VT} & \textbf{EE} & \textbf{VT} & \textbf{EE} & \textbf{Tier} \\
+    \midrule
+    None (full build) & 0.866\,ms & 99.95 & 99.90 & 99.77 & 99.57 & 2 & 0.721\,ms & 99.92 & 99.77 & 99.60 & 98.98 & 2 \\
+    \midrule
+    Temporal reuse $C_{t-1}$ & $+6.6\%$ & $-1.91$ & $-0.36$ & $-1.57$ & $-0.47$ & 3 & $+3.0\%$ & $-3.05$ & $-1.35$ & $-3.08$ & $-2.92$ & 3 \\
+    Reverse feedback $R_{t-1}$ & $-6.8\%$ & $-0.08$ & $-0.15$ & $-0.24$ & $-0.38$ & 2 & $-8.7\%$ & $-0.13$ & $-0.20$ & $-0.45$ & $-0.61$ & 2 \\
+    Graph-JFA $N_Q$ & $-11.7\%$ & $-0.05$ & $-0.16$ & $-0.18$ & $-0.66$ & 2 & $-6.6\%$ & $-0.44$ & $-0.14$ & $-0.76$ & $-0.91$ & 3 \\
+    $C_{t-1}$, $R_{t-1}$ and $N_Q$ & $-28.6\%$ & $-10.55$ & $-12.21$ & $-13.50$ & $-15.54$ & --- & $-35.8\%$ & $-25.01$ & $-26.62$ & $-26.55$ & $-29.77$ & --- \\
+    VT-derived EE & $-13.9\%$ & 0.00 & $-2.59$ & 0.00 & $-3.09$ & 3 & $-17.3\%$ & 0.00 & $-17.21$ & 0.00 & $-15.67$ & --- \\
+    GPU CFL gate & $-2.4\%$ & $-1.92$ & $-1.92$ & $-1.91$ & $-1.92$ & 3 & $-13.8\%$ & $-9.95$ & $-9.71$ & $-10.10$ & $-9.93$ & --- \\
+    Reservoir overflow & $-0.5\%$ & $-0.18$ & $-0.01$ & $-0.12$ & $-0.02$ & 2 & $-0.5\%$ & $-0.22$ & $-0.01$ & $-0.14$ & $-0.05$ & 2 \\
+    Wide-face filing & $-1.7\%$ & 0.00 & 0.00 & 0.00 & 0.00 & 2 & $-1.4\%$ & 0.00 & 0.00 & 0.00 & 0.00 & 2 \\
+    Crowded-bucket wide scan & $-0.4\%$ & 0.00 & 0.00 & 0.00 & $-0.02$ & 2 & \multicolumn{6}{c}{\emph{none in this budget}} \\
+    Morton re-index & $+2.6\%$ & 0.00 & $+0.01$ & 0.00 & 0.00 & 2 & $+2.5\%$ & 0.00 & 0.00 & 0.00 & 0.00 & 2 \\
+    \midrule
+    \multicolumn{13}{@{}l}{\emph{Wing-frontier depth of $F_t$ (expansions in VT and EE)}} \\
+    0 & $-13.5\%$ & $-3.13$ & $-0.51$ & $-3.66$ & $-1.17$ & 3 & $-10.3\%$ & $-8.52$ & $-1.91$ & $-9.54$ & $-2.03$ & --- \\
+    1 & $-8.7\%$ & $-1.02$ & $-0.33$ & $-1.61$ & $-0.80$ & 3 & $-4.3\%$ & $-2.32$ & $-0.43$ & $-3.22$ & $-0.72$ & 3 \\
+    2 & $-5.1\%$ & $-0.66$ & $-0.10$ & $-1.08$ & $-0.37$ & 3 & $+0.7\%$ & $-0.82$ & $-0.03$ & $-1.43$ & 0.00 & 3 \\
+    3 & $-1.4\%$ & $-0.01$ & 0.00 & $-0.04$ & 0.00 & 2 & $+5.0\%$ & 0.00 & $+0.10$ & 0.00 & $+0.43$ & 2 \\
+    4 & $+2.7\%$ & 0.00 & 0.00 & 0.00 & $+0.02$ & 2 & $+9.8\%$ & $+0.01$ & $+0.10$ & $+0.06$ & $+0.46$ & 2 \\
     \bottomrule
   \end{tabular}
 \end{table*}

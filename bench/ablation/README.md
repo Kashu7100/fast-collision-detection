@@ -8,6 +8,8 @@ This standalone harness measures three things across all 13 dynamic trajectories
 
 Like `bench/topk/capture`, the runner copies `Sources/`, `core/`, `include/`, `Tests/`, and `Package.swift` into a temporary scratch package under `$TMPDIR`, injects compile-time ablation macros via `prepare_metal_ablation.py`, symlinks `Sources/fcd-bench/SuiteScenes.swift` and `Sources/fcd-bench/Oracle.swift` directly, and deletes the scratch tree on exit. No tracked kernel, public header, or `fcd-bench` binary is modified.
 
+The [CUDA harness](#cuda-harness) below turns the same operators off with compile-time switches in `cuda/src/st_knn.cu` and scores both `st-knn` presets with `fcd-bench-cuda`.
+
 ## Run it
 
 ```bash
@@ -30,3 +32,45 @@ Committed Apple M3 outputs (`tables.md`, `operator_ablation.csv`, `stage_breakdo
   - Short-edge `st_prop_ee` ($E \approx 3V$) dominates runtime at **54.2%** (`2.974 ms`), `st_prop_vt` takes **32.1%** (`1.764 ms`), `st_pack_insert_hash` **7.7%** (`0.421 ms`), `st_prop_ee_long` **5.2%** (`0.285 ms`), and `st_cfl_check` **0.8%** (`0.046 ms`).
   - Across `43.2M` 4-lane VT calls, AABB culling leaves a mean of **1.017 of 4 lanes** reaching `triangleDistSq` (`73.17%` run 0–1 active lanes; 4-lane saturation occurs mainly on temporal self-seeds, `7.9%` of calls). Because Apple M3 cores are already occupancy- and bandwidth-saturated from `8K` vertices up, 4-lane VT trims only `-7.8%` VT (`-3.2%` total) across Suite v3, and shrinks to `-2.8%` VT (`-1.1%` total) when flattening `2x2` hash layers due to VGPR pressure and uncoalesced 4-bucket gathers.
   - Replacing Metal's entry-hoisted `DirectNeighbors` registers with CUDA-style `0`-register on-demand 1-ring loads slows Metal by **+15.5%** (`+10.6%` VT, `+21.6%` EE): when $r > h$ on cloth meshes, non-colliding primitives repeatedly encounter 5–15 local neighbors in $[2.4\,\text{mm}, r)$ that hit the crease guard without shrinking `worst`, turning one coalesced load at kernel entry into repeated divergent reloads.
+
+## CUDA harness
+
+`run_ablation_cuda.sh` turns one STNC operator (paper Sec. 3, Eq. 1) off at a time in the CUDA
+`st-knn` kernels and scores every variant on Suite v3 (13 scenes) for `st-knn (hash s=2)` and
+`st-knn (fast, s=6)`.
+
+```bash
+bash bench/ablation/run_ablation_cuda.sh              # the paper's 16 variants, 5 interleaved rounds (~30 min on an RTX 5080)
+bash bench/ablation/run_ablation_cuda.sh --rounds 3 --variants full,jfa,wing0 --out .build/st-ablation
+```
+
+Each variant is its own build (`scripts/build_cuda.sh` with `FCD_ST_ABLATE=<ops>` and/or
+`FCD_ST_WING=<n>`, output in `.build/cuda-ablate-<variant>`). The default build compiles none of it:
+its kernels have the same SASS as without the switches (checked with `cuobjdump -sass` on sm_75 and
+sm_120). The runner calls `fcd-bench-cuda --device-only --only <preset>`, rotates the variant order
+every round, and prints two tables per preset with `table.py`: the scene averages, with GPU ms as
+the scoreboard sum over the 13 scenes (median over rounds, min–max range) and the Tier those
+averages reach, and each variant's largest per-scene recall drop (`table.py --per-scene` adds every
+scene's critical recall).
+
+| Variant | Operator turned off |
+|---|---|
+| `full` | none (default build, reference row) |
+| `temporal` | temporal reuse $C_{t-1}(q)$: a query neither re-evaluates nor is activated by its own previous list |
+| `reverse` | reverse feedback $R_{t-1}(q)$: no reverse hints are read or scattered (VT and EE); an EE query still probes the hash where it would have sent one |
+| `jfa` | Graph-JFA $N_Q$: no neighbor-list seeds, and no activation by a neighbor's list |
+| `vt-ee` | VT-derived EE: no edges of the endpoints' VT faces, and no activation by them |
+| `cfl` | GPU CFL gate: off-hash steps never trigger a refresh (stride only) |
+| `reservoir` | reservoir overflow: a full hash bucket keeps the first 8 faces filed |
+| `wide-face` | surface-column wide-face filing: every face is filed under its centroid cell only |
+| `wide-scan` | crowded-bucket wide scan (EE Step 4b, `hash s=2` only) |
+| `remap` | Morton re-index of ID-shuffled meshes (on by default for `10K Unstructured Fold` and `12K Irregular Sleeve`): the engine keeps the caller's IDs (host-side table setup only) |
+| `wing0` … `wing4` | wing frontier $F_t$ depth: 0–4 best-first expansions in VT and EE (both presets). Defaults: `hash s=2` VT 4 / EE 3; `fast s=6` VT 3 / EE 1, on the nearest entry or on the runner-up when the nearest is unchanged from the previous substep (a set depth always starts from the nearest) |
+
+Variants combine with `+` (e.g. `temporal+reverse+jfa` drops every term that reads the previous
+substep's lists). Ablation builds need the default 4 slots without `FCD_CUDA_NEDO`.
+
+Committed CUDA results:
+
+- [`results/rtx5080.md`](results/rtx5080.md): NVIDIA GeForce RTX 5080, 5 rounds (paper Sec. 6,
+  Table `tab:operator-ablation-cuda`).

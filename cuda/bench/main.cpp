@@ -144,6 +144,7 @@ static bool readPairs(std::istream& in, std::streamoff end, uint32_t& count,
 
 int main(int argc, char** argv) {
     std::string jsonOutPath, framesPath, pairsPath, externalLabel = "external";
+    std::vector<std::string> onlyLabels;
     int deviceId = -1;
     bool deviceOnly = false;
     for (int i = 1; i < argc; ++i) {
@@ -155,7 +156,8 @@ int main(int argc, char** argv) {
             deviceOnly = true;
         } else if (std::strcmp(argv[i], "--export-frames") == 0 ||
                    std::strcmp(argv[i], "--score-pairs") == 0 ||
-                   std::strcmp(argv[i], "--label") == 0) {
+                   std::strcmp(argv[i], "--label") == 0 ||
+                   std::strcmp(argv[i], "--only") == 0) {
             const std::string option = argv[i];
             if (i + 1 == argc || std::strncmp(argv[i + 1], "--", 2) == 0) {
                 std::fprintf(stderr, "ERROR: Missing value for %s.\n", option.c_str());
@@ -163,6 +165,7 @@ int main(int argc, char** argv) {
             }
             if (option == "--export-frames") framesPath = argv[++i];
             else if (option == "--score-pairs") pairsPath = argv[++i];
+            else if (option == "--only") onlyLabels.push_back(argv[++i]);
             else externalLabel = argv[++i];
         }
     }
@@ -220,6 +223,22 @@ int main(int argc, char** argv) {
         {"grid-hash (exact)",       FCD_BACKEND_GRID_HASH,   1u, 1u, 0u, false},
     };
     if (external) algoSpecs = {{externalLabel, FCD_BACKEND_ST_KNN, 0u, 0u, 0u, false}};
+    // --only <label> (repeatable) keeps just the named backends, in scoreboard order.
+    if (!onlyLabels.empty()) {
+        if (external) {
+            std::fprintf(stderr, "ERROR: --only does not apply to --score-pairs.\n");
+            return 2;
+        }
+        for (const auto& want : onlyLabels) {
+            if (std::none_of(algoSpecs.begin(), algoSpecs.end(), [&](const AlgoSpec& a) { return a.label == want; })) {
+                std::fprintf(stderr, "ERROR: --only \"%s\" names no backend.\n", want.c_str());
+                return 2;
+            }
+        }
+        algoSpecs.erase(std::remove_if(algoSpecs.begin(), algoSpecs.end(), [&](const AlgoSpec& a) {
+            return std::find(onlyLabels.begin(), onlyLabels.end(), a.label) == onlyLabels.end();
+        }), algoSpecs.end());
+    }
     std::vector<AlgoScore> totals(algoSpecs.size());
     for (size_t i = 0; i < algoSpecs.size(); ++i) totals[i].label = algoSpecs[i].label;
 

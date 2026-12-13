@@ -32,6 +32,45 @@ case "${FCD_ST_KNN_SLOTS:-4}" in
         ;;
     *) echo "FCD_ST_KNN_SLOTS must be 4 or 8" >&2; exit 2 ;;
 esac
+# st-knn operator ablations (paper Sec. 6, bench/ablation/run_ablation_cuda.sh): FCD_ST_ABLATE takes a
+# comma-separated list of operators to turn off, FCD_ST_WING=0..4 sets the wing frontier depth.
+if [[ -n "${FCD_ST_ABLATE:-}" || -n "${FCD_ST_WING:-}" ]]; then
+    if [[ "${FCD_CUDA_NEDO:-0}" == 1 ]]; then
+        echo "FCD_ST_ABLATE and FCD_ST_WING need the default build (no FCD_CUDA_NEDO)" >&2
+        exit 2
+    fi
+    ABLATE_MASK=0
+    ABLATE_TAG=""
+    if [[ -n "${FCD_ST_ABLATE:-}" ]]; then
+        IFS=',' read -r -a ABLATE_OPS <<< "$FCD_ST_ABLATE"
+        for op in "${ABLATE_OPS[@]}"; do
+            case "$op" in
+                temporal)  bit=1 ;;
+                reverse)   bit=2 ;;
+                jfa)       bit=4 ;;
+                vt-ee)     bit=8 ;;
+                cfl)       bit=16 ;;
+                reservoir) bit=32 ;;
+                wide-face) bit=64 ;;
+                wide-scan) bit=128 ;;
+                remap)     bit=256 ;;
+                *) echo "FCD_ST_ABLATE: unknown operator '$op' (temporal, reverse, jfa, vt-ee, cfl, reservoir, wide-face, wide-scan, remap)" >&2; exit 2 ;;
+            esac
+            ABLATE_MASK=$((ABLATE_MASK | bit))
+        done
+        ABLATE_TAG="${FCD_ST_ABLATE//,/+}"
+        EXTRA_FLAGS+=("-DFCD_ST_ABLATE=${ABLATE_MASK}")
+    fi
+    if [[ -n "${FCD_ST_WING:-}" ]]; then
+        case "$FCD_ST_WING" in
+            0|1|2|3|4) ;;
+            *) echo "FCD_ST_WING must be 0..4" >&2; exit 2 ;;
+        esac
+        ABLATE_TAG="${ABLATE_TAG:+${ABLATE_TAG}+}wing${FCD_ST_WING}"
+        EXTRA_FLAGS+=("-DFCD_ST_WING=${FCD_ST_WING}")
+    fi
+    OUT_DIR=".build/cuda-ablate-${ABLATE_TAG}"
+fi
 mkdir -p "$OUT_DIR"
 
 # Detect local GPU architecture if FCD_CUDA_ARCH is not provided (e.g. FCD_CUDA_ARCH=sm_89)

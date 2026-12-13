@@ -26,6 +26,36 @@ __device__ __forceinline__ void writeV3(float* __restrict__ arr, uint32_t idx, f
     arr[idx * 3u + 2u] = p.z;
 }
 
+// ---------- Operator ablations (paper Sec. 6, RFC #114) ----------
+// An opt-in build (scripts/build_cuda.sh FCD_ST_ABLATE=..., FCD_ST_WING=...) turns one STNC
+// operator off at a time; the default build compiles the same code as without these switches.
+#ifndef FCD_ST_ABLATE
+#define FCD_ST_ABLATE 0
+#endif
+#ifndef FCD_ST_WING
+#define FCD_ST_WING -1
+#endif
+static_assert((FCD_ST_ABLATE == 0 && FCD_ST_WING < 0) || (FCD_ST_KNN_SLOTS == 4 && !EE_BOTH_SIDES),
+              "st-knn ablations build only with the default 4 slots and canonical EE");
+static_assert(FCD_ST_WING >= -1 && FCD_ST_WING <= 4, "FCD_ST_WING is -1 (budget default) or 0..4");
+static constexpr bool kStTemporal  = (FCD_ST_ABLATE & 1) == 0;    // own C_{t-1}(q), Step 1
+static constexpr bool kStReverse   = (FCD_ST_ABLATE & 2) == 0;    // R_{t-1}(q): read in Step 1/3c, scattered after
+static constexpr bool kStJfa       = (FCD_ST_ABLATE & 4) == 0;    // N_Q, Graph-JFA: Step 2 and neighbor-seeded activation
+static constexpr bool kStVtEe      = (FCD_ST_ABLATE & 8) == 0;    // VT-derived EE: EE Step 3 and VT-seeded activation
+static constexpr bool kStCflGate   = (FCD_ST_ABLATE & 16) == 0;   // GPU CFL motion check on off-hash steps
+static constexpr bool kStReservoir = (FCD_ST_ABLATE & 32) == 0;   // reservoir replacement in full hash buckets
+static constexpr bool kStWideFace  = (FCD_ST_ABLATE & 64) == 0;   // surface-column wide-face filing
+static constexpr bool kStWideScan  = (FCD_ST_ABLATE & 128) == 0;  // crowded-bucket wide scan, EE Step 4b
+// FCD_ST_ABLATE & 256 (Morton re-index of ID-shuffled meshes) is read where the engine builds the
+// ST-kNN tables (initStTopology in fast_collision_engine.cu).
+// Wing frontier F_t (Step 4): -1 keeps each budget's depth, 0..4 expands that many entries in VT and EE.
+static constexpr int kStWing = FCD_ST_WING;
+
+// Reverse hint for the canonical owner of a pair; dropped when R_{t-1} is ablated.
+__device__ __forceinline__ void sendRev(uint32_t* slot, uint32_t q) {
+    if constexpr (kStReverse) atomicExch(slot, q);
+}
+
 __device__ __forceinline__ uint32_t hashCell3(int32_t cx, int32_t cy, int32_t cz, uint32_t mask) {
     return fcd_hash_cell3(cx, cy, cz, mask);
 }
@@ -117,7 +147,7 @@ __device__ __forceinline__ void fileFaceInBucket(
     const uint32_t slot = atomicAdd(faceHashCount + h, 1u);
     if (slot < HASH_SLOTS_VT) {
         faceHashSlots[h * 8u + slot] = f;
-    } else if (!extra) {
+    } else if (kStReservoir && !extra) {
         const uint32_t r = fcd_st_reservoir_slot(f, detectCount, slot);
         if (r < HASH_SLOTS_VT) {
             faceHashSlots[h * 8u + r] = f;
@@ -274,7 +304,7 @@ __global__ void st_pack_insert_hash_kernel(
                 const uint32_t ax = (an[0] >= an[1] && an[0] >= an[2]) ? 0u : ((an[1] >= an[2]) ? 1u : 2u);
                 const int32_t sp[3] = { sx, sy, sz };
                 const uint32_t columns = static_cast<uint32_t>(sp[(ax + 1u) % 3u]) * static_cast<uint32_t>(sp[(ax + 2u) % 3u]);
-                wide = an[ax] > 0.0f && columns <= WIDE_FACE_MAX_COLUMNS;
+                wide = kStWideFace && an[ax] > 0.0f && columns <= WIDE_FACE_MAX_COLUMNS;
             }
             fileFaceInBucket(f, hashCell3(ix, iy, iz, u.hashMask), u.detectCount,
                              activeHashCount, faceHashSlots, false);
@@ -858,8 +888,8 @@ __global__ void __launch_bounds__(128) st_prop_vt_kernel(
     #pragma unroll
     for (uint32_t k = 0u; k < CAND_STRIDE / 4u; ++k) {
         const uint32_t i = v * CAND_STRIDE + sub + 4u * k;
-        myOwn[k] = inBounds ? __ldg(vtCandIn + i) : INVALID_ID;
-        myRev[k] = inBounds ? vtRevIn[i] : INVALID_ID;
+        myOwn[k] = (kStTemporal && inBounds) ? __ldg(vtCandIn + i) : INVALID_ID;
+        myRev[k] = (kStReverse && inBounds) ? vtRevIn[i] : INVALID_ID;
         laneHasOwn |= myOwn[k] != INVALID_ID;
         laneHasRev |= myRev[k] != INVALID_ID;
     }
@@ -873,7 +903,7 @@ __global__ void __launch_bounds__(128) st_prop_vt_kernel(
     }
 
     bool hasSeed = quadBallot(laneHasOwn || laneHasRev, quadShift) != 0u;
-    if constexpr (!kAlwaysHash) {
+    if constexpr (!kAlwaysHash && kStJfa) {
         if (effDoHash == 0u) {
             bool nbrHit = false;
             if (inBounds && !hasSeed) {
@@ -931,7 +961,7 @@ __global__ void __launch_bounds__(128) st_prop_vt_kernel(
 
     // 2) Graph-JFA neighbor propagation across 4 lanes
     dirty = false;
-    if (active) {
+    if (kStJfa && active) {
         const uint32_t gBase = v * 8u;
         const uint32_t nv0 = __ldg(vertGraph8 + gBase + sub);
         if (nv0 != INVALID_ID) {
@@ -1049,7 +1079,8 @@ __global__ void __launch_bounds__(128) st_prop_vt_kernel(
         ? ((top.slotPacked(0u) != INVALID_ID ? 1u : 0u) + (top.slotPacked(1u) != INVALID_ID ? 1u : 0u) +
            (top.slotPacked(2u) != INVALID_ID ? 1u : 0u) + (top.slotPacked(3u) != INVALID_ID ? 1u : 0u))
         : 0u;
-    const uint32_t maxExp = kFastMode ? min(warpMaxU32(expansions), 3u) : warpMaxU32(expansions);
+    const uint32_t maxExp = (kStWing >= 0) ? min(warpMaxU32(expansions), static_cast<uint32_t>(kStWing))
+                          : (kFastMode ? min(warpMaxU32(expansions), 3u) : warpMaxU32(expansions));
     uint32_t exp0 = INVALID_ID, exp1 = INVALID_ID, exp2 = INVALID_ID;
     for (uint32_t j = 0u; j < maxExp; ++j) {
 #if FCD_ST_KNN_SLOTS == 8
@@ -1158,7 +1189,7 @@ __global__ void __launch_bounds__(128) st_prop_vt_kernel(
         }
 
         const uint32_t nlMask = quadBallot(active && outRaw != INVALID_ID && !outLoc, quadShift);
-        if (active && outRaw != INVALID_ID) {
+        if (kStReverse && active && outRaw != INVALID_ID) {
             const uint2 vf = __ldg(reinterpret_cast<const uint2*>(vertFace2) + v);
             const uint32_t myF0 = vf.x;
             if (myF0 != INVALID_ID) {
@@ -1385,14 +1416,14 @@ __global__ void __launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7
     #pragma unroll
     for (uint32_t k = 0u; k < CAND_STRIDE / 4u; ++k) {
         const uint32_t i = e * CAND_STRIDE + sub + 4u * k;
-        myOwn[k] = shortEdge ? __ldg(eeCandIn + i) : INVALID_ID;
-        myRev[k] = shortEdge ? eeRevIn[i] : INVALID_ID;
+        myOwn[k] = (kStTemporal && shortEdge) ? __ldg(eeCandIn + i) : INVALID_ID;
+        myRev[k] = (kStReverse && shortEdge) ? eeRevIn[i] : INVALID_ID;
         laneHasOwn |= myOwn[k] != INVALID_ID;
         laneHasRev |= myRev[k] != INVALID_ID;
     }
     uint32_t myVt0 = INVALID_ID;
     uint32_t myVt1 = INVALID_ID;
-    if (shortEdge) {
+    if (kStVtEe && shortEdge) {
         myVt0 = __ldg(vtCandOut + u0 * CAND_STRIDE + sub);
         myVt1 = __ldg(vtCandOut + u1 * CAND_STRIDE + sub);
     }
@@ -1406,7 +1437,7 @@ __global__ void __launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7
     }
 
     bool hasSeed = quadBallot(laneHasOwn || laneHasRev || myVt0 != INVALID_ID || myVt1 != INVALID_ID, quadShift) != 0u;
-    if constexpr (!kAlwaysHash) {
+    if constexpr (!kAlwaysHash && kStJfa) {
         if (effDoHash == 0u) {
             bool nbrHit = false;
             if (shortEdge && !hasSeed) {
@@ -1467,7 +1498,7 @@ __global__ void __launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7
 
     // 2) Graph-JFA (default: 6 neighbors x 2 seeds in 3 rounds; fast: rotating 2 neighbors x 2 seeds in 1 round)
     dirty = false;
-    if (active) {
+    if (kStJfa && active) {
         const uint32_t secondarySlot = fcd_st_ee_secondary_slot(u.edgeProbePhase, CAND_STRIDE, kFastMode);
         const uint32_t gBase = e * 8u;
         const uint32_t nbrOffset = sub >> 1u;
@@ -1517,7 +1548,7 @@ __global__ void __launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7
     //    Crit and saved no GPU time (paper Sec. 4.4).
     const uint32_t eeRevSlot = ((e * 2654435761u) + u.detectCount) & (CAND_STRIDE - 1u);
     bool laneSentRev = false;
-    {
+    if constexpr (kStVtEe) {
         const uint32_t v0_0 = __shfl_sync(0xFFFFFFFFu, myVt0, quadShift + 0u);
         const uint32_t v0_1 = __shfl_sync(0xFFFFFFFFu, myVt0, quadShift + 1u);
         const uint32_t v0_2 = __shfl_sync(0xFFFFFFFFu, myVt0, quadShift + 2u);
@@ -1534,7 +1565,7 @@ __global__ void __launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7
                     const uint32_t extFe = callerId<kRemap>(edgePerm, fe);
                     if (extFe < extE) {
                         laneSentRev = true;
-                        atomicExch(&eeRevOut[fe * CAND_STRIDE + ((eeRevSlot + sub + k) & (CAND_STRIDE - 1u))], e);
+                        sendRev(&eeRevOut[fe * CAND_STRIDE + ((eeRevSlot + sub + k) & (CAND_STRIDE - 1u))], e);
                     }
                     if (EE_BOTH_SIDES || extFe >= extE) {
                         dirty |= evalEdgeCand<kAdj, kRemap>(u, e, extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, fe, edgeGeo, edgePerm, top);
@@ -1557,7 +1588,7 @@ __global__ void __launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7
             const bool openSlot = (top.worstDist() == trackR2);
             if (openSlot || sentReverse) {
                 float3 cellPos = f3_mul(f3_fma(d1, 0.5f, p0), u.invHashCell);
-                if constexpr (!kFastMode) {
+                if constexpr (!kFastMode && kStWideScan) {
                     wideEdge = openSlot && __ldg(faceHashCount + hashBase + hashCell3(
                         static_cast<int32_t>(floorf(cellPos.x)),
                         static_cast<int32_t>(floorf(cellPos.y)),
@@ -1583,7 +1614,7 @@ __global__ void __launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7
                     const uint32_t extFe = callerId<kRemap>(edgePerm, fe);
                     if (extFe < extE) {
                         if (openSlot) {
-                            atomicExch(&eeRevOut[fe * CAND_STRIDE + ((eeRevSlot + s + k) & (CAND_STRIDE - 1u))], e);
+                            sendRev(&eeRevOut[fe * CAND_STRIDE + ((eeRevSlot + s + k) & (CAND_STRIDE - 1u))], e);
                         }
                     }
                     if (EE_BOTH_SIDES || extFe >= extE) {
@@ -1611,7 +1642,8 @@ __global__ void __launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7
 
     // 4) Wing frontier, one wing per lane. Standard runs up to three best-first
     //    expansions. Fast selects a single seed using the previous cache.
-    if constexpr (kFastMode) {
+    //    An ablation depth (kStWing >= 0) runs the best-first loop below in both budgets.
+    if constexpr (kFastMode && kStWing < 0) {
         dirty = false;
         const uint32_t previous = __shfl_sync(0xFFFFFFFFu, myOwn[0], quadShift);
         const uint32_t seed = fcd_st_fast_wing_seed(previous, top.slotId(0u), top.slotId(1u));
@@ -1620,7 +1652,7 @@ __global__ void __launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7
             if (ne != INVALID_ID) {
                 const uint32_t extNe = callerId<kRemap>(edgePerm, ne);
                 if (extNe < extE) {
-                    atomicExch(&eeRevOut[ne * CAND_STRIDE + ((eeRevSlot + sub) & (CAND_STRIDE - 1u))], e);
+                    sendRev(&eeRevOut[ne * CAND_STRIDE + ((eeRevSlot + sub) & (CAND_STRIDE - 1u))], e);
                 }
                 if (EE_BOTH_SIDES || extNe >= extE) {
                     dirty = evalEdgeCand<kAdj, kRemap>(u, e, extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, ne, edgeGeo, edgePerm, top);
@@ -1631,9 +1663,12 @@ __global__ void __launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7
             mergeQuadEeTop(top, trackR2);
         }
     } else {
-        const uint32_t expansions = active
+        uint32_t expansions = active
             ? ((top.slotId(0u) != INVALID_ID ? 1u : 0u) + (top.slotId(1u) != INVALID_ID ? 1u : 0u) + (top.slotId(2u) != INVALID_ID ? 1u : 0u))
             : 0u;
+        if constexpr (kStWing >= 0) {
+            expansions = min(expansions + ((active && top.slotId(3u) != INVALID_ID) ? 1u : 0u), static_cast<uint32_t>(kStWing));
+        }
         const uint32_t maxExp = warpMaxU32(expansions);
         // The second and third entries are the next seeds unless an expansion inserts a closer entry:
         // read their wings now, so that the later expansions do not wait for the load.
@@ -1642,6 +1677,9 @@ __global__ void __launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7
         const uint32_t wing1 = (seed1 != INVALID_ID) ? __ldg(edgeAdj8 + seed1 * 8u + sub) : INVALID_ID;
         const uint32_t wing2 = (seed2 != INVALID_ID) ? __ldg(edgeAdj8 + seed2 * 8u + sub) : INVALID_ID;
         uint32_t exp0 = INVALID_ID, exp1 = INVALID_ID;
+#if FCD_ST_WING == 4
+        uint32_t exp2 = INVALID_ID;   // the depth-4 ablation also skips the third seed
+#endif
         for (uint32_t j = 0u; j < maxExp; ++j) {
 #if FCD_ST_KNN_SLOTS == 8
             uint32_t candOe = INVALID_ID;
@@ -1660,7 +1698,7 @@ __global__ void __launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7
                     if (ne != INVALID_ID) {
                         const uint32_t extNe = callerId<kRemap>(edgePerm, ne);
                         if (extNe < extE) {
-                            atomicExch(&eeRevOut[ne * CAND_STRIDE + ((eeRevSlot + j + sub) & (CAND_STRIDE - 1u))], e);
+                            sendRev(&eeRevOut[ne * CAND_STRIDE + ((eeRevSlot + j + sub) & (CAND_STRIDE - 1u))], e);
                         }
                         if ((EE_BOTH_SIDES || extNe >= extE) && top.worstDist() > 0.0f && (EE_BOTH_SIDES ? (ne != e) : (extNe > extE)) && !top.contains(ne)) {
                             const float4 gp0 = __ldg(&edgeGeo[ne].p0);
@@ -1711,19 +1749,29 @@ __global__ void __launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7
             if (j < expansions) {
                 // The list is sorted by distance: take its first entry not expanded yet.
                 uint32_t seed = INVALID_ID;
+#if FCD_ST_WING == 4
+                if (top.slotId(0u) != INVALID_ID && top.slotId(0u) != exp0 && top.slotId(0u) != exp1 && top.slotId(0u) != exp2) seed = top.slotId(0u);
+                else if (top.slotId(1u) != INVALID_ID && top.slotId(1u) != exp0 && top.slotId(1u) != exp1 && top.slotId(1u) != exp2) seed = top.slotId(1u);
+                else if (top.slotId(2u) != INVALID_ID && top.slotId(2u) != exp0 && top.slotId(2u) != exp1 && top.slotId(2u) != exp2) seed = top.slotId(2u);
+                else if (top.slotId(3u) != INVALID_ID && top.slotId(3u) != exp0 && top.slotId(3u) != exp1 && top.slotId(3u) != exp2) seed = top.slotId(3u);
+#else
                 if (top.slotId(0u) != INVALID_ID && top.slotId(0u) != exp0 && top.slotId(0u) != exp1) seed = top.slotId(0u);
                 else if (top.slotId(1u) != INVALID_ID && top.slotId(1u) != exp0 && top.slotId(1u) != exp1) seed = top.slotId(1u);
                 else if (top.slotId(2u) != INVALID_ID && top.slotId(2u) != exp0 && top.slotId(2u) != exp1) seed = top.slotId(2u);
                 else if (top.slotId(3u) != INVALID_ID && top.slotId(3u) != exp0 && top.slotId(3u) != exp1) seed = top.slotId(3u);
+#endif
                 if (seed != INVALID_ID) {
                     if (j == 0u) exp0 = seed;
                     else if (j == 1u) exp1 = seed;
+#if FCD_ST_WING == 4
+                    else if (j == 2u) exp2 = seed;
+#endif
                     const uint32_t ne = (seed == seed1) ? wing1
                                       : ((seed == seed2) ? wing2 : __ldg(edgeAdj8 + seed * 8u + sub));
                     if (ne != INVALID_ID) {
                         const uint32_t extNe = callerId<kRemap>(edgePerm, ne);
                         if (extNe < extE) {
-                            atomicExch(&eeRevOut[ne * CAND_STRIDE + ((eeRevSlot + j + sub) & (CAND_STRIDE - 1u))], e);
+                            sendRev(&eeRevOut[ne * CAND_STRIDE + ((eeRevSlot + j + sub) & (CAND_STRIDE - 1u))], e);
                         }
                         if (EE_BOTH_SIDES || extNe >= extE) {
                             dirty = evalEdgeCand<kAdj, kRemap>(u, e, extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, ne, edgeGeo, edgePerm, top);
@@ -1740,7 +1788,7 @@ __global__ void __launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7
 
     // 4b) Deferred wide scans: one cooperative warp pass per flagged quad, so the hot path above
     // keeps its register footprint and quads without a wide scan pay only the ballot.
-    if constexpr (!kFastMode) {
+    if constexpr (!kFastMode && kStWideScan) {
         uint32_t wideMask = __ballot_sync(0xFFFFFFFFu, wideEdge && sub == 0u);
         while (wideMask != 0u) {
             const int src = __ffs(wideMask) - 1;
@@ -1849,18 +1897,18 @@ __global__ void __launch_bounds__(128) st_prop_ee_long_kernel(
         const float3 loP = f3_min(p0, p1);
         const float3 hiP = f3_max(p0, p1);
 
-        const uint32_t myOwn = (lane < CAND_STRIDE) ? __ldg(eeCandIn + e * CAND_STRIDE + lane) : INVALID_ID;
-        const uint32_t myRev = (lane < CAND_STRIDE) ? eeRevIn[e * CAND_STRIDE + lane] : INVALID_ID;
+        const uint32_t myOwn = (kStTemporal && lane < CAND_STRIDE) ? __ldg(eeCandIn + e * CAND_STRIDE + lane) : INVALID_ID;
+        const uint32_t myRev = (kStReverse && lane < CAND_STRIDE) ? eeRevIn[e * CAND_STRIDE + lane] : INVALID_ID;
         const bool hasRevE = __any_sync(0xFFFFFFFFu, myRev != INVALID_ID);
         if (hasRevE && lane < CAND_STRIDE) {
             eeRevIn[e * CAND_STRIDE + lane] = INVALID_ID;
         }
 
         const bool hasOwn = __any_sync(0xFFFFFFFFu, myOwn != INVALID_ID);
-        const bool hasVt = (__ldg(vtCandOut + u0 * CAND_STRIDE) != INVALID_ID)
-                        || (__ldg(vtCandOut + u1 * CAND_STRIDE) != INVALID_ID);
+        const bool hasVt = kStVtEe && ((__ldg(vtCandOut + u0 * CAND_STRIDE) != INVALID_ID)
+                                    || (__ldg(vtCandOut + u1 * CAND_STRIDE) != INVALID_ID));
         bool hasSeed = hasOwn || hasVt || hasRevE;
-        if (!hasSeed && !freshProbe) {
+        if (kStJfa && !hasSeed && !freshProbe) {
             bool nbrHit = false;
             if (lane < 6u) {
                 const uint32_t ne = __ldg(edgeAdj8 + e * 8u + lane);
@@ -1887,7 +1935,7 @@ __global__ void __launch_bounds__(128) st_prop_ee_long_kernel(
         bool dirty = false;
         if (lane < CAND_STRIDE) {
             dirty = evalEdgeCand<kAdj, kRemap>(u, e, extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, myOwn, edgeGeo, edgePerm, top);
-        } else if (lane >= 8u && lane < 20u) {
+        } else if (kStJfa && lane >= 8u && lane < 20u) {
             const uint32_t idx = lane - 8u;
             const uint32_t k = idx >> 1u;
             const bool isSec = (idx & 1u) != 0u;
@@ -1923,7 +1971,7 @@ __global__ void __launch_bounds__(128) st_prop_ee_long_kernel(
                     const uint32_t fe = __ldg(faceEdges + f * 3u + ek);
                     const uint32_t extFe = callerId<kRemap>(edgePerm, fe);
                     if (extFe < extE) {
-                        atomicExch(&eeRevOut[fe * CAND_STRIDE + ((eeRevSlot + fi + ek) & (CAND_STRIDE - 1u))], e);
+                        sendRev(&eeRevOut[fe * CAND_STRIDE + ((eeRevSlot + fi + ek) & (CAND_STRIDE - 1u))], e);
                     }
                     if (EE_BOTH_SIDES || extFe >= extE) {
                         dirty |= evalEdgeCand<kAdj, kRemap>(u, e, extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, fe, edgeGeo, edgePerm, top);
@@ -1964,7 +2012,7 @@ __global__ void __launch_bounds__(128) st_prop_ee_long_kernel(
                 const uint32_t extFe = callerId<kRemap>(edgePerm, fe);
                 if (extFe < extE) {
                     if (openSlot) {
-                        atomicExch(&eeRevOut[fe * CAND_STRIDE + ((eeRevSlot + s + k) & (CAND_STRIDE - 1u))], e);
+                        sendRev(&eeRevOut[fe * CAND_STRIDE + ((eeRevSlot + s + k) & (CAND_STRIDE - 1u))], e);
                     }
                 }
                 if (EE_BOTH_SIDES || extFe >= extE) {
@@ -2055,25 +2103,41 @@ __global__ void __launch_bounds__(128) st_prop_ee_long_kernel(
 
         // 4) Wing frontier (see st_prop_ee_kernel), one wing per lane 0..3. The list is the same in
         //    every lane, so the warp runs the expansions in step.
-        const uint32_t expansions = (top.slotId(0u) != INVALID_ID ? 1u : 0u) + (top.slotId(1u) != INVALID_ID ? 1u : 0u)
-                                  + (top.slotId(2u) != INVALID_ID ? 1u : 0u);
+        uint32_t expansions = (top.slotId(0u) != INVALID_ID ? 1u : 0u) + (top.slotId(1u) != INVALID_ID ? 1u : 0u)
+                            + (top.slotId(2u) != INVALID_ID ? 1u : 0u);
+        if constexpr (kStWing >= 0) {
+            expansions = min(expansions + (top.slotId(3u) != INVALID_ID ? 1u : 0u), static_cast<uint32_t>(kStWing));
+        }
         uint32_t exp0 = INVALID_ID, exp1 = INVALID_ID;
+#if FCD_ST_WING == 4
+        uint32_t exp2 = INVALID_ID;   // the depth-4 ablation also skips the third seed
+#endif
         for (uint32_t j = 0u; j < expansions; ++j) {
             uint32_t seed = INVALID_ID;
+#if FCD_ST_WING == 4
+            if (top.slotId(0u) != INVALID_ID && top.slotId(0u) != exp0 && top.slotId(0u) != exp1 && top.slotId(0u) != exp2) seed = top.slotId(0u);
+            else if (top.slotId(1u) != INVALID_ID && top.slotId(1u) != exp0 && top.slotId(1u) != exp1 && top.slotId(1u) != exp2) seed = top.slotId(1u);
+            else if (top.slotId(2u) != INVALID_ID && top.slotId(2u) != exp0 && top.slotId(2u) != exp1 && top.slotId(2u) != exp2) seed = top.slotId(2u);
+            else if (top.slotId(3u) != INVALID_ID && top.slotId(3u) != exp0 && top.slotId(3u) != exp1 && top.slotId(3u) != exp2) seed = top.slotId(3u);
+#else
             if (top.slotId(0u) != INVALID_ID && top.slotId(0u) != exp0 && top.slotId(0u) != exp1) seed = top.slotId(0u);
             else if (top.slotId(1u) != INVALID_ID && top.slotId(1u) != exp0 && top.slotId(1u) != exp1) seed = top.slotId(1u);
             else if (top.slotId(2u) != INVALID_ID && top.slotId(2u) != exp0 && top.slotId(2u) != exp1) seed = top.slotId(2u);
             else if (top.slotId(3u) != INVALID_ID && top.slotId(3u) != exp0 && top.slotId(3u) != exp1) seed = top.slotId(3u);
+#endif
             if (seed == INVALID_ID) break;
             if (j == 0u) exp0 = seed;
             else if (j == 1u) exp1 = seed;
+#if FCD_ST_WING == 4
+            else if (j == 2u) exp2 = seed;
+#endif
             dirty = false;
             if (lane < 4u) {
                 const uint32_t ne = __ldg(edgeAdj8 + seed * 8u + lane);
                 if (ne != INVALID_ID) {
                     const uint32_t extNe = callerId<kRemap>(edgePerm, ne);
                     if (extNe < extE) {
-                        atomicExch(&eeRevOut[ne * CAND_STRIDE + ((eeRevSlot + j + lane) & (CAND_STRIDE - 1u))], e);
+                        sendRev(&eeRevOut[ne * CAND_STRIDE + ((eeRevSlot + j + lane) & (CAND_STRIDE - 1u))], e);
                     }
                     if (EE_BOTH_SIDES || extNe >= extE) {
                         dirty = evalEdgeCand<kAdj, kRemap>(u, e, extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, ne, edgeGeo, edgePerm, top);
@@ -2242,6 +2306,7 @@ cudaError_t launchStKnn(
     const StRemapBuffers& remap,
     cudaStream_t stream
 ) {
+    if constexpr (!kStCflGate) cflCheck = false;   // ablation: off-hash steps never trigger a refresh
     const bool doHashActive = ((params.doHash & FCD_ST_DO_HASH_MASK) != 0u);
     const bool cflRuns = !doHashActive && cflCheck && params.vertexCount > 0u;
     // Morton re-index: the CFL check gathers this step's positions into remap.pos when it runs,
