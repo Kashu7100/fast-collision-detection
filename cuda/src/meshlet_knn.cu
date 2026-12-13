@@ -2192,7 +2192,7 @@ __global__ void MS_EE_LB ms_query_ee_kernel(
                 eeTop4Out[re * 2u + 1u] = make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID);
 #endif
             } else {
-                const QueryEdge qe = msLoadQueryEdge(re, origE, u0, u1, pos4, curStep, !HIGH_RECALL, u.spatial != 0u);
+                const QueryEdge qe = msLoadQueryEdge(re, origE, u0, u1, pos4, curStep, !HIGH_RECALL);
                 const float r2 = u.queryRadiusSq;
                 const float revGateSq = HIGH_RECALL ? r2 : (r2 * MS_EE_REVGATE_SCALE_SQ);
                 const uint32_t revSlot = ((re * 2654435761u) + curStep) & 3u;
@@ -2325,7 +2325,7 @@ __global__ void MS_EE_LB ms_query_ee_kernel(
 // ============================================================================
 // Kernel 6: Amortized Reuse EE (clean CFL steps only)
 // ============================================================================
-template<bool HIGH_RECALL, bool HAS_VIRTUAL, typename Index4, typename Edge>
+template<bool HIGH_RECALL, bool HAS_VIRTUAL, bool SPATIAL, typename Index4, typename Edge>
 __global__ void MS_EE_LB ms_reuse_ee_kernel(
     MeshletParams u,
     const float4* __restrict__ pos4,
@@ -2411,7 +2411,7 @@ __global__ void MS_EE_LB ms_reuse_ee_kernel(
                 eeTop4Out[re * 2u + 1u] = make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID);
 #endif
             } else {
-                const QueryEdge qe = msLoadQueryEdge(re, origE, u0, u1, pos4, curStep, !HIGH_RECALL, u.spatial != 0u);
+                const QueryEdge qe = msLoadQueryEdge(re, origE, u0, u1, pos4, curStep, !HIGH_RECALL, SPATIAL);
                 const float r2 = u.queryRadiusSq;
                 const uint32_t revSlot = ((re * 2654435761u) + curStep) & 3u;
 
@@ -2527,7 +2527,7 @@ __global__ void MS_EE_LB ms_reuse_ee_kernel(
 
                 msTop4PromoteBest(top);
 #if FCD_ST_KNN_SLOTS == 8
-                if (u.spatial) msTop4PromoteTop4(top);
+                if constexpr (SPATIAL) msTop4PromoteTop4(top);
                 eeTop4Out[re * 2u] = top.packed4(0u);
                 eeTop4Out[re * 2u + 1u] = top.packed4(4u);
 #else
@@ -2789,14 +2789,22 @@ struct MeshletKnnCuda::Impl {
             faces, d_faceAdj4, d_counters, d_vtV, d_vtF,
             d_doDiscFlag, d_virtSampleInfo
         );
-        if (highRecall) {
-            ms_reuse_ee_kernel<true, HAS_VIRTUAL><<<eeTg, MS_EE_TG_SIZE, 0, reuseStream>>>(
+        // Keep spatial ranking and deterministic reverse hints out of the
+        // standard kernels. A per-candidate runtime branch increases register use.
+        if (spatial) {
+            ms_reuse_ee_kernel<true, HAS_VIRTUAL, true><<<eeTg, MS_EE_TG_SIZE, 0, reuseStream>>>(
+                u, d_pos4, edges, vtOut, d_meshletFaceReordEdges, adj,
+                d_counters, d_ee0, d_ee1, eeIn, eeOut, eeRevIn, eeRevOut,
+                d_reordEdgeAdj4, d_reordEdgeAdjExtra4, d_doDiscFlag
+            );
+        } else if (highRecall) {
+            ms_reuse_ee_kernel<true, HAS_VIRTUAL, false><<<eeTg, MS_EE_TG_SIZE, 0, reuseStream>>>(
                 u, d_pos4, edges, vtOut, d_meshletFaceReordEdges, adj,
                 d_counters, d_ee0, d_ee1, eeIn, eeOut, eeRevIn, eeRevOut,
                 d_reordEdgeAdj4, d_reordEdgeAdjExtra4, d_doDiscFlag
             );
         } else {
-            ms_reuse_ee_kernel<false, HAS_VIRTUAL><<<eeTg, MS_EE_TG_SIZE, 0, reuseStream>>>(
+            ms_reuse_ee_kernel<false, HAS_VIRTUAL, false><<<eeTg, MS_EE_TG_SIZE, 0, reuseStream>>>(
                 u, d_pos4, edges, vtOut, d_meshletFaceReordEdges, adj,
                 d_counters, d_ee0, d_ee1, eeIn, eeOut, eeRevIn, eeRevOut,
                 d_reordEdgeAdj4, d_reordEdgeAdj4, d_doDiscFlag

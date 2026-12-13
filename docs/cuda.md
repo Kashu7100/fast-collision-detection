@@ -36,7 +36,8 @@ The audit uses the build's output width (4 or 8) and exits nonzero on a VT/EE
 Top-K miss or malformed pair. The frozen three-frame scoreboard always
 evaluates Top-4, even with an eight-slot build.
 
-On a Tesla T4 (sm_75, CUDA 13.5), the spatial preset reached 100% VT/EE
+In the initial T4 run (sm_75, CUDA 13.5, before specializing the reuse
+kernels by mode), the spatial preset reached 100% VT/EE
 critical and Top-4 recall with zero invalid pairs on each of 13 Suite v3
 scenes. Summed device times in ms/step were:
 
@@ -47,7 +48,8 @@ scenes. Summed device times in ms/step were:
 
 Only K=4 beat BVH8 in this run. In a separate single-frame audit over all
 380 frames, K=4 missed 0 of 14,681,134 VT slots and 1 of 37,917,559 EE slots.
-The EE miss occurs at the radius boundary and can be reproduced with
+K=8 missed 0 of 27,405,932 VT slots and 2 of 68,041,360 EE slots.
+The K=4 EE miss occurs at the radius boundary and can be reproduced with
 `--meshlet-spatial --audit-frame "8K Two-Layer Shear" 16`.
 
 ## Zero-Copy Stream & CUDA Graph Integration
