@@ -1519,3 +1519,7 @@ FCD_TEST_API uint32_t fcd_test_grid_hash_buffer_count(const FcdDetector* det) {
 } // extern "C"
 
 #endif // FCD_SPLIT
+
+#if defined(FCD_ENABLE_ST_WORLDS) && !defined(FCD_SPLIT)
+#include "st_worlds.cuh"
+#endif
