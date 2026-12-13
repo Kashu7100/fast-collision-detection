@@ -504,6 +504,8 @@ __global__ void dvt_bvh8_query_kernel(
     const float* __restrict__ queryXyz,
     const uint8_t* __restrict__ activeQueries,
     const uint32_t* __restrict__ queryOrder,
+    const uint32_t* __restrict__ queryGroupIds,
+    const uint32_t* __restrict__ faceGroupIds,
     const float4* __restrict__ allTargetPos4,
     const uint4* __restrict__ faceVertsOrdered,
     const Bvh8Node* __restrict__ allFaceNodes,
@@ -528,6 +530,7 @@ __global__ void dvt_bvh8_query_kernel(
     if (active && f3_non_finite(qPos)) {
         active = false;
     }
+    const uint32_t myGroup = (active && queryGroupIds) ? __ldg(queryGroupIds + origQ) : 0u;
 
     const float4 o4 = __ldg(worldOrigins + w);
     const float3 origin = make_float3(o4.x, o4.y, o4.z);
@@ -602,6 +605,7 @@ __global__ void dvt_bvh8_query_kernel(
                 const uint32_t c = static_cast<uint32_t>(__ffs(static_cast<int>(mask)) - 1);
                 mask &= (mask - 1u);
                 const uint4 fv = __ldg(faceVertsOrdered + (pBase + c));
+                if (faceGroupIds && __ldg(faceGroupIds + fv.w) == myGroup) continue;
                 const float4 pa = __ldg(targetPos4 + fv.x);
                 const float4 pb = __ldg(targetPos4 + fv.y);
                 const float4 pc = __ldg(targetPos4 + fv.z);
@@ -672,6 +676,8 @@ __global__ void dvt_bvh8_query_nearest_kernel(
     const float* __restrict__ queryXyz,
     const uint8_t* __restrict__ activeQueries,
     const uint32_t* __restrict__ queryOrder,
+    const uint32_t* __restrict__ queryGroupIds,
+    const uint32_t* __restrict__ faceGroupIds,
     const float4* __restrict__ allTargetPos4,
     const uint4* __restrict__ faceVertsOrdered,
     const Bvh8Node* __restrict__ allFaceNodes,
@@ -695,6 +701,7 @@ __global__ void dvt_bvh8_query_nearest_kernel(
     if (active && f3_non_finite(qPos)) {
         active = false;
     }
+    const uint32_t myGroup = (active && queryGroupIds) ? __ldg(queryGroupIds + origQ) : 0u;
 
     const float4 o4 = __ldg(worldOrigins + w);
     const float3 origin = make_float3(o4.x, o4.y, o4.z);
@@ -766,6 +773,7 @@ __global__ void dvt_bvh8_query_nearest_kernel(
                 const uint32_t c = static_cast<uint32_t>(__ffs(static_cast<int>(mask)) - 1);
                 mask &= (mask - 1u);
                 const uint4 fv = __ldg(faceVertsOrdered + (pBase + c));
+                if (faceGroupIds && __ldg(faceGroupIds + fv.w) == myGroup) continue;
                 const float4 pa = __ldg(targetPos4 + fv.x);
                 const float4 pb = __ldg(targetPos4 + fv.y);
                 const float4 pc = __ldg(targetPos4 + fv.z);
@@ -1012,11 +1020,14 @@ __device__ __forceinline__ void dvtTestFaceSlot(
     float3 myP,
     const uint4* __restrict__ meshletFaceReordVerts,
     const float4* __restrict__ targetPos4,
+    const uint32_t* __restrict__ faceGroupIds,
+    uint32_t myGroup,
     DvtTopK& top
 ) {
     if (slot >= maxSlot || dvtTopContains(top, slot)) return;
     const uint4 fv = __ldg(meshletFaceReordVerts + slot);
     if (fv.w >= faceCount) return;
+    if (faceGroupIds && __ldg(faceGroupIds + fv.w) == myGroup) return;
     const float4 pa4 = __ldg(targetPos4 + fv.x);
     const float4 pb4 = __ldg(targetPos4 + fv.y);
     const float4 pc4 = __ldg(targetPos4 + fv.z);
@@ -1288,6 +1299,8 @@ __device__ __forceinline__ void dvtFlushMeshletCandList(
     const DvtTriBox4* __restrict__ triBoxes,
     const uint4* __restrict__ meshletFaceReordVerts,
     const float4* __restrict__ targetPos4,
+    const uint32_t* __restrict__ faceGroupIds,
+    uint32_t myGroup,
     DvtTopK& top, __half& worstD2H
 ) {
     const __half2 loX2 = __half2half2(myLoX), loY2 = __half2half2(myLoY), loZ2 = __half2half2(myLoZ);
@@ -1336,6 +1349,7 @@ __device__ __forceinline__ void dvtFlushMeshletCandList(
                 const uint32_t slot = fBaseSlot + fi;
                 const uint4 fv = __ldg(meshletFaceReordVerts + slot);
                 if (fv.w >= faceCount) continue;
+                if (faceGroupIds && __ldg(faceGroupIds + fv.w) == myGroup) continue;
                 const float4 pa4 = __ldg(targetPos4 + fv.x);
                 const float4 pb4 = __ldg(targetPos4 + fv.y);
                 const float4 pc4 = __ldg(targetPos4 + fv.z);
@@ -1364,6 +1378,8 @@ __global__ void dvt_ms_query_vt_kernel(
     float4* __restrict__ allQueryPrevDisc4,
     const uint2* __restrict__ clusterSpans,
     const uint32_t* __restrict__ reordToOrigQ,
+    const uint32_t* __restrict__ queryGroupIds,
+    const uint32_t* __restrict__ faceGroupIds,
     const uint4* __restrict__ meshletFaceReordVerts,
     const uint4* __restrict__ faceAdj4,
     const DvtTriBox4* __restrict__ allTriBoxes,
@@ -1408,6 +1424,7 @@ __global__ void dvt_ms_query_vt_kernel(
         queryPrevDisc4[myRq] = make_float4(myP.x, myP.y, myP.z, maskOn ? 1.0f : 0.0f);
     }
     const bool active = maskOn && !f3_non_finite(myP);
+    const uint32_t myGroup = (active && queryGroupIds) ? __ldg(queryGroupIds + origQ) : 0u;
 
     if (!__any_sync(0xFFFFFFFFu, active)) {
         if (slotActive) {
@@ -1448,13 +1465,13 @@ __global__ void dvt_ms_query_vt_kernel(
         if (prevX < maxSlot) {
             #pragma unroll
             for (uint32_t k = 0u; k < 4u; ++k) {
-                dvtTestFaceSlot(dvtLane4(prev0, k), maxSlot, u.faceCount, myP, meshletFaceReordVerts, targetPos4, top);
+                dvtTestFaceSlot(dvtLane4(prev0, k), maxSlot, u.faceCount, myP, meshletFaceReordVerts, targetPos4, faceGroupIds, myGroup, top);
             }
 #if FCD_ST_KNN_SLOTS == 8
             const uint4 prev1 = __ldg(vtTopK + myRq * 2u + 1u);
             #pragma unroll
             for (uint32_t k = 0u; k < 4u; ++k) {
-                dvtTestFaceSlot(dvtLane4(prev1, k), maxSlot, u.faceCount, myP, meshletFaceReordVerts, targetPos4, top);
+                dvtTestFaceSlot(dvtLane4(prev1, k), maxSlot, u.faceCount, myP, meshletFaceReordVerts, targetPos4, faceGroupIds, myGroup, top);
             }
 #endif
         }
@@ -1462,8 +1479,8 @@ __global__ void dvt_ms_query_vt_kernel(
     const uint32_t nbr1 = __shfl_xor_sync(0xFFFFFFFFu, prevX, 1);
     const uint32_t nbr4 = __shfl_xor_sync(0xFFFFFFFFu, prevX, 4);
     if (active && top.worst > 0.25f * u.discRadiusSq) {
-        dvtTestFaceSlot(nbr1, maxSlot, u.faceCount, myP, meshletFaceReordVerts, targetPos4, top);
-        dvtTestFaceSlot(nbr4, maxSlot, u.faceCount, myP, meshletFaceReordVerts, targetPos4, top);
+        dvtTestFaceSlot(nbr1, maxSlot, u.faceCount, myP, meshletFaceReordVerts, targetPos4, faceGroupIds, myGroup, top);
+        dvtTestFaceSlot(nbr4, maxSlot, u.faceCount, myP, meshletFaceReordVerts, targetPos4, faceGroupIds, myGroup, top);
     }
     if (active) {
         dvtTopPromoteBest(top);
@@ -1472,7 +1489,7 @@ __global__ void dvt_ms_query_vt_kernel(
             const uint4 fa = __ldg(faceAdj4 + s0);
             #pragma unroll
             for (uint32_t k = 0u; k < 3u; ++k) {
-                dvtTestFaceSlot(dvtLane4(fa, k), maxSlot, u.faceCount, myP, meshletFaceReordVerts, targetPos4, top);
+                dvtTestFaceSlot(dvtLane4(fa, k), maxSlot, u.faceCount, myP, meshletFaceReordVerts, targetPos4, faceGroupIds, myGroup, top);
             }
         }
     }
@@ -1526,6 +1543,7 @@ __global__ void dvt_ms_query_vt_kernel(
                         sWork[sgId], head, tail, active, u.faceCount, myP,
                         myLoX, myLoY, myLoZ, myHiX, myHiY, myHiZ,
                         meshletBoxes32, triBoxes, meshletFaceReordVerts, targetPos4,
+                        faceGroupIds, myGroup,
                         top, worstD2H
                     );
                     head = 0u;
@@ -1552,6 +1570,7 @@ __global__ void dvt_ms_query_vt_kernel(
             sWork[sgId], head, tail, active, u.faceCount, myP,
             myLoX, myLoY, myLoZ, myHiX, myHiY, myHiZ,
             meshletBoxes32, triBoxes, meshletFaceReordVerts, targetPos4,
+            faceGroupIds, myGroup,
             top, worstD2H
         );
     }
@@ -1604,6 +1623,8 @@ __global__ void dvt_ms_reuse_vt_kernel(
     const float* __restrict__ queryXyz,
     const uint8_t* __restrict__ activeQueries,
     const uint32_t* __restrict__ reordToOrigQ,
+    const uint32_t* __restrict__ queryGroupIds,
+    const uint32_t* __restrict__ faceGroupIds,
     const uint4* __restrict__ meshletFaceReordVerts,
     const uint4* __restrict__ faceAdj4,
     uint4* __restrict__ allVtTopK,
@@ -1649,23 +1670,24 @@ __global__ void dvt_ms_reuse_vt_kernel(
         if (hasSeed) {
             const float3 myP = readV3(queryWorld, origQ);
             if (!f3_non_finite(myP)) {
+                const uint32_t myGroup = queryGroupIds ? __ldg(queryGroupIds + origQ) : 0u;
                 if (own0Id < maxSlot) {
                     #pragma unroll
                     for (uint32_t k = 0u; k < 4u; ++k) {
-                        dvtTestFaceSlot(dvtLane4(own0, k), maxSlot, u.faceCount, myP, meshletFaceReordVerts, targetPos4, top);
+                        dvtTestFaceSlot(dvtLane4(own0, k), maxSlot, u.faceCount, myP, meshletFaceReordVerts, targetPos4, faceGroupIds, myGroup, top);
                     }
 #if FCD_ST_KNN_SLOTS == 8
                     const uint4 own1 = __ldg(vtTopK + rq * 2u + 1u);
                     #pragma unroll
                     for (uint32_t k = 0u; k < 4u; ++k) {
-                        dvtTestFaceSlot(dvtLane4(own1, k), maxSlot, u.faceCount, myP, meshletFaceReordVerts, targetPos4, top);
+                        dvtTestFaceSlot(dvtLane4(own1, k), maxSlot, u.faceCount, myP, meshletFaceReordVerts, targetPos4, faceGroupIds, myGroup, top);
                     }
 #endif
                 }
                 if (top.worst > 0.0f) {
-                    if (simdN1 < maxSlot) dvtTestFaceSlot(simdN1, maxSlot, u.faceCount, myP, meshletFaceReordVerts, targetPos4, top);
-                    if (simdN2 < maxSlot && simdN2 != simdN1) dvtTestFaceSlot(simdN2, maxSlot, u.faceCount, myP, meshletFaceReordVerts, targetPos4, top);
-                    if (simdN4 < maxSlot && simdN4 != simdN1 && simdN4 != simdN2) dvtTestFaceSlot(simdN4, maxSlot, u.faceCount, myP, meshletFaceReordVerts, targetPos4, top);
+                    if (simdN1 < maxSlot) dvtTestFaceSlot(simdN1, maxSlot, u.faceCount, myP, meshletFaceReordVerts, targetPos4, faceGroupIds, myGroup, top);
+                    if (simdN2 < maxSlot && simdN2 != simdN1) dvtTestFaceSlot(simdN2, maxSlot, u.faceCount, myP, meshletFaceReordVerts, targetPos4, faceGroupIds, myGroup, top);
+                    if (simdN4 < maxSlot && simdN4 != simdN1 && simdN4 != simdN2) dvtTestFaceSlot(simdN4, maxSlot, u.faceCount, myP, meshletFaceReordVerts, targetPos4, faceGroupIds, myGroup, top);
                 }
                 dvtTopPromoteBest(top);
 
@@ -1681,7 +1703,7 @@ __global__ void dvt_ms_reuse_vt_kernel(
                     for (uint32_t m = 0u; m < mLim; ++m) {
                         const uint32_t nf = dvtLane4(fa, m);
                         if (nf >= maxSlot) break;
-                        dvtTestFaceSlot(nf, maxSlot, u.faceCount, myP, meshletFaceReordVerts, targetPos4, top);
+                        dvtTestFaceSlot(nf, maxSlot, u.faceCount, myP, meshletFaceReordVerts, targetPos4, faceGroupIds, myGroup, top);
                     }
                 }
                 dvtTopPromoteBest(top);
@@ -1857,6 +1879,10 @@ struct DirectedVtCudaEngine::Impl {
     std::vector<uint32_t> hostQueryOrder;
     uint32_t* d_queryOrder = nullptr;
 
+    // Optional per-query / per-face exclusion group IDs (shared read-only across worlds).
+    uint32_t* d_queryGroupIds = nullptr;
+    uint32_t* d_faceGroupIds = nullptr;
+
     // BVH8 state (shared read-only topology + per-world dynamic buffers).
     bool bvhReady = false;
     DvtBvh8Params bvhParams{};
@@ -1893,6 +1919,8 @@ struct DirectedVtCudaEngine::Impl {
         standalone.reset();
         freeBvh8();
         freeMeshlet();
+        cudaFree(d_queryGroupIds);
+        cudaFree(d_faceGroupIds);
         cudaFree(d_queryOrder);
         if (stream) cudaStreamDestroy(stream);
     }
@@ -2204,6 +2232,38 @@ void DirectedVtCudaEngine::reset() {
     }
 }
 
+int32_t DirectedVtCudaEngine::setGroups(const uint32_t* queryGroupIds, const uint32_t* faceGroupIds) {
+    if (!valid || !impl) return -1;
+    if ((queryGroupIds == nullptr) != (faceGroupIds == nullptr)) return -1;
+    DvtScopedDevice guard(deviceId);
+    if (!guard.ok) return -1;
+
+    uint32_t* newQ = nullptr;
+    uint32_t* newF = nullptr;
+    if (queryGroupIds != nullptr) {
+        newQ = dvtAllocDevice<uint32_t>(queryCount);
+        newF = dvtAllocDevice<uint32_t>(faceCount);
+        if (!newQ || !newF ||
+            !dvtCudaOk(cudaMemcpy(newQ, queryGroupIds, static_cast<size_t>(queryCount) * sizeof(uint32_t), cudaMemcpyHostToDevice)) ||
+            !dvtCudaOk(cudaMemcpy(newF, faceGroupIds,  static_cast<size_t>(faceCount)  * sizeof(uint32_t), cudaMemcpyHostToDevice))) {
+            cudaFree(newQ);
+            cudaFree(newF);
+            return -1;
+        }
+    }
+
+    cudaFree(impl->d_queryGroupIds);
+    cudaFree(impl->d_faceGroupIds);
+    impl->d_queryGroupIds = newQ;
+    impl->d_faceGroupIds  = newF;
+    foundVt = 0u;
+    if (impl->msReady) {
+        impl->resetMeshlet(impl->stream);
+        (void)cudaStreamSynchronize(impl->stream);
+    }
+    return 0;
+}
+
 int32_t DirectedVtCudaEngine::encodeDetect(
     const float* d_targetXyz,
     const float* d_queryXyz,
@@ -2262,6 +2322,7 @@ int32_t DirectedVtCudaEngine::encodeDetect(
             if (boxTest) {
                 dvt_bvh8_query_kernel<K, true><<<queryGrid, 128, 0, stream>>>(
                     p, d_queryXyz, d_activeQueries, impl->d_queryOrder,
+                    impl->d_queryGroupIds, impl->d_faceGroupIds,
                     impl->d_bvhTargetPos4, impl->d_bvhFaceVertsOrdered,
                     impl->d_bvhFaceNodes, impl->d_bvhWorldOrigins,
                     d_counters, d_vtQ, d_vtF
@@ -2269,6 +2330,7 @@ int32_t DirectedVtCudaEngine::encodeDetect(
             } else {
                 dvt_bvh8_query_kernel<K, false><<<queryGrid, 128, 0, stream>>>(
                     p, d_queryXyz, d_activeQueries, impl->d_queryOrder,
+                    impl->d_queryGroupIds, impl->d_faceGroupIds,
                     impl->d_bvhTargetPos4, impl->d_bvhFaceVertsOrdered,
                     impl->d_bvhFaceNodes, impl->d_bvhWorldOrigins,
                     d_counters, d_vtQ, d_vtF
@@ -2323,6 +2385,7 @@ int32_t DirectedVtCudaEngine::encodeDetect(
     dvt_ms_query_vt_kernel<false><<<discGrid, DVT_MS_VT_SG_PER_TG * 32u, 0, stream>>>(
         u, impl->d_msTargetPos4, d_queryXyz, d_activeQueries, impl->d_msQueryPrevDisc4,
         impl->d_msClusterSpans, impl->d_queryOrder,
+        impl->d_queryGroupIds, impl->d_faceGroupIds,
         impl->d_msMeshletFaceReordVerts, impl->d_msFaceAdj4,
         impl->d_msTriBoxes, impl->d_msMeshletBoxes32, impl->d_msSuperBoxes,
         impl->d_msVtTopK, impl->d_msWorldStates,
@@ -2335,6 +2398,7 @@ int32_t DirectedVtCudaEngine::encodeDetect(
     );
     dvt_ms_reuse_vt_kernel<false><<<reuseGrid, DVT_MS_REUSE_TG_SIZE, 0, stream>>>(
         u, impl->d_msTargetPos4, d_queryXyz, d_activeQueries, impl->d_queryOrder,
+        impl->d_queryGroupIds, impl->d_faceGroupIds,
         impl->d_msMeshletFaceReordVerts, impl->d_msFaceAdj4,
         impl->d_msVtTopK, impl->d_msWorldStates,
         d_counters, d_vtQ, d_vtF, nullptr, nullptr
@@ -2403,6 +2467,7 @@ int32_t DirectedVtCudaEngine::encodeDetectNearest(
         if (boxTest) {
             dvt_bvh8_query_nearest_kernel<true><<<queryGrid, 128, 0, stream>>>(
                 p, d_queryXyz, d_activeQueries, impl->d_queryOrder,
+                impl->d_queryGroupIds, impl->d_faceGroupIds,
                 impl->d_bvhTargetPos4, impl->d_bvhFaceVertsOrdered,
                 impl->d_bvhFaceNodes, impl->d_bvhWorldOrigins,
                 d_nearestFace, d_nearestDist2
@@ -2410,6 +2475,7 @@ int32_t DirectedVtCudaEngine::encodeDetectNearest(
         } else {
             dvt_bvh8_query_nearest_kernel<false><<<queryGrid, 128, 0, stream>>>(
                 p, d_queryXyz, d_activeQueries, impl->d_queryOrder,
+                impl->d_queryGroupIds, impl->d_faceGroupIds,
                 impl->d_bvhTargetPos4, impl->d_bvhFaceVertsOrdered,
                 impl->d_bvhFaceNodes, impl->d_bvhWorldOrigins,
                 d_nearestFace, d_nearestDist2
@@ -2456,6 +2522,7 @@ int32_t DirectedVtCudaEngine::encodeDetectNearest(
     dvt_ms_query_vt_kernel<true><<<discGrid, DVT_MS_VT_SG_PER_TG * 32u, 0, stream>>>(
         u, impl->d_msTargetPos4, d_queryXyz, d_activeQueries, impl->d_msQueryPrevDisc4,
         impl->d_msClusterSpans, impl->d_queryOrder,
+        impl->d_queryGroupIds, impl->d_faceGroupIds,
         impl->d_msMeshletFaceReordVerts, impl->d_msFaceAdj4,
         impl->d_msTriBoxes, impl->d_msMeshletBoxes32, impl->d_msSuperBoxes,
         impl->d_msVtTopK, impl->d_msWorldStates,
@@ -2468,6 +2535,7 @@ int32_t DirectedVtCudaEngine::encodeDetectNearest(
     );
     dvt_ms_reuse_vt_kernel<true><<<reuseGrid, DVT_MS_REUSE_TG_SIZE, 0, stream>>>(
         u, impl->d_msTargetPos4, d_queryXyz, d_activeQueries, impl->d_queryOrder,
+        impl->d_queryGroupIds, impl->d_faceGroupIds,
         impl->d_msMeshletFaceReordVerts, impl->d_msFaceAdj4,
         impl->d_msVtTopK, impl->d_msWorldStates,
         nullptr, nullptr, nullptr, d_nearestFace, d_nearestDist2

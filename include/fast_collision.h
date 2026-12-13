@@ -85,6 +85,19 @@ void fcd_set_fast_budget(FcdDetector* det, int enabled);
 // Reset temporal candidate caches (call on simulation reset / teleport).
 void fcd_reset(FcdDetector* det);
 
+// Set optional per-query and per-face exclusion group IDs on a directed-VT detector.
+// When set, candidate pairs (q, f) with query_group_ids[q] == face_group_ids[f] are
+// skipped before Top-K / nearest-face insertion (e.g., querying a concatenated multi-object
+// scene mesh while excluding self-object triangles). Pass NULL for both pointers to clear
+// the filter. Both arrays are copied to device memory, shared read-only across all worlds,
+// and temporal candidate caches are reset.
+// Returns 0 on success, non-zero on invalid arguments or unsupported detector type.
+int32_t fcd_set_directed_groups(
+    FcdDetector* det,
+    const uint32_t* query_group_ids,
+    const uint32_t* face_group_ids
+);
+
 // Pair capacity: the most VT / EE pairs fcd_detect will write (and the length
 // the output arrays must have). Fixed at fcd_create and the same for every
 // backend, so fcd_set_backend is safe. Size output arrays from this rather
