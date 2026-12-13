@@ -83,36 +83,18 @@ enum ExactCpuOracle {
     }
 
     @inline(__always)
-    static func triDistSq(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ c: SIMD3<Float>, _ p: SIMD3<Float>) -> Float {
-        if a == b || b == c || c == a {
-            let end = a == c ? b : c
-            return Float(pointSegmentDistSq(SIMD3<Double>(p), SIMD3<Double>(a), SIMD3<Double>(end)))
-        }
+    static func triDistSq(_ a0: SIMD3<Float>, _ b0: SIMD3<Float>, _ c0: SIMD3<Float>, _ p0: SIMD3<Float>) -> Float {
+        // Float projections can move a near-contact face across a Top-K tie boundary.
+        let a = SIMD3<Double>(a0), b = SIMD3<Double>(b0), c = SIMD3<Double>(c0), p = SIMD3<Double>(p0)
         let ab = b - a, ac = c - a, ap = p - a
-        let d1 = simd_dot(ab, ap), d2 = simd_dot(ac, ap)
-        if d1 <= 0 && d2 <= 0 { return simd_length_squared(ap) }
-        let bp = p - b
-        let d3 = simd_dot(ab, bp), d4 = simd_dot(ac, bp)
-        if d3 >= 0 && d4 <= d3 { return simd_length_squared(bp) }
-        let vc = d1 * d4 - d3 * d2
-        if vc <= 0 && d1 >= 0 && d3 <= 0 {
-            return simd_length_squared(ap - (d1 / (d1 - d3)) * ab)
+        let n = simd_cross(ab, ac), n2 = simd_length_squared(n)
+        if n2 > 0 && simd_dot(simd_cross(ab, ap), n) >= 0 &&
+            simd_dot(simd_cross(c - b, p - b), n) >= 0 && simd_dot(simd_cross(a - c, p - c), n) >= 0 {
+            let h = simd_dot(n, ap)
+            return Float(h * h / n2)
         }
-        let cp = p - c
-        let d5 = simd_dot(ab, cp), d6 = simd_dot(ac, cp)
-        if d6 >= 0 && d5 <= d6 { return simd_length_squared(cp) }
-        let vb = d5 * d2 - d1 * d6
-        if vb <= 0 && d2 >= 0 && d6 <= 0 {
-            return simd_length_squared(ap - (d2 / (d2 - d6)) * ac)
-        }
-        let va = d3 * d6 - d5 * d4
-        if va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0 {
-            let w = (d4 - d3) / ((d4 - d3) + (d5 - d6))
-            return simd_length_squared(bp - w * (c - b))
-        }
-        let denom = 1.0 / (va + vb + vc)
-        let diff = ap - ab * (vb * denom) - ac * (vc * denom)
-        return simd_length_squared(diff)
+        // Outside projections and degenerate faces attain the minimum on an edge.
+        return Float(min(pointSegmentDistSq(p, a, b), pointSegmentDistSq(p, b, c), pointSegmentDistSq(p, c, a)))
     }
 
     @inline(__always)

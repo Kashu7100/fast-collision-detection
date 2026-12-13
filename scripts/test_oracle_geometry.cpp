@@ -11,6 +11,58 @@ static void check(bool ok, const char* message) {
 }
 
 int main() {
+    // 32K shear, step 6. An exact projection outside the critical radius
+    // rounds to the cutoff, which the strict comparison must exclude.
+    {
+        const V3 p{-0x1.04967ep-2f, 0x1.fe703ap-12f, 0x1.a52694p-3f};
+        const V3 f[] = {{-0x1.05e4ep-2f, 0x1.0c75dep-8f, 0x1.9af33ep-3f},
+                        {-0x1.05e4ep-2f, 0x1.0a5d9p-8f, 0x1.a4a032p-3f},
+                        {-0x1.010e66p-2f, 0x1.125636p-8f, 0x1.9af33ep-3f}};
+        std::array<int, 3> order{0, 1, 2};
+        do {
+            const float d = triDistSq(f[order[0]], f[order[1]], f[order[2]], p);
+            check(d == 0x1.d7dbf4p-17f, "VT critical cutoff");
+        } while (std::next_permutation(order.begin(), order.end()));
+    }
+    // Rotated Crossing, frame 25. Expected values use rational barycentric coordinates.
+    auto checkRank = [](V3 p, std::array<V3, 3> near, std::array<V3, 3> far, float expected) {
+        std::array<int, 3> order{0,1,2};
+        do {
+            const auto project = [&](const std::array<V3, 3>& f) {
+                return triDistSq(f[order[0]], f[order[1]], f[order[2]], p);
+            };
+            const float d = project(near);
+            check(std::abs(d - expected) <= std::nextafter(expected, 1.0f) - expected, "near-corner VT projection");
+            check(d < project(far), "near-corner VT ranking");
+        } while (std::next_permutation(order.begin(), order.end()));
+    };
+    // Vertex 4347, faces 863 and 861.
+    checkRank(V3{0.1144802198f, 0.1892322004f, -0.09474383295f},
+          {V3{0.1190956533f, 0.19673343f, -0.09811099619f},
+           V3{0.114473775f, 0.1892377883f, -0.09474060684f},
+           V3{0.1191993505f, 0.1933102906f, -0.09238934517f}},
+          {V3{0.1143688932f, 0.192661956f, -0.1004616618f},
+           V3{0.1097628847f, 0.1851525754f, -0.09709919989f},
+           V3{0.114473775f, 0.1892377883f, -0.09474060684f}},
+          8.316729726797808e-11f);
+    // Vertex 5864, faces 3847 and 3972.
+    checkRank(V3{0.0249590911f, 0.03162544593f, -0.0009860461578f},
+          {V3{0.02496474423f, 0.03495388478f, -0.006762376986f},
+           V3{0.02010398917f, 0.02766512707f, -0.003272539005f},
+           V3{0.02495629154f, 0.0316278711f, -0.0009846463799f}},
+          {V3{0.02010398917f, 0.02766512707f, -0.003272539005f},
+           V3{0.02010398917f, 0.02433178946f, 0.002500972711f},
+           V3{0.02495629154f, 0.0316278711f, -0.0009846463799f}},
+          1.5678264499545413e-11f);
+    // Vertex 7864, faces 7785 and 7786.
+    checkRank(V3{0.09994214028f, -0.006005674601f, 0.2159257233f},
+          {V3{0.09998782724f, -0.002711899579f, 0.2101293653f},
+           V3{0.09529488534f, -0.01014599204f, 0.2135353088f},
+           V3{0.09994176775f, -0.006005354226f, 0.2159259021f}},
+          {V3{0.09998782724f, -0.002711899579f, 0.2101293653f},
+           V3{0.09994176775f, -0.006005354226f, 0.2159259021f},
+           V3{0.104656525f, 0.001409851015f, 0.212509051f}},
+          2.733805925438655e-13f);
     for (float gap : {0.001f, 0.004f}) {
         std::vector<float> rest{0,0,0, 0,0.01f,0, 0.02f,0,0, 0.008f,0,gap};
         auto frame = rest;
