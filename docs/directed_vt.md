@@ -7,7 +7,9 @@ Both `FCD_BACKEND_BVH8` and `FCD_BACKEND_MESHLET_KNN` are supported behind the s
 - Static target topology (meshlets, face indices, BVH8 skeleton) is built once at setup and shared read-only across all `W` worlds.
 - Per-world FP16 quantization uses world-local bounding boxes so large world spacing never degrades precision.
 - An optional `d_active_queries` byte mask (`uint8_t[W * query_count]`) lets upstream coarse-AABB culling skip distant probes directly in both CFL and reuse passes. Use a coarse hysteresis band (e.g. `2r`) rather than a tight moving cutoff so probes do not flip active/inactive every substep and cancel `s=6` reuse.
-- Optional exclusion groups (`fcd_set_directed_groups(det, query_group_ids, face_group_ids)`) let a single scene-wide detector query concatenated multi-object meshes in $O(N \log N)$ while skipping same-group triangles before Top-K / Top-1 insertion (preventing self-triangles at $d = 0$ from crowding out cross-object contacts). Pass `(NULL, NULL)` to clear.
+- Optional exclusion groups (`fcd_set_directed_groups(det, query_group_ids, face_group_ids)`) let a single scene-wide detector query concatenated multi-object meshes without per-pair detector duplication while skipping same-group triangles before Top-K / Top-1 insertion (preventing self-triangles at $d = 0$ from crowding out cross-object contacts). Pass `(NULL, NULL)` to clear.
+  - **Shared external budget:** exclusion groups only filter same-group triangles; they do not allocate per-object quotas. If a probe on object A simultaneously touches objects B and C, Top-1 returns only the single closest external face and Top-K shares all $K$ slots across external objects (so one object can fill all $K$ slots).
+  - **CUDA Graph lifetime:** once allocated on the first non-NULL call, internal group buffers keep stable device addresses until `fcd_destroy`, so in-place updates and `(NULL, NULL)` clears are replay-safe (no use-after-free). Enabling groups after capturing a graph with filtering disabled requires recapturing the graph.
 
 ## Usage
 

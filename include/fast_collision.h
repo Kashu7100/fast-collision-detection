@@ -91,6 +91,16 @@ void fcd_reset(FcdDetector* det);
 // scene mesh while excluding self-object triangles). Pass NULL for both pointers to clear
 // the filter. Both arrays are copied to device memory, shared read-only across all worlds,
 // and temporal candidate caches are reset.
+//
+// Budget note: exclusion groups filter same-group triangles only; they do not reserve
+// per-target quotas. Top-1 returns the single closest external face and Top-K shares its
+// K slots across all external groups (so one nearby external object can fill all K slots).
+//
+// CUDA Graph lifetime: once allocated on the first non-NULL call, the internal group
+// buffers keep stable device addresses until fcd_destroy (in-place updates and (NULL, NULL)
+// clears never cause use-after-free on replay). However, enabling groups after capturing a
+// graph while filtering was disabled requires recapturing the graph.
+//
 // Returns 0 on success, non-zero on invalid arguments or unsupported detector type.
 int32_t fcd_set_directed_groups(
     FcdDetector* det,

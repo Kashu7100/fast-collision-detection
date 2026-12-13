@@ -1680,6 +1680,68 @@ void testDirectedVtGroupExclusion() {
                "%s: after clearing groups, expected all %u queries at d2==0, got %u",
                bNames[bi], W * totalVerts, zeroHits);
 
+        // CUDA Graph lifecycle test: capture with groups enabled -> replay -> update groups
+        // in-place (merge plates 0 and 1 into group 0 so plate 0 only sees plate 2 at 2*gap
+        // or misses, while plate 2 sees plate 1 at gap) -> replay without UAF -> clear with
+        // (NULL, NULL) -> replay without UAF (d2==0 self-hits return).
+        CHECKF(fcd_set_directed_groups(det, queryGroups.data(), faceGroups.data()) == 0,
+               "%s: re-enabling groups before graph capture failed", bNames[bi]);
+        cudaGraph_t graph = nullptr;
+        cudaGraphExec_t graphExec = nullptr;
+        CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal) == cudaSuccess, "begin capture failed");
+        CHECKF(fcd_cuda_encode_directed_vt_nearest(det, dPos, dPos, nullptr, qR, dFace, dDist2, stream) == 1,
+               "%s: encode during graph capture failed", bNames[bi]);
+        CHECK(cudaStreamEndCapture(stream, &graph) == cudaSuccess, "end capture failed");
+        CHECK(cudaGraphInstantiate(&graphExec, graph, 0) == cudaSuccess, "instantiate graph failed");
+
+        // 1) Replay with original groups (0, 1, 2): all queries hit adjacent plate at d2 == gap^2.
+        CHECK(cudaGraphLaunch(graphExec, stream) == cudaSuccess, "graph launch 1 failed");
+        CHECK(cudaStreamSynchronize(stream) == cudaSuccess, "sync 1 failed");
+        CHECK(cudaMemcpy(hDist2.data(), dDist2, hDist2.size() * sizeof(float), cudaMemcpyDeviceToHost) == cudaSuccess, "D2H 1 failed");
+        uint32_t bad1 = 0u;
+        for (float d2 : hDist2) {
+            if (std::fabs(d2 - expectedD2) > 1e-5f) ++bad1;
+        }
+        CHECKF(bad1 == 0u, "%s graph replay 1: %u queries had unexpected dist2", bNames[bi], bad1);
+
+        // 2) Update groups in-place (merge plates 0 and 1 into group 0; plate 2 stays group 2).
+        //    Plate 0's closest external plate is now plate 2 at distance 2*gap == qR (misses strict < qR).
+        std::vector<uint32_t> mergedQ = queryGroups;
+        std::vector<uint32_t> mergedF = faceGroups;
+        for (uint32_t& g : mergedQ) if (g == 1u) g = 0u;
+        for (uint32_t& g : mergedF) if (g == 1u) g = 0u;
+        CHECKF(fcd_set_directed_groups(det, mergedQ.data(), mergedF.data()) == 0,
+               "%s: in-place group update failed", bNames[bi]);
+        CHECK(cudaGraphLaunch(graphExec, stream) == cudaSuccess, "graph launch 2 failed");
+        CHECK(cudaStreamSynchronize(stream) == cudaSuccess, "sync 2 failed");
+        CHECK(cudaMemcpy(hFace.data(), dFace, hFace.size() * sizeof(int32_t), cudaMemcpyDeviceToHost) == cudaSuccess, "D2H 2 failed");
+        uint32_t bad2 = 0u;
+        for (uint32_t w = 0u; w < W; ++w) {
+            for (uint32_t v = 0u; v < vertsPerBody; ++v) {
+                // Plate 0 queries (group 0) must not hit plate 0 or plate 1 (also group 0).
+                const int32_t f = hFace[w * totalVerts + v];
+                if (f >= 0 && mergedF[static_cast<uint32_t>(f)] == 0u) ++bad2;
+            }
+        }
+        CHECKF(bad2 == 0u, "%s graph replay 2 (in-place update): %u stale self-group hits", bNames[bi], bad2);
+
+        // 3) Clear groups with (NULL, NULL) and replay the same graph: zero UAF, self-hits at d2==0 return.
+        CHECKF(fcd_set_directed_groups(det, nullptr, nullptr) == 0,
+               "%s: clear groups while graph alive failed", bNames[bi]);
+        CHECK(cudaGraphLaunch(graphExec, stream) == cudaSuccess, "graph launch 3 failed");
+        CHECK(cudaStreamSynchronize(stream) == cudaSuccess, "sync 3 failed");
+        CHECK(cudaMemcpy(hDist2.data(), dDist2, hDist2.size() * sizeof(float), cudaMemcpyDeviceToHost) == cudaSuccess, "D2H 3 failed");
+        uint32_t zeroHits3 = 0u;
+        for (float d2 : hDist2) {
+            if (d2 < 1e-8f) ++zeroHits3;
+        }
+        CHECKF(zeroHits3 == W * totalVerts,
+               "%s graph replay 3 (cleared): expected all %u queries at d2==0, got %u",
+               bNames[bi], W * totalVerts, zeroHits3);
+
+        cudaGraphExecDestroy(graphExec);
+        cudaGraphDestroy(graph);
+
         cudaFree(dPos);
         cudaFree(dFace);
         cudaFree(dDist2);
