@@ -10,15 +10,17 @@ public:
     float builtRadius = 0.0f;
     float lastRadius = 0.0f;
     bool builtHighRecall = false;
+    bool builtSpatial = false;
     bool valid = false;
 
     MeshletKnnCuda(
         const CollisionMesh& mesh,
         float queryRadius,
 #ifdef FCD_SPLIT
-        bool highRecall, cudaStream_t initStream, const uint32_t* bodyIds, bool external, uint32_t stride
+        bool highRecall, bool spatial, cudaStream_t initStream, const uint32_t* bodyIds, bool external, uint32_t stride
 #else
         bool highRecall = false,
+        bool spatial = false,
         cudaStream_t initStream = nullptr
 #endif
     );

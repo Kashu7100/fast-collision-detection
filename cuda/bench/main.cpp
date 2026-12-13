@@ -1,12 +1,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <deque>
 #include <fstream>
 #include <functional>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <unordered_map>
@@ -18,6 +20,7 @@
 
 #include "fast_collision.h"
 #include "fast_collision_cuda.h"
+#include "fcd_params.h"
 #include "../src/collision_mesh.hpp"
 #include "oracle.hpp"
 
@@ -74,6 +77,18 @@ static double windowRecall(
     }
     if (slots == 0) return 1.0;
     return static_cast<double>(hit) / static_cast<double>(slots);
+}
+
+static std::pair<int, int> frameMisses(const std::vector<TieGroup>& groups,
+                                       const std::unordered_set<uint64_t>& found) {
+    int slots = 0, misses = 0;
+    for (const auto& g : groups) {
+        slots += g.slots;
+        int hits = 0;
+        for (uint64_t key : g.members) hits += found.count(key) != 0u;
+        misses += g.slots - std::min(g.slots, hits);
+    }
+    return {misses, slots};
 }
 
 static std::string jsonEscape(const std::string& s) {
@@ -147,6 +162,9 @@ int main(int argc, char** argv) {
     std::vector<std::string> onlyLabels;
     int deviceId = -1;
     bool deviceOnly = false;
+    bool meshletSpatial = false;
+    std::string auditScene;
+    int auditStep = -1;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--json") == 0 && i + 1 < argc) {
             jsonOutPath = argv[++i];
@@ -154,6 +172,22 @@ int main(int argc, char** argv) {
             deviceId = std::atoi(argv[++i]);
         } else if (std::strcmp(argv[i], "--device-only") == 0) {
             deviceOnly = true;
+        } else if (std::strcmp(argv[i], "--meshlet-spatial") == 0) {
+            meshletSpatial = true;
+        } else if (std::strcmp(argv[i], "--audit-frame") == 0) {
+            if (i + 2 >= argc) {
+                std::fprintf(stderr, "ERROR: --audit-frame needs a scene name and step.\n");
+                return 2;
+            }
+            auditScene = argv[++i];
+            const char* num = argv[++i];
+            char* end = nullptr;
+            const long parsed = std::strtol(num, &end, 10);
+            if (!end || *end != '\0' || parsed < 0 || parsed > std::numeric_limits<int>::max()) {
+                std::fprintf(stderr, "ERROR: --audit-frame needs a nonnegative step.\n");
+                return 2;
+            }
+            auditStep = static_cast<int>(parsed);
         } else if (std::strcmp(argv[i], "--export-frames") == 0 ||
                    std::strcmp(argv[i], "--score-pairs") == 0 ||
                    std::strcmp(argv[i], "--label") == 0 ||
@@ -206,12 +240,83 @@ int main(int argc, char** argv) {
         }
     }
 
+    const auto scenarios = makeScenarios();
+    if (auditStep >= 0) {
+        if (!meshletSpatial || external || !onlyLabels.empty()) {
+            std::fprintf(stderr, "ERROR: --audit-frame requires --meshlet-spatial and no --score-pairs/--only.\n");
+            return 2;
+        }
+        auto it = std::find_if(scenarios.begin(), scenarios.end(), [&](const Scenario& s) { return s.name == auditScene; });
+        if (it == scenarios.end() || auditStep >= it->steps) {
+            std::fprintf(stderr, "ERROR: Unknown audit scene or out-of-range step.\n");
+            return 2;
+        }
+        const auto& sc = *it;
+        const uint32_t v = static_cast<uint32_t>(sc.restPos.size() / 3);
+        const uint32_t f = static_cast<uint32_t>(sc.faces.size() / 3);
+        const fcd::CollisionMesh mesh(sc.restPos.data(), v, sc.faces.data(), f);
+        FcdConfig cfg{};
+        fcd_default_config(FCD_BACKEND_MESHLET_KNN, sc.queryRadius, &cfg);
+        cfg.meshlet_high_recall = 2u;
+        FcdDetector* det = fcd_create(sc.restPos.data(), v, sc.faces.data(), f, &cfg);
+        if (!det) { std::fprintf(stderr, "ERROR: audit detector creation failed.\n"); return 3; }
+        uint32_t maxVt = 0u, maxEe = 0u;
+        fcd_get_pair_capacity(det, &maxVt, &maxEe);
+        std::vector<uint32_t> vtV(maxVt), vtF(maxVt), ee0(maxEe), ee1(maxEe);
+        FcdDetectStats stats{};
+        std::vector<float> frame;
+        for (int step = 0; step <= auditStep; ++step) {
+            frame = sc.makeFrame(step);
+            if (fcd_detect(det, frame.data(), sc.queryRadius, vtV.data(), vtF.data(), ee0.data(), ee1.data(), &stats) != 0) {
+                fcd_destroy(det);
+                std::fprintf(stderr, "ERROR: audit detect failed.\n");
+                return 3;
+            }
+        }
+        std::unordered_set<uint64_t> vtFound, eeFound;
+#ifdef FCD_EE_BOTH_SIDES
+        std::unordered_set<uint64_t> directedEe;
+#endif
+        int invalid = 0;
+        for (uint32_t i = 0; i < stats.vt_count; ++i) {
+            const uint32_t q = vtV[i], target = vtF[i];
+            if (q >= v || target >= f || q == mesh.faces[target * 3u] ||
+                q == mesh.faces[target * 3u + 1u] || q == mesh.faces[target * 3u + 2u]) ++invalid;
+            else if (!vtFound.insert(oracle::packKey(q, target)).second) ++invalid;
+        }
+        for (uint32_t i = 0; i < stats.ee_count; ++i) {
+            const uint32_t a = ee0[i], b = ee1[i];
+            if (a >= mesh.edgeCount || b >= mesh.edgeCount || a == b) { ++invalid; continue; }
+            const uint32_t a0 = mesh.edges[a * 2u], a1 = mesh.edges[a * 2u + 1u];
+            const uint32_t b0 = mesh.edges[b * 2u], b1 = mesh.edges[b * 2u + 1u];
+            if (a0 == b0 || a0 == b1 || a1 == b0 || a1 == b1) ++invalid;
+#ifdef FCD_EE_BOTH_SIDES
+            // Reject repeats from the same owner, but score either direction
+            // once against the canonical, undirected oracle.
+            else if (!directedEe.insert(oracle::packKey(a, b)).second) ++invalid;
+            else eeFound.insert(oracle::packKey(std::min(a, b), std::max(a, b)));
+#else
+            else if (a > b || !eeFound.insert(oracle::packKey(a, b)).second) ++invalid;
+#endif
+        }
+        // Pair buffers are shared across backends and can be sized for BVH8 K=16.
+#ifdef FCD_ST_KNN_SLOTS
+        constexpr uint32_t width = FCD_ST_KNN_SLOTS;
+#else
+        constexpr uint32_t width = FCD_CAND_K;
+#endif
+        const auto exact = oracle::evaluate(mesh, frame, sc.queryRadius, width);
+        const auto vt = frameMisses(exact.vtTopKGroups, vtFound);
+        const auto ee = frameMisses(exact.eeTopKGroups, eeFound);
+        std::printf("Audit %s step %d: VT Top-%u %d/%d misses, EE Top-%u %d/%d misses, Invalid %d\n",
+                    sc.name.c_str(), auditStep, width, vt.first, vt.second, width, ee.first, ee.second, invalid);
+        fcd_destroy(det);
+        return (vt.first || ee.first || invalid) ? 1 : 0;
+    }
     std::printf("# FastCollision CUDA Benchmark Scoreboard (`%s`%s)\n",
                 devName, (deviceOnly && !external) ? ", zero-copy device stream" : "");
     if (external) std::printf("Independent frozen CPU spatial-hash oracle | External timing | 3-substep temporal recall | VT + EE\n\n");
     else std::printf("Independent frozen CPU spatial-hash oracle | Warmup + Median-of-3 GPU timing | 3-substep temporal recall | VT + EE\n\n");
-
-    const auto scenarios = makeScenarios();
     std::vector<AlgoSpec> algoSpecs = {
         {"bvh8 (exact, s=1)",       FCD_BACKEND_BVH8,        2u, 1u, 0u, false},
         {"bvh8 (amort, s=2)",       FCD_BACKEND_BVH8,        2u, 2u, 0u, false},
@@ -222,6 +327,10 @@ int main(int argc, char** argv) {
         {"meshlet-knn (s=6, high)", FCD_BACKEND_MESHLET_KNN, 1u, 1u, 1u, false},
         {"grid-hash (exact)",       FCD_BACKEND_GRID_HASH,   1u, 1u, 0u, false},
     };
+    if (meshletSpatial && !external) {
+        algoSpecs.insert(algoSpecs.end() - 1,
+                         {"meshlet-knn (spatial)", FCD_BACKEND_MESHLET_KNN, 1u, 1u, 2u, false});
+    }
     if (external) algoSpecs = {{externalLabel, FCD_BACKEND_ST_KNN, 0u, 0u, 0u, false}};
     // --only <label> (repeatable) keeps just the named backends, in scoreboard order.
     if (!onlyLabels.empty()) {

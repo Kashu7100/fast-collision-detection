@@ -115,6 +115,7 @@ nvcc -std=c++17 -O3 --use_fast_math ${ARCH_FLAG} \
     -o "${OUT_DIR}/libFastCollisionCUDA.so"
 
 nvcc -std=c++17 -O3 --cudart shared -Wno-deprecated-gpu-targets \
+    "${EXTRA_FLAGS[@]}" \
     -Iinclude -Icuda/include -Icore/include -Icore/src -Icuda/src -Icuda/bench \
     cuda/bench/main.cpp core/src/collision_mesh.cpp \
     -L"${OUT_DIR}" -Xlinker -rpath,'$ORIGIN' -lFastCollisionCUDA \
