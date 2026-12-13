@@ -121,7 +121,7 @@ func runFold(_ fold: Fold, _ device: MTLDevice?, _ k: Int) throws {
     guard let device else { return }
     for mode in modes {
         let engine = try mode.engine(device, mesh, k)
-        let recovery = mode.spatial && k == 4
+        let recovery = mode.spatial
         var history = [Pairs]()
         var firstMiss = true
         var lastDiscovery = 0
@@ -156,7 +156,7 @@ func runFold(_ fold: Fold, _ device: MTLDevice?, _ k: Int) throws {
             }
             if recovery {
                 expect(pairs.vt == ref.vtTopK && pairs.ee == ref.eeTopK,
-                       "\(fold.name) spatial K=4 lost a current-pose pair at \(t)")
+                       "\(fold.name) spatial K=\(k) lost a current-pose pair at \(t)")
             } else if mode.backend == .meshletKnn && t == cross.step && fold.name != "cold-024" {
                 expect(refresh && pairs.vt.contains(witness), "\(fold.name) \(mode.name) K=\(k) no post-crossing discovery of VT 3:0")
             }

@@ -41,9 +41,8 @@ public struct CollisionConfig {
     public var bvhTopK: Int
     /// Meshlet-kNN: false = Tier 3 fast default, true = Tier 2 high-recall (>= 99.5% EE crit).
     public var meshletHighRecall: Bool
-    /// Metal Meshlet K=4 only. Use high recall with direct edge discovery and
+    /// Metal Meshlet K=4 and K=8. Use high recall with direct edge discovery and
     /// earlier refresh under relative motion. Requires additional GPU memory.
-    /// Ignored at K=8, which still follows meshletHighRecall.
     public var meshletSpatialDiscovery: Bool
     /// ST-kNN: use reduced Tier-3 fast propagation budget (fewer neighbor/frontier probes for max speed).
     public var fastBudget: Bool
@@ -827,7 +826,7 @@ public final class FastCollisionEngine {
     /// Edge samples and cluster extents are sized for the build radius, so a smaller radius rebuilds;
     /// a larger one restarts temporal reuse with a full discovery step.
     private func ensureMeshletKnn(queryRadius: Float) throws -> MeshletKnn {
-        let wantSpatial = config.meshletSpatialDiscovery && pipelines.stTopK == 4
+        let wantSpatial = config.meshletSpatialDiscovery && (pipelines.stTopK == 4 || pipelines.stTopK == 8)
         let wantHigh = config.meshletHighRecall || wantSpatial
         if let existing = meshletKnn, queryRadius >= existing.builtRadius,
            existing.builtHighRecall == wantHigh, existing.builtSpatial == wantSpatial {
