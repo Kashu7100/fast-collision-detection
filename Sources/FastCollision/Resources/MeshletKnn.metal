@@ -2059,32 +2059,13 @@ kernel void ms_reuse_ee(
             bool skip = own.x == MS_INVALID_ID && !hasRev && simdN1 >= u.edgeCount && !fe0Ok && !fe1Ok && !hasVirt;
             if (skip && (vt0x < maxSlot || vt1x < maxSlot)) {
                 skip = (vt0.y >= maxSlot || meshletFaceReordEdges4[vt0.y].w <= origE)
-                    && (vt1.y >= maxSlot || meshletFaceReordEdges4[vt1.y].w <= origE);
-#if MS_HIGH_RECALL
-                if (skip) {
-                    uint vt0Third = evenStep ? vt0.z : vt0.w;
-                    uint vt1Third = evenStep ? vt1.z : vt1.w;
-                    skip = (vt0Third >= maxSlot || meshletFaceReordEdges4[vt0Third].w <= origE)
-                        && (vt1Third >= maxSlot || meshletFaceReordEdges4[vt1Third].w <= origE);
-                }
-#else
-                if (skip) {
-                    skip = (vt0.z >= maxSlot || meshletFaceReordEdges4[vt0.z].w <= origE)
-                        && (vt0.w >= maxSlot || meshletFaceReordEdges4[vt0.w].w <= origE)
-                        && (vt1.z >= maxSlot || meshletFaceReordEdges4[vt1.z].w <= origE)
-                        && (vt1.w >= maxSlot || meshletFaceReordEdges4[vt1.w].w <= origE);
-                }
-#endif
+                    && (vt1.y >= maxSlot || meshletFaceReordEdges4[vt1.y].w <= origE)
+                    && (vt0.z >= maxSlot || meshletFaceReordEdges4[vt0.z].w <= origE)
+                    && (vt0.w >= maxSlot || meshletFaceReordEdges4[vt0.w].w <= origE)
+                    && (vt1.z >= maxSlot || meshletFaceReordEdges4[vt1.z].w <= origE)
+                    && (vt1.w >= maxSlot || meshletFaceReordEdges4[vt1.w].w <= origE);
             }
             if (skip) {
-#if MS_HIGH_RECALL
-                if (vt0x < maxSlot || vt1x < maxSlot) {
-                    QueryEdge qe = msLoadQueryEdge(re, origE, u0, u1, pos4);
-                    uint revSlot = ((re * 2654435761u) + u.stepIdx) & 3u;
-                    if (vt0x < maxSlot) msTestEeQuad(fe0, 3u, qe, u.edgeCount, u.vertexCount, u.queryRadiusSq, revSlot, true, reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, reordBodyIds, top);
-                    if (vt1x < maxSlot && vt1x != vt0x) msTestEeQuad(fe1, 3u, qe, u.edgeCount, u.vertexCount, u.queryRadiusSq, revSlot + 1u, true, reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, reordBodyIds, top);
-                }
-#endif
                 eeTop4Out[re * MS_CAND_STRIDE4] = uint4(MS_INVALID_ID);
 #if MS_TOP_K == 8
                 eeTop4Out[re * 2u + 1u] = uint4(MS_INVALID_ID);
@@ -2105,8 +2086,7 @@ kernel void ms_reuse_ee(
 #endif
                 if (hasRev) msTestEeQuad(rev, 4u, qe, u.edgeCount, u.vertexCount, 0.0f, 0u, false, reordEdgeInfo, pos4, reordVertAdj8, nullptr, reordBodyIds, top);
 
-                // Fast reuse consumes all four cached faces, including virtual samples.
-                // Preserve high-recall's rotating third endpoint face and top-2 virtual faces.
+                // Consume all four cached endpoint faces (and top-2 virtual faces in high-recall).
                 uint totalQ = 2u + (hasVirt ? min(vCnt, 32u) : 0u);
                 uint prevF = MS_INVALID_ID;
                 for (uint qi = 0u; qi < totalQ; qi++) {
@@ -2119,11 +2099,9 @@ kernel void ms_reuse_ee(
                         vts = vtTop4Slot[sv * MS_CAND_STRIDE4] & MS_ID_MASK;
                     }
 #if MS_HIGH_RECALL
-                    uint fLim = (qi < 2u) ? 3u : 2u;
-                    #pragma unroll
-                    for (uint fj = 0u; fj < 3u; fj++) {
-                        if (fj >= fLim) break;
-                        uint fSlot = (fj == 0u) ? vts.x : ((fj == 1u) ? vts.y : (evenStep ? vts.z : vts.w));
+                    uint fLim = (qi < 2u) ? 4u : 2u;
+                    for (uint fj = 0u; fj < fLim; fj++) {
+                        uint fSlot = msLane4(vts, fj);
 #else
                     #pragma unroll
                     for (uint fj = 0u; fj < 4u; fj++) {
