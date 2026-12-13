@@ -121,7 +121,8 @@ A coarser rule discarding every meshlet with a face within two hops of a query v
 \end{figure*}
 
 \paragraph{Unified operator ablation.}
-Table~\ref{tab:ablation-summary} summarizes single-operator ablations of \STNCHash{} (\code{hash s=2}, $K=4$) across all 13 Suite~v3 scenes on Apple~M5 (Metal, 7 interleaved rounds) and NVIDIA~RTX~5080 (CUDA, 5 interleaved rounds; full 17-config Metal M3/M5, CUDA \code{hash s=2} + \code{fast, s=6}, and standalone Wing sweeps in Appendix Tables~\ref{tab:wing_ablation}, \ref{tab:operator-ablation}, and~\ref{tab:operator-ablation-cuda}).
+Table~\ref{tab:ablation-summary} summarizes single-operator ablations of \STNCHash{} (\code{hash s=2}, $K=4$) across all 13 Suite~v3 scenes on Apple~M5 (Metal, 7 interleaved rounds) and NVIDIA~RTX~5080 (CUDA, 5 interleaved rounds; full 17-config Metal M3/M5, CUDA RTX~5080, Tesla~T4 replication, and standalone Wing sweeps in Appendix Tables~\ref{tab:wing_ablation}, \ref{tab:operator-ablation}, \ref{tab:operator-ablation-cuda}, and~\ref{tab:operator-ablation-t4}).
+Replicating the 16 CUDA variants on Tesla~T4 ($4.2797$\,ms \code{hash s=2}, $3.2640$\,ms \code{fast, s=6}) matches RTX~5080 rounded four-column mean recall while amplifying bandwidth-sensitive savings (e.g., $-14.1\%$ without reverse hints and $-25.9\%$ without VT-derived EE at \code{hash s=2}, Table~\ref{tab:operator-ablation-t4}).
 Four findings stand out across both architectures:
 \begin{enumerate}[leftmargin=*,nosep]
   \item \emph{Self-temporal reuse ($T_{t-1}$) saves time as well as recall:} removing cached self-seeds makes detection \emph{slower} ($+0.7\%$ M5, $+6.6\%$ RTX~5080) while cutting \emph{32K Single-Layer Fold} VT critical recall by $\sim 15$\,pp, because warm hits tighten the fourth-slot cutoff before Graph-JFA and spatial-hash checks run. Stripping all temporal state collapses critical recall to $86$--$89\%$ ($73$--$75\%$ at $s=6$).

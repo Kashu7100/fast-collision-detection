@@ -1,0 +1,61 @@
+{
+  "device": "Tesla T4",
+  "scenes": [
+    {"name": "8K Two-Layer Shear", "results": [
+      {"backend": "st-knn (hash s=2)", "gpu_ms": 0.1359, "vt_crit": 98.2456, "ee_crit": 100.0000, "vt_top4": 96.1251, "ee_top4": 99.9717, "bloat": 0.3390, "invalid": 0},
+      {"backend": "st-knn (fast, s=6)", "gpu_ms": 0.1094, "vt_crit": 98.2678, "ee_crit": 100.0000, "vt_top4": 95.2571, "ee_top4": 99.9463, "bloat": 0.3388, "invalid": 0}
+    ]},
+    {"name": "8K Folding Impact", "results": [
+      {"backend": "st-knn (hash s=2)", "gpu_ms": 0.1020, "vt_crit": 100.0000, "ee_crit": 100.0000, "vt_top4": 100.0000, "ee_top4": 100.0000, "bloat": 0.4253, "invalid": 0},
+      {"backend": "st-knn (fast, s=6)", "gpu_ms": 0.0746, "vt_crit": 100.0000, "ee_crit": 100.0000, "vt_top4": 99.9699, "ee_top4": 100.0000, "bloat": 0.4253, "invalid": 0}
+    ]},
+    {"name": "8K Single-Layer Fold", "results": [
+      {"backend": "st-knn (hash s=2)", "gpu_ms": 0.2042, "vt_crit": 100.0000, "ee_crit": 100.0000, "vt_top4": 100.0000, "ee_top4": 98.3021, "bloat": 0.4135, "invalid": 0},
+      {"backend": "st-knn (fast, s=6)", "gpu_ms": 0.1807, "vt_crit": 100.0000, "ee_crit": 100.0000, "vt_top4": 100.0000, "ee_top4": 97.8333, "bloat": 0.4135, "invalid": 0}
+    ]},
+    {"name": "8K Rotated Crossing", "results": [
+      {"backend": "st-knn (hash s=2)", "gpu_ms": 0.1380, "vt_crit": 100.0000, "ee_crit": 99.9935, "vt_top4": 99.9593, "ee_top4": 99.9902, "bloat": 0.3720, "invalid": 0},
+      {"backend": "st-knn (fast, s=6)", "gpu_ms": 0.1100, "vt_crit": 99.3217, "ee_crit": 99.9935, "vt_top4": 98.1148, "ee_top4": 99.9362, "bloat": 0.3717, "invalid": 0}
+    ]},
+    {"name": "32K Two-Layer Shear", "results": [
+      {"backend": "st-knn (hash s=2)", "gpu_ms": 0.8902, "vt_crit": 98.5240, "ee_crit": 100.0000, "vt_top4": 99.0924, "ee_top4": 99.9232, "bloat": 0.2118, "invalid": 0},
+      {"backend": "st-knn (fast, s=6)", "gpu_ms": 0.7365, "vt_crit": 98.5073, "ee_crit": 100.0000, "vt_top4": 98.6641, "ee_top4": 99.8492, "bloat": 0.2118, "invalid": 0}
+    ]},
+    {"name": "32K Single-Layer Fold", "results": [
+      {"backend": "st-knn (hash s=2)", "gpu_ms": 1.0535, "vt_crit": 96.1295, "ee_crit": 99.4970, "vt_top4": 93.9545, "ee_top4": 98.7764, "bloat": 0.0704, "invalid": 0},
+      {"backend": "st-knn (fast, s=6)", "gpu_ms": 0.8879, "vt_crit": 95.0815, "ee_crit": 99.5728, "vt_top4": 92.1888, "ee_top4": 98.6559, "bloat": 0.0704, "invalid": 0}
+    ]},
+    {"name": "8K Tight Twist", "results": [
+      {"backend": "st-knn (hash s=2)", "gpu_ms": 0.1983, "vt_crit": 99.9042, "ee_crit": 99.9251, "vt_top4": 99.9285, "ee_top4": 99.8734, "bloat": 0.1605, "invalid": 0},
+      {"backend": "st-knn (fast, s=6)", "gpu_ms": 0.1799, "vt_crit": 99.9222, "ee_crit": 99.7702, "vt_top4": 99.9347, "ee_top4": 99.7486, "bloat": 0.1605, "invalid": 0}
+    ]},
+    {"name": "8K Fast Flick", "results": [
+      {"backend": "st-knn (hash s=2)", "gpu_ms": 0.0945, "vt_crit": 100.0000, "ee_crit": 100.0000, "vt_top4": 99.7940, "ee_top4": 99.9976, "bloat": 0.0873, "invalid": 0},
+      {"backend": "st-knn (fast, s=6)", "gpu_ms": 0.0933, "vt_crit": 100.0000, "ee_crit": 100.0000, "vt_top4": 99.7940, "ee_top4": 99.9976, "bloat": 0.0873, "invalid": 0}
+    ]},
+    {"name": "Coarse X-Crossing", "results": [
+      {"backend": "st-knn (hash s=2)", "gpu_ms": 0.0810, "vt_crit": 100.0000, "ee_crit": 100.0000, "vt_top4": 99.9897, "ee_top4": 100.0000, "bloat": 0.6845, "invalid": 0},
+      {"backend": "st-knn (fast, s=6)", "gpu_ms": 0.0606, "vt_crit": 99.9742, "ee_crit": 100.0000, "vt_top4": 99.8666, "ee_top4": 100.0000, "bloat": 0.6844, "invalid": 0}
+    ]},
+    {"name": "10K Unstructured Fold", "results": [
+      {"backend": "st-knn (hash s=2)", "gpu_ms": 0.3220, "vt_crit": 99.5218, "ee_crit": 99.5112, "vt_top4": 97.9937, "ee_top4": 97.3183, "bloat": 0.2836, "invalid": 0},
+      {"backend": "st-knn (fast, s=6)", "gpu_ms": 0.2804, "vt_crit": 99.1618, "ee_crit": 99.3305, "vt_top4": 97.1791, "ee_top4": 96.4019, "bloat": 0.2825, "invalid": 0}
+    ]},
+    {"name": "12K Irregular Sleeve", "results": [
+      {"backend": "st-knn (hash s=2)", "gpu_ms": 0.3713, "vt_crit": 99.0307, "ee_crit": 99.2719, "vt_top4": 98.7458, "ee_top4": 97.4464, "bloat": 0.0954, "invalid": 0},
+      {"backend": "st-knn (fast, s=6)", "gpu_ms": 0.3037, "vt_crit": 98.7402, "ee_crit": 99.0325, "vt_top4": 98.3740, "ee_top4": 96.6932, "bloat": 0.0952, "invalid": 0}
+    ]},
+    {"name": "Coarse-on-Fine Contact", "results": [
+      {"backend": "st-knn (hash s=2)", "gpu_ms": 0.3724, "vt_crit": 99.6573, "ee_crit": 99.1112, "vt_top4": 97.8246, "ee_top4": 98.0457, "bloat": 0.5439, "invalid": 0},
+      {"backend": "st-knn (fast, s=6)", "gpu_ms": 0.3257, "vt_crit": 99.5885, "ee_crit": 98.8297, "vt_top4": 97.3122, "ee_top4": 97.6158, "bloat": 0.5424, "invalid": 0}
+    ]},
+    {"name": "8K Approaching Impact", "results": [
+      {"backend": "st-knn (hash s=2)", "gpu_ms": 0.0908, "vt_crit": 100.0000, "ee_crit": 100.0000, "vt_top4": 100.0000, "ee_top4": 100.0000, "bloat": 0.2597, "invalid": 0},
+      {"backend": "st-knn (fast, s=6)", "gpu_ms": 0.0669, "vt_crit": 99.9973, "ee_crit": 100.0000, "vt_top4": 99.9720, "ee_top4": 100.0000, "bloat": 0.2597, "invalid": 0}
+    ]}
+  ],
+  "summary": [
+    {"backend": "st-knn (hash s=2)", "sum_gpu_ms": 4.0540, "avg_vt_crit": 99.3087, "avg_ee_crit": 99.7931, "avg_vt_top4": 98.7237, "avg_ee_top4": 99.2035, "avg_bloat": 0.3036, "invalid": 0, "status": "PASS"},
+    {"backend": "st-knn (fast, s=6)", "sum_gpu_ms": 3.4096, "avg_vt_crit": 99.1202, "avg_ee_crit": 99.7330, "avg_vt_top4": 98.2021, "avg_ee_top4": 98.9752, "avg_bloat": 0.3033, "invalid": 0, "status": "PASS"}
+  ]
+}
