@@ -2,10 +2,12 @@
 # Build a standalone benchmark. The regular library is neither rebuilt nor overwritten.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-if [[ $# -lt 1 || $# -gt 2 || ( $# == 2 && "$2" != --smoke ) ]]; then
-    echo "usage: bash bench/multi_env/worlds.sh NEW_OUTPUT_DIR [--smoke]" >&2
+if [[ $# -lt 1 || $# -gt 2 || ( $# == 2 && "$2" != --smoke && "$2" != --independent ) ]]; then
+    echo "usage: bash bench/multi_env/worlds.sh NEW_OUTPUT_DIR [--smoke|--independent]" >&2
     exit 2
 fi
+target=worlds
+if [[ ${2:-} == --independent ]]; then target=world_steps; fi
 mkdir -- "$1"
 dest=$(cd -- "$1" && pwd)
 b="$dest/build"
@@ -16,7 +18,7 @@ arch=(-arch="${FCD_CUDA_ARCH:-native}")
 args=(-std=c++17 -O3 --use_fast_math --cudart shared -Xcompiler -fPIC,-fvisibility=hidden
       -Iinclude -Icuda/include -Icore/include -Icore/src -ISources/FastCollision/Resources -Icuda/src)
 objects=()
-# worlds.cu embeds the engine implementation to inspect its private state. Compile
+# The benchmark embeds the engine implementation to inspect its private state. Compile
 # st_knn.cu normally as well, for the direct and graph paths.
 for src in core/src/{collision_mesh,fcd_core,meshlet_build}.cpp \
            cuda/src/{bvh8,grid_hash,meshlet_knn,directed_vt,st_knn}.cu; do
@@ -25,10 +27,21 @@ for src in core/src/{collision_mesh,fcd_core,meshlet_build}.cpp \
     objects+=("$obj")
 done
 nvcc "${args[@]}" "${arch[@]}" -Xcompiler -ffp-contract=off,-pthread \
-    -c bench/multi_env/worlds.cu -o "$b/worlds.o"
-binary="$b/worlds"
-nvcc --cudart shared "${objects[@]}" "$b/worlds.o" -o "$binary"
+    -c "bench/multi_env/$target.cu" -o "$b/$target.o"
+binary="$b/$target"
+nvcc --cudart shared "${objects[@]}" "$b/$target.o" -o "$binary"
 unset CUDA_DEVICE_MAX_CONNECTIONS
+if [[ $target == world_steps ]]; then
+    for config in "16 130" "32 48" "64 12"; do
+        read -r side length <<< "$config"
+        "$binary" audit "$side" "$length" > "$dest/audit-$side.csv"
+    done
+    for n in 64 1024; do
+        "$binary" time "$n" > "$dest/time-$n.csv"
+    done
+    python3 -B bench/multi_env/analyze_steps.py "$dest"
+    exit 0
+fi
 if [[ ${2:-} == --smoke ]]; then
     "$binary" check 16 24 > "$dest/check-16.csv"
     "$binary" 32 64 2 > "$dest/run-32-64.csv"

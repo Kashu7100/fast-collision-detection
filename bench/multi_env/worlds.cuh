@@ -31,40 +31,55 @@ struct alignas(16) State {
     U* ee[2];
     U* eeRev[2];
 };
-__global__ void motion(StCudaParams u, const State* states) {
+__device__ __forceinline__ void motionBody(StCudaParams u, const State* states) {
     const auto& z = states[blockIdx.y];
     st::st_cfl_check_kernel<false>(u, z.pos, z.prev, z.hash, z.counts, z.longState, nullptr, nullptr);
 }
-__global__ void pack(StCudaParams u, Topology top, const State* states) {
+__global__ void motion(StCudaParams u, const State* states) { motionBody(u, states); }
+__device__ __forceinline__ void packBody(StCudaParams u, Topology top, const State* states) {
     const auto& z = states[blockIdx.y];
     st::st_pack_insert_hash_kernel<false>(u, 0, z.pos, top.faces, z.hashCount, z.slots, top.edges, z.face,
                                           z.edge, z.hash, z.counts, z.longState, z.longQueue, nullptr,
                                           nullptr);
 }
+__global__ void pack(StCudaParams u, Topology top, const State* states) { packBody(u, top, states); }
 template <int A, bool H>
-__global__ void __launch_bounds__(128) vt(StCudaParams u, Topology top, const State* states) {
+__device__ __forceinline__ void vtBody(StCudaParams u, Topology top, const State* states) {
     const auto& z = states[blockIdx.y];
     const U p = u.detectCount & 1;
-    st::st_prop_vt_kernel<A, H, false, false>(
-        u, z.pos, z.face, top.adjGraph, top.adj, top.faceAdj, z.hashCount, z.slots, z.vt[p], z.vt[1 - p],
-        z.counts, z.vtV, z.vtF, z.prev, z.hash, top.vertFace, z.vtRev[p], z.vtRev[1 - p], nullptr, nullptr);
+    st::st_prop_vt_kernel<A, H, false, false>(u, z.pos, z.face, top.adjGraph, top.adj, top.faceAdj,
+                                              z.hashCount, z.slots, z.vt[p], z.vt[1 - p], z.counts, z.vtV,
+                                              z.vtF, z.prev, z.hash, top.vertFace, z.vtRev[p],
+                                              z.vtRev[1 - p], nullptr, nullptr);
+}
+template <int A, bool H>
+__global__ void __launch_bounds__(128) vt(StCudaParams u, Topology top, const State* states) {
+    vtBody<A, H>(u, top, states);
 }
 template <int A>
-__global__ void __launch_bounds__(128) tail(StCudaParams u, Topology top, const State* states) {
+__device__ __forceinline__ void tailBody(StCudaParams u, Topology top, const State* states) {
     const auto& z = states[blockIdx.y];
     const U p = u.detectCount & 1;
     st::st_prop_ee_long_kernel<A, false>(u, z.edge, top.edgeAdj, z.vt[1 - p], top.faceEdges, z.ee[p],
-                                         z.ee[1 - p], z.counts, z.eeA, z.eeB, top.adj, z.hashCount, z.slots,
-                                         z.hash, z.eeRev[p], z.eeRev[1 - p], z.longState, z.longQueue,
-                                         nullptr);
+                                         z.ee[1 - p], z.counts, z.eeA, z.eeB, top.adj, z.hashCount,
+                                         z.slots, z.hash, z.eeRev[p], z.eeRev[1 - p], z.longState,
+                                         z.longQueue, nullptr);
+}
+template <int A>
+__global__ void __launch_bounds__(128) tail(StCudaParams u, Topology top, const State* states) {
+    tailBody<A>(u, top, states);
 }
 template <int A, bool H>
-__global__ void __launch_bounds__(128, 7) ee(StCudaParams u, Topology top, const State* states) {
+__device__ __forceinline__ void eeBody(StCudaParams u, Topology top, const State* states) {
     const auto& z = states[blockIdx.y];
     const U p = u.detectCount & 1;
     st::st_prop_ee_kernel<A, H, false, false>(
         u, z.edge, top.edgeAdj, z.vt[1 - p], top.faceEdges, z.ee[p], z.ee[1 - p], z.counts, z.eeA, z.eeB,
         top.adj, z.hashCount, z.slots, z.hash, z.eeRev[p], z.eeRev[1 - p], z.longState, nullptr);
+}
+template <int A, bool H>
+__global__ void __launch_bounds__(128, 7) ee(StCudaParams u, Topology top, const State* states) {
+    eeBody<A, H>(u, top, states);
 }
 struct Native {
     Batch& b;
