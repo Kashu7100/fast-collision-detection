@@ -4,6 +4,15 @@
 
 namespace fcd {
 
+// The standalone worlds benchmark calls these same bodies from a 2D grid.
+// Preserve the regular kernels and launch bounds in every library build.
+#ifdef FCD_ST_WORLD_BENCH
+namespace world_body {
+#define FCD_ST_ENTRY(...) __device__ __forceinline__ void
+#else
+#define FCD_ST_ENTRY(...) __global__ void __VA_ARGS__
+#endif
+
 static constexpr uint32_t LOCAL_BIT = 0x80000000u;
 static constexpr uint32_t ID_MASK = 0x7fffffffu;
 
@@ -92,7 +101,7 @@ __device__ __forceinline__ float closestEdgeEdgeDistSqFast(
 // ---------- Kernel 0: Fused Ping-Pong CFL Motion Check ----------
 // kRemap: also gathers this step's positions into Morton order (stPos[v] = pos[vertPerm[v]]).
 template <bool kRemap>
-__global__ void st_cfl_check_kernel(
+FCD_ST_ENTRY() st_cfl_check_kernel(
     StCudaParams u,
     const float* __restrict__ pos,
     const float4* __restrict__ prevPos4,
@@ -161,7 +170,7 @@ __device__ __forceinline__ void fileFaceInBucket(
 // kGather (Morton re-index on a step without the CFL check): pos is the caller's array, read through
 // vertPerm, and the kernel also gathers it into stPos for the propagation kernels.
 template <bool kGather>
-__global__ void st_pack_insert_hash_kernel(
+FCD_ST_ENTRY() st_pack_insert_hash_kernel(
     StCudaParams u,
     uint32_t forgetBuild,
     const float* __restrict__ pos,
@@ -851,7 +860,7 @@ __device__ __forceinline__ bool evalFaceCand(
 
 // ---------- Kernel 2: Adjacent 4-Lane Sub-Warp Cooperative VT Propagation ----------
 template <int kAdj, bool kAlwaysHash, bool kFastMode, bool kRemap>
-__global__ void __launch_bounds__(128) st_prop_vt_kernel(
+FCD_ST_ENTRY(__launch_bounds__(128)) st_prop_vt_kernel(
     StCudaParams u,
     const float* __restrict__ pos,
     const StFaceGeo* __restrict__ faceGeo,
@@ -1354,7 +1363,7 @@ __device__ __forceinline__ bool matchesVtRow(const uint32_t* row, uint32_t f) {
 // Non-fast mode (!kFastMode) runs the crowded-bucket wide scan (4b) and asks for 7 resident blocks
 // (28 warps/SM, the same as without the scan); kFastMode = true compiles it out with 0 min blocks.
 template <int kAdj, bool kAlwaysHash, bool kFastMode, bool kRemap>
-__global__ void __launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7 : 0) st_prop_ee_kernel(
+FCD_ST_ENTRY(__launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7 : 0)) st_prop_ee_kernel(
     StCudaParams u,
     const StEdgeGeo* __restrict__ edgeGeo,
     const uint32_t* __restrict__ edgeAdj8,
@@ -1842,7 +1851,7 @@ __global__ void __launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7
 
 // ---------- Kernel 5: Fixed-Grid Warp-Stealing Cooperative Long-Edge EE Tail (CUDA-Graph-Safe) ----------
 template <int kAdj, bool kRemap>
-__global__ void __launch_bounds__(128) st_prop_ee_long_kernel(
+FCD_ST_ENTRY(__launch_bounds__(128)) st_prop_ee_long_kernel(
     StCudaParams u,
     const StEdgeGeo* __restrict__ edgeGeo,
     const uint32_t* __restrict__ edgeAdj8,
@@ -2165,6 +2174,11 @@ __global__ void __launch_bounds__(128) st_prop_ee_long_kernel(
     }
 }
 
+#undef FCD_ST_ENTRY
+
+#ifdef FCD_ST_WORLD_BENCH
+} // namespace world_body
+#else
 template <int kAdj, bool kFastMode, bool kRemap>
 static void dispatchStProp(
     const StCudaParams& params,
@@ -2365,5 +2379,7 @@ cudaError_t launchStKnn(
     #undef DISPATCH_ST
     return cudaGetLastError();
 }
+
+#endif // FCD_ST_WORLD_BENCH
 
 } // namespace fcd
