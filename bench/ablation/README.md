@@ -74,3 +74,6 @@ Committed CUDA results:
 
 - [`results/rtx5080.md`](results/rtx5080.md): NVIDIA GeForce RTX 5080, 5 rounds (paper Sec. 6,
   Table `tab:operator-ablation-cuda`).
+- [`results/tesla-t4.md`](results/tesla-t4.md): NVIDIA Tesla T4, 5 rounds, including
+  per-scene critical recall. The 80 unchanged JSON outputs are in
+  [`results/tesla-t4/`](results/tesla-t4/).
