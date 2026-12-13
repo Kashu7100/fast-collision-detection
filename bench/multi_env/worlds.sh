@@ -2,12 +2,13 @@
 # Build a standalone benchmark. The regular library is neither rebuilt nor overwritten.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-if [[ $# -lt 1 || $# -gt 2 || ( $# == 2 && "$2" != --smoke && "$2" != --independent ) ]]; then
-    echo "usage: bash bench/multi_env/worlds.sh NEW_OUTPUT_DIR [--smoke|--independent]" >&2
+if [[ $# -lt 1 || $# -gt 2 || ( $# == 2 && "$2" != --smoke && "$2" != --independent && "$2" != --sweep ) ]]; then
+    echo "usage: bash bench/multi_env/worlds.sh NEW_OUTPUT_DIR [--smoke|--independent|--sweep]" >&2
     exit 2
 fi
 target=worlds
 if [[ ${2:-} == --independent ]]; then target=world_steps; fi
+if [[ ${2:-} == --sweep ]]; then target=reset_sweep; fi
 mkdir -- "$1"
 dest=$(cd -- "$1" && pwd)
 b="$dest/build"
@@ -31,6 +32,13 @@ nvcc "${args[@]}" "${arch[@]}" -Xcompiler -ffp-contract=off,-pthread \
 binary="$b/$target"
 nvcc --cudart shared "${objects[@]}" "$b/$target.o" -o "$binary"
 unset CUDA_DEVICE_MAX_CONNECTIONS
+if [[ $target == reset_sweep ]]; then
+    for n in 64 1024; do
+        "$binary" "$n" > "$dest/sweep-$n.csv"
+    done
+    python3 -B bench/multi_env/analyze_sweep.py "$dest"
+    exit 0
+fi
 if [[ $target == world_steps ]]; then
     for config in "16 130" "32 48" "64 12"; do
         read -r side length <<< "$config"

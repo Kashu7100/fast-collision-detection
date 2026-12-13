@@ -13,10 +13,10 @@ std::vector<U> readWords(const U* p, size_t n) {
     return data;
 }
 void setMask(Independent& x, const std::vector<U>& mask) {
-    require(mask.size() == x.layout.b.worlds, "mask size");
+    require(mask.size() == x.b.worlds, "mask size");
     // This is a fresh input for every launch. Order the transfer on the
     // consumer stream and exclude it from the measured replay window.
-    auto stream = x.layout.b.root();
+    auto stream = x.b.root();
     check(
         cudaMemcpyAsync(x.mask.p, mask.data(), mask.size() * sizeof(U), cudaMemcpyHostToDevice, stream));
     check(cudaStreamSynchronize(stream));
@@ -25,10 +25,11 @@ void setMask(Independent& x, const std::vector<U>& mask) {
 // Test the reset alone. Poison both parities including inactive hash counts.
 // Unselected rows must be bitwise unchanged. The first real step resets all rows.
 void sentinel(Independent& x) {
-    const auto& l = x.layout;
-    const U n = l.b.worlds;
+    const auto& l = *x.handle;
+    const auto& dims = l.schedule.common;
+    const U n = l.count;
     std::vector<State> states(n);
-    check(cudaMemcpy(states.data(), l.states.p, sizeof(State) * n, cudaMemcpyDeviceToHost));
+    check(cudaMemcpy(states.data(), l.states, sizeof(State) * n, cudaMemcpyDeviceToHost));
     std::vector<U> flags(n);
     for (U w = 0; w < n; ++w)
         flags[w] = w == 0 || w == n / 2 || w == n - 1;
@@ -44,23 +45,25 @@ void sentinel(Independent& x) {
                 for (auto a : readWords(p, len))
                     require(a == (flags[w] ? cleared : 0x25252525u), "reset crossed a world boundary");
             };
-            region(x.ticks.p + w, 1, 0);
+            region(x.handle->schedule.ticks + w, 1, 0);
             region(z.hash, 6, 0);
-            region(z.hashCount, 2u * l.buckets, 0);
+            region(z.hashCount, 2u * dims.hashBuckets, 0);
             region(z.longState, 4, 0);
             for (U p = 0; p < 2; ++p) {
-                region(z.vt[p], 4 * l.v, ~0u);
-                region(z.vtRev[p], 4 * l.v, ~0u);
-                region(z.ee[p], 4 * l.e, ~0u);
-                region(z.eeRev[p], 4 * l.e, ~0u);
+                region(z.vt[p], 4 * dims.vertexCount, ~0u);
+                region(z.vtRev[p], 4 * dims.vertexCount, ~0u);
+                region(z.ee[p], 4 * dims.edgeCount, ~0u);
+                region(z.eeRev[p], 4 * dims.edgeCount, ~0u);
             }
         }
     };
     visit(false);
     check(cudaDeviceSynchronize());
-    multi::resetRows<<<n, 256, 0, l.b.root()>>>(x.s, l.states.p);
+    auto sched = l.schedule;
+    sched.reset = x.mask.p;
+    multi::resetRows<<<n, 256, 0, x.b.root()>>>(sched, l.states);
     check(cudaGetLastError());
-    check(cudaStreamSynchronize(l.b.root()));
+    check(cudaStreamSynchronize(x.b.root()));
     visit(true);
 }
 
@@ -77,7 +80,31 @@ bool resetAt(U k, U t) {
     return (t + 2 * k) % (k + 2) == 0;
 }
 
+// Exercise partial warps and tile boundaries without allocating thousands of detectors.
+void partitionTests() {
+    for (U n : {1u, 2u, 31u, 32u, 33u, 63u, 65u, 1003u, 1024u, 1025u, 2047u, 2049u, 65535u}) {
+        Buffer<U> ticks(n), ids(n);
+        for (U style : {0u, 1u, 2u, 3u}) {
+            std::vector<U> input(n), expected;
+            for (U i = 0; i < n; ++i)
+                input[i] = style < 2 ? style : (style == 2 ? i : ((i * 71237u) ^ (i >> 3)));
+            for (U first = 0; first < n; first += 1024)
+                for (U parity : {0u, 1u})
+                    for (U i = first; i < std::min(first + 1024, n); ++i)
+                        if ((input[i] & 1u) == parity)
+                            expected.push_back(i);
+            check(cudaMemcpy(ticks.p, input.data(), n * sizeof(U), cudaMemcpyHostToDevice));
+            check(cudaMemset(ids.p, 0xff, n * sizeof(U)));
+            multi::orderRows<<<(n + 1023) / 1024, std::min(1024u, ((n + 31) / 32) * 32)>>>(ids.p, ticks.p,
+                                                                                           n);
+            check(cudaGetLastError());
+            require(readWords(ids.p, n) == expected, "bad world permutation");
+        }
+    }
+}
+
 void audit(U side, U length) {
+    partitionTests();
     constexpr U n = 11;
     auto [rest, faces] = makeTwoLayerCloth(side, .6f * (side - 1) / 63);
     fcd::CollisionMesh mesh(rest.data(), rest.size() / 3, faces.data(), faces.size() / 3);
@@ -89,7 +116,7 @@ void audit(U side, U length) {
     y.capture(g);
     size_t nodes = 0;
     check(cudaGraphGetNodes(g.graph, nullptr, &nodes));
-    require(nodes == 7, "expected one reset, five detection kernels and one advance");
+    require(nodes == 8, "expected one reset, one partition, five detection kernels and one advance");
     std::puts("rotation,step,world,kind,reset,age,hash_step,mode,vt,ee,vt_miss,ee_miss,crit_vt,crit_ee,"
               "vt_slots,ee_slots,missing_920_3833,top_vt,top_ee");
     std::vector<U> mask(n), age(n);
@@ -115,7 +142,15 @@ void audit(U side, U length) {
             x.step();
             check(cudaGraphLaunch(g.exec, replay.root()));
             check(cudaDeviceSynchronize());
-            auto xt = readWords(x.ticks.p, n), yt = readWords(y.ticks.p, n);
+            auto xt = readWords(x.handle->schedule.ticks, n), yt = readWords(y.handle->schedule.ticks, n);
+            std::vector<U> expected;
+            for (U parity : {0u, 1u})
+                for (U w = 0; w < n; ++w)
+                    if ((age[w] & 1u) == parity)
+                        expected.push_back(w);
+            require(readWords(x.handle->order, n) == expected &&
+                        readWords(y.handle->order, n) == expected,
+                    "wrong rows after reset");
             for (U w = 0; w < n; ++w) {
                 const U k = (w + rot) % n;
                 const auto& engine = *ref.detectors[w]->engine;
@@ -124,8 +159,8 @@ void audit(U side, U length) {
                 auto h = readWords(engine.d_stDoHashFlag, 6);
                 require(h[3] && h[4] == h[5] && (!mask[w] || (h[2] == 0 && h[4] == 1)),
                         "cold world did not rebuild");
-                for (auto b : {&eager, &replay}) {
-                    const auto& a = *b->detectors[w]->engine;
+                for (auto b : {&x, &y}) {
+                    const auto& a = *b->handle->clones[w]->engine;
                     require(h == readWords(a.d_stDoHashFlag, 6), "different hash state");
                 }
                 auto o = oracle::evaluate(mesh, frames[w], radius, 4);
@@ -231,7 +266,7 @@ void timing(U n) {
                                 std::chrono::duration<double, std::micro>(finish - start).count());
             }
             if (m.independent)
-                require(readWords(x.ticks.p, n) == age, "timed world state mismatch");
+                require(readWords(x.handle->schedule.ticks, n) == age, "timed world state mismatch");
             for (U w : {0u, n / 2 + 1, n - 1}) {
                 auto p = b.io[w]->read(mesh);
                 require(!p.dupVT && !p.dupEE && !p.vt.empty() && !p.ee.empty(), "timed output");

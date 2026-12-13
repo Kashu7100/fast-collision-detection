@@ -1448,3 +1448,7 @@ FCD_API int32_t fcd_cuda_set_device(int32_t device_id) {
 } // extern "C"
 
 #endif // FCD_SPLIT
+
+#if defined(FCD_ENABLE_ST_WORLDS) && !defined(FCD_SPLIT)
+#include "st_worlds.cuh"
+#endif
