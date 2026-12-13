@@ -130,6 +130,155 @@ FcdDetectStats measureFreshBvh8(
     return stats;
 }
 
+void makeMidEdgeCrossing(float gap, std::vector<float>& pos, std::vector<uint32_t>& faces) {
+    pos = {-0.024f, -0.001f, 0.0f, 0.024f, -0.001f, 0.0f,
+           -0.024f, 0.001f, 0.0f, -0.001f, -0.024f, gap,
+           -0.001f, 0.024f, gap, 0.001f, -0.024f, gap};
+    faces = {0u, 1u, 2u, 3u, 4u, 5u};
+}
+
+void testMeshletSpatialDiscovery() {
+    std::printf("[test] opt-in meshlet spatial cold crossing, closing fold, reset, switch, Graph\n");
+    constexpr float radius = 0.0075f;
+    std::vector<float> pos;
+    std::vector<uint32_t> faces;
+    makeMidEdgeCrossing(0.001f, pos, faces);
+    FcdConfig cfg{};
+    fcd_default_config(FCD_BACKEND_MESHLET_KNN, radius, &cfg);
+    CHECK(cfg.meshlet_high_recall == 0u, "meshlet spatial default changed");
+    cfg.meshlet_high_recall = 2u;
+    FcdDetector* det = fcd_create(pos.data(), 6u, faces.data(), 2u, &cfg);
+    CHECK(det != nullptr, "spatial detector creation failed");
+    if (!det) return;
+    uint32_t maxVt = 0u, maxEe = 0u;
+    fcd_get_pair_capacity(det, &maxVt, &maxEe);
+    std::vector<uint32_t> vtV(maxVt), vtF(maxVt), ee0(maxEe), ee1(maxEe);
+    auto run = [&](float gap) {
+        makeMidEdgeCrossing(gap, pos, faces);
+        FcdDetectStats stats{};
+        CHECK(fcd_detect(det, pos.data(), radius, vtV.data(), vtF.data(), ee0.data(), ee1.data(), &stats) == 0,
+              "spatial detect failed");
+        for (uint32_t i = 0u; i < stats.ee_count; ++i) {
+            CHECK(ee0[i] < ee1[i] && ee1[i] < 6u, "spatial EE owner/index invalid");
+            for (uint32_t j = 0u; j < i; ++j) {
+                CHECK(ee0[i] != ee0[j] || ee1[i] != ee1[j], "spatial EE duplicate");
+            }
+        }
+        return stats.ee_count;
+    };
+    CHECK(run(0.001f) == 4u, "cold mid-edge crossing missed");
+    fcd_reset(det);
+    CHECK(run(0.013f) == 0u, "separated fold emitted EE pairs");
+    for (int i = 1; i <= 30; ++i) {
+        const uint32_t count = run(0.013f - 0.0004f * static_cast<float>(i));
+        if (i == 30) CHECK(count == 4u, "slow closing fold missed");
+    }
+    fcd_reset(det);
+    CHECK(run(0.001f) == 4u, "reset did not restore cold discovery");
+    fcd_set_backend(det, FCD_BACKEND_BVH8);
+    CHECK(run(0.001f) == 4u, "mode switch to BVH8 failed");
+    fcd_set_backend(det, FCD_BACKEND_MESHLET_KNN);
+    CHECK(run(0.001f) == 4u, "mode switch back to spatial failed");
+
+    DeviceDetectBuffers buf;
+    CHECK(buf.alloc(pos, maxVt, maxEe), "spatial Graph buffers failed");
+    cudaStream_t stream = nullptr;
+    CHECK(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) == cudaSuccess, "spatial Graph stream failed");
+    if (stream && buf.d_pos) {
+        fcd_reset(det);
+        cudaGraph_t graph = nullptr;
+        CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal) == cudaSuccess,
+              "spatial Graph begin capture failed");
+        const int32_t encoded = fcd_cuda_encode_detect(det, buf.d_pos, radius, buf.d_vtV, buf.d_vtF,
+                                                       buf.d_ee0, buf.d_ee1, buf.d_counters, 0u, 0u, stream);
+        CHECK(encoded == 1, "spatial Graph encode failed");
+        CHECK(cudaStreamEndCapture(stream, &graph) == cudaSuccess && graph != nullptr,
+              "spatial Graph end capture failed");
+        if (graph) {
+            cudaGraphExec_t exec = nullptr;
+            CHECK(instantiateGraph(&exec, graph) == cudaSuccess && exec != nullptr,
+                  "spatial Graph instantiate failed");
+            if (exec) {
+                for (int i = 0; i < 3; ++i) {
+                    CHECK(cudaGraphLaunch(exec, stream) == cudaSuccess, "spatial Graph replay failed");
+                    CHECK(cudaStreamSynchronize(stream) == cudaSuccess, "spatial Graph sync failed");
+                    uint32_t counts[2] = {};
+                    CHECK(cudaMemcpy(counts, buf.d_counters, sizeof(counts), cudaMemcpyDeviceToHost) == cudaSuccess,
+                          "spatial Graph counters read failed");
+                    CHECK(counts[1] == 4u, "spatial Graph EE crossing missed");
+                }
+                cudaGraphExecDestroy(exec);
+            }
+            cudaGraphDestroy(graph);
+        }
+    }
+    if (stream) cudaStreamDestroy(stream);
+    fcd_destroy(det);
+}
+
+void testMeshletSpatialK8DenseEmission() {
+    std::printf("[test] CUDA meshlet spatial K=8 emits all dense EE slots on discovery and reuse\n");
+    constexpr float radius = 0.005f;
+    std::vector<float> pos;
+    std::vector<uint32_t> faces;
+    // Separate triangles share no vertices. Their long base edges and endpoint
+    // edges give the first base edge more than eight valid nearby EE targets.
+    for (uint32_t i = 0u; i < 7u; ++i) {
+        const uint32_t base = static_cast<uint32_t>(pos.size() / 3u);
+        const float z = 0.0003f * static_cast<float>(i);
+        pos.insert(pos.end(), {0.0f, 0.0f, z, 0.02f, 0.0f, z, 0.01f, 0.02f, z});
+        faces.insert(faces.end(), {base, base + 1u, base + 2u});
+    }
+    const uint32_t nv = static_cast<uint32_t>(pos.size() / 3u);
+    FcdConfig cfg{};
+    fcd_default_config(FCD_BACKEND_MESHLET_KNN, radius, &cfg);
+    cfg.meshlet_high_recall = 2u;
+    FcdDetector* det = fcd_create(pos.data(), nv, faces.data(), 7u, &cfg);
+    CHECK(det != nullptr, "dense spatial detector creation failed");
+    if (!det) return;
+
+    uint32_t vtCap = 0u, eeCap = 0u;
+    fcd_get_pair_capacity(det, &vtCap, &eeCap);
+    if (vtCap < nv * 8u) { // The default K=4 build keeps its normal test suite.
+        fcd_destroy(det);
+        return;
+    }
+    const uint32_t ne = fcd_edge_count(det);
+    std::vector<uint32_t> edges(static_cast<size_t>(ne) * 2u);
+    fcd_get_edges(det, edges.data());
+    uint32_t queryEdge = UINT32_MAX;
+    for (uint32_t e = 0u; e < ne; ++e) {
+        if ((edges[2u * e] == 0u && edges[2u * e + 1u] == 1u) ||
+            (edges[2u * e] == 1u && edges[2u * e + 1u] == 0u)) queryEdge = e;
+    }
+    CHECK(queryEdge < ne, "dense spatial query edge missing");
+    std::vector<uint32_t> vtV(vtCap), vtF(vtCap), ee0(eeCap), ee1(eeCap);
+    for (int step = 0; step < 2; ++step) {
+        FcdDetectStats st{};
+        CHECK(fcd_detect(det, pos.data(), radius, vtV.data(), vtF.data(), ee0.data(), ee1.data(), &st) == 0,
+              "dense spatial detect failed");
+        uint32_t ownedVt = 0u;
+        for (uint32_t i = 0u; i < st.vt_count; ++i) {
+            CHECK(vtV[i] < nv && vtF[i] < faces.size() / 3u, "dense spatial VT index invalid");
+            for (uint32_t j = 0u; j < i; ++j) {
+                CHECK(vtV[i] != vtV[j] || vtF[i] != vtF[j], "dense spatial VT duplicate");
+            }
+            if (vtV[i] == 0u) ++ownedVt;
+        }
+        uint32_t owned = 0u;
+        for (uint32_t i = 0u; i < st.ee_count; ++i) {
+            CHECK(ee0[i] < ee1[i] && ee1[i] < ne, "dense spatial EE owner/index invalid");
+            for (uint32_t j = 0u; j < i; ++j) {
+                CHECK(ee0[i] != ee0[j] || ee1[i] != ee1[j], "dense spatial EE duplicate");
+            }
+            if (ee0[i] == queryEdge) ++owned;
+        }
+        CHECKF(ownedVt == 6u, "dense spatial K=8 emitted %u of 6 VT slots at step %d", ownedVt, step);
+        CHECKF(owned == 8u, "dense spatial K=8 emitted %u of 8 EE slots at step %d", owned, step);
+    }
+    fcd_destroy(det);
+}
+
 void testCudaGraphCaptureAllBackends() {
     std::printf("[test] CUDA Graph capture across all 4 backends\n");
     CHECK(fcd_cuda_set_device(0) == 0, "fcd_cuda_set_device(0) failed");
@@ -1513,6 +1662,8 @@ int main() {
         return 77;
     }
 
+    testMeshletSpatialDiscovery();
+    testMeshletSpatialK8DenseEmission();
     testCudaGraphCaptureAllBackends();
     testCudaGraphAfterSetBackendAndRebuildGuard();
     testMeshletQueryRadiusIncreaseAndCapture();

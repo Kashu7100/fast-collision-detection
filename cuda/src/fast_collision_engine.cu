@@ -378,11 +378,11 @@ public:
     bool valid = false;
     bool backendReady = false;
 
-    std::unique_ptr<MeshletKnnCuda> makeMeshlet(float radius, bool high, cudaStream_t target) {
+    std::unique_ptr<MeshletKnnCuda> makeMeshlet(float radius, bool high, bool spatial, cudaStream_t target) {
 #ifdef FCD_SPLIT
-        return std::make_unique<MeshletKnnCuda>(mesh, radius, high, target, bodyIds.data(), external, config.hash_stride);
+        return std::make_unique<MeshletKnnCuda>(mesh, radius, high, spatial, target, bodyIds.data(), external, config.hash_stride);
 #else
-        return std::make_unique<MeshletKnnCuda>(mesh, radius, high, target);
+        return std::make_unique<MeshletKnnCuda>(mesh, radius, high, spatial, target);
 #endif
     }
 
@@ -445,8 +445,9 @@ public:
             if (!ensureGridHash()) return;
         }
         if (config.backend == FCD_BACKEND_MESHLET_KNN) {
-            const bool wantHigh = (config.meshlet_high_recall != 0u);
-            meshletKnn = makeMeshlet(config.query_radius, wantHigh, stream);
+            const bool wantSpatial = config.meshlet_high_recall == FCD_MESHLET_HIGH_RECALL_SPATIAL;
+            const bool wantHigh = config.meshlet_high_recall != 0u;
+            meshletKnn = makeMeshlet(config.query_radius, wantHigh, wantSpatial, stream);
             if (!meshletKnn->valid || !cudaOk(cudaStreamSynchronize(stream))) {
                 meshletKnn.reset();
                 return;
@@ -847,12 +848,13 @@ public:
             }
         }
         if (backend == FCD_BACKEND_MESHLET_KNN) {
-            const bool wantHigh = (config.meshlet_high_recall != 0u);
-            if (!meshletKnn || meshletKnn->builtHighRecall != wantHigh) {
+            const bool wantSpatial = config.meshlet_high_recall == FCD_MESHLET_HIGH_RECALL_SPATIAL;
+            const bool wantHigh = config.meshlet_high_recall != 0u;
+            if (!meshletKnn || meshletKnn->builtHighRecall != wantHigh || meshletKnn->builtSpatial != wantSpatial) {
                 if (meshletKnn) {
                     (void)cudaStreamSynchronize(stream);
                 }
-                meshletKnn = makeMeshlet(config.query_radius, wantHigh, stream);
+                meshletKnn = makeMeshlet(config.query_radius, wantHigh, wantSpatial, stream);
                 if (meshletKnn && !meshletKnn->valid) {
                     meshletKnn.reset();
                 } else if (meshletKnn) {
@@ -944,9 +946,11 @@ public:
         }
 
         if (config.backend == FCD_BACKEND_MESHLET_KNN) {
-            const bool wantHigh = (config.meshlet_high_recall != 0u);
+            const bool wantSpatial = config.meshlet_high_recall == FCD_MESHLET_HIGH_RECALL_SPATIAL;
+            const bool wantHigh = config.meshlet_high_recall != 0u;
             const bool needsRebuild = !meshletKnn
                 || meshletKnn->builtHighRecall != wantHigh
+                || meshletKnn->builtSpatial != wantSpatial
                 || qR > meshletKnn->builtRadius * 1.5f
                 || qR < meshletKnn->builtRadius * 0.67f;
             if (needsRebuild) {
@@ -959,7 +963,7 @@ public:
                 if (meshletKnn) {
                     if (!cudaOk(cudaStreamSynchronize(targetStream))) return -1;
                 }
-                meshletKnn = makeMeshlet(qR, wantHigh, targetStream);
+                meshletKnn = makeMeshlet(qR, wantHigh, wantSpatial, targetStream);
                 if (!meshletKnn || !meshletKnn->valid) {
                     meshletKnn.reset();
                     return -1;

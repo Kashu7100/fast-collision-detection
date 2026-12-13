@@ -9,11 +9,46 @@ Full feature-parity CUDA C++17 port of **`st-knn`**, **`meshlet-knn`**, and **`b
 bash scripts/build_cuda.sh
 bash scripts/score_cuda.sh                 # standalone sync C ABI (mirrors fcd-bench)
 bash scripts/score_cuda.sh --device-only   # zero-copy device stream (mirrors encodeDetect)
+bash scripts/score_cuda.sh --device-only --meshlet-spatial # include opt-in direct EE spatial preset
 
 # Windows PowerShell
 powershell -ExecutionPolicy Bypass -File scripts/build_cuda.ps1
 powershell -ExecutionPolicy Bypass -File scripts/score_cuda.ps1 --device-only
 ```
+
+`FcdConfig.meshlet_high_recall = 2` enables the CUDA Meshlet direct EE spatial
+discovery preset. It is off by default, implies high recall, and uses the core
+rest-midpoint ordering plus refitted 16-edge leaves and 256-edge blocks on
+discovery steps. K=4 emits up to four ranked higher-ID EE targets per owner;
+K=8 emits up to eight and retains all eight in its temporal cache. Only this
+preset allocates the extra edge bounds; the existing `meshlet-knn (s=6)` and
+`meshlet-knn (s=6, high)` paths retain their buffers and ordering.
+
+For a cold or temporal single-frame Top-K audit, replay the scene up to the
+requested step and compare that frame against the independent CPU oracle:
+
+```bash
+bash scripts/score_cuda.sh --meshlet-spatial --audit-frame "<Suite v3 scene name>" 0
+FCD_ST_KNN_SLOTS=8 bash scripts/score_cuda.sh --device-only --meshlet-spatial
+```
+
+The audit uses the build's output width (4 or 8) and exits nonzero on a VT/EE
+Top-K miss or malformed pair. The frozen three-frame scoreboard always
+evaluates Top-4, even with an eight-slot build.
+
+On a Tesla T4 (sm_75, CUDA 13.5), the spatial preset reached 100% VT/EE
+critical and Top-4 recall with zero invalid pairs on each of 13 Suite v3
+scenes. Summed device times in ms/step were:
+
+| Build | Spatial | BVH8 exact (s=1) |
+|---|---:|---:|
+| K=4 | 5.4031 | 5.5408 |
+| K=8 | 7.5829 | 7.0468 |
+
+Only K=4 beat BVH8 in this run. In a separate single-frame audit over all
+380 frames, K=4 missed 0 of 14,681,134 VT slots and 1 of 37,917,559 EE slots.
+The EE miss occurs at the radius boundary and can be reproduced with
+`--meshlet-spatial --audit-frame "8K Two-Layer Shear" 16`.
 
 ## Zero-Copy Stream & CUDA Graph Integration
 

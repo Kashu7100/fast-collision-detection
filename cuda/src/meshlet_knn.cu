@@ -66,6 +66,7 @@ struct MeshletParams {
     float    queryRadiusSq;
     uint32_t flagSlot;
     uint32_t anchorRv;       // vertex whose current position anchors the FP16 box frame (#79)
+    uint32_t spatial;        // opt-in direct EE discovery and relative-motion refresh
 };
 
 struct alignas(16) MeshletTriBox4 {
@@ -528,9 +529,18 @@ __global__ void ms_gather_pos_cfl_kernel(
             const float4 prevDisc = __ldg(prevPos4 + rv);
             const float3 dpStep = make_float3(p.x - prevStep.x, p.y - prevStep.y, p.z - prevStep.z);
             const float3 dpCum  = make_float3(p.x - prevDisc.x, p.y - prevDisc.y, p.z - prevDisc.z);
+            bool relative = false;
+            if (u.spatial && u.vertexCount != 0u) {
+                const uint32_t av = min(u.anchorRv, u.vertexCount - 1u);
+                const float3 anchor = msGatherQueryPos(av, u.vertexCount, pos, reordToOrigV, virtSampleInfo);
+                const float4 prevAnchor = __ldg(prevPos4 + av);
+                const float3 anchorDelta = make_float3(anchor.x - prevAnchor.x, anchor.y - prevAnchor.y, anchor.z - prevAnchor.z);
+                const float3 delta = f3_sub(dpCum, anchorDelta);
+                relative = f3_dot(delta, delta) >= u.queryRadiusSq * (0.125f * 0.125f);
+            }
             // A non-finite position, in this frame or stored from an earlier one, also counts as fast.
             // The test reads exponent bits of loaded values, as fast math may treat computed ones as finite.
-            fast = (f3_dot(dpStep, dpStep) > u.queryRadiusSq * MS_CFL_STEP_SCALE_SQ) ||
+            fast = relative || (f3_dot(dpStep, dpStep) > u.queryRadiusSq * MS_CFL_STEP_SCALE_SQ) ||
                    (f3_dot(dpCum, dpCum)   > u.queryRadiusSq * MS_CFL_CUM_SCALE_SQ) ||
                    f3_non_finite(p) || f3_non_finite(make_float3(prevStep.x, prevStep.y, prevStep.z)) ||
                    f3_non_finite(make_float3(prevDisc.x, prevDisc.y, prevDisc.z));
@@ -1571,21 +1581,59 @@ using meshlet_detail::msDecodeHint;
 struct QueryEdge {
     uint32_t re, origE, u0, u1, step;
     bool stableHints;
+    bool spatial;
     float3 p0, d1, loP, hiP;
     float aLenSq, invA;
 };
 
 __device__ __forceinline__ QueryEdge msLoadQueryEdge(
     uint32_t re, uint32_t origE, uint32_t u0, uint32_t u1, const float4* __restrict__ pos4,
-    uint32_t step, bool stableHints
+    uint32_t step, bool stableHints, bool spatial = false
 ) {
     const float4 p04 = __ldg(pos4 + u0), p14 = __ldg(pos4 + u1);
     const float3 p0 = make_float3(p04.x, p04.y, p04.z);
     const float3 p1 = make_float3(p14.x, p14.y, p14.z);
     const float3 d1 = f3_sub(p1, p0);
     const float aLenSq = f3_dot(d1, d1);
-    return { re, origE, u0, u1, step, stableHints, p0, d1, f3_min(p0, p1), f3_max(p0, p1),
+    return { re, origE, u0, u1, step, stableHints, spatial, p0, d1, f3_min(p0, p1), f3_max(p0, p1),
              aLenSq, (aLenSq > 1.0e-12f) ? (1.0f / aLenSq) : 0.0f };
+}
+
+__device__ __forceinline__ float msPointSegSq(float3 p, float3 a, float3 b) {
+    const float3 e = f3_sub(b, a), pa = f3_sub(p, a), pb = f3_sub(p, b);
+    if (f3_dot(e, pa) <= 0.0f) return f3_dot(pa, pa);
+    if (f3_dot(e, pb) >= 0.0f) return f3_dot(pb, pb);
+    const float3 area = f3_cross(e, pa);
+    return f3_dot(area, area) / f3_dot(e, e);
+}
+
+__device__ __forceinline__ float msNearEdgeDistSq(float3 a, float3 b, float3 c, float3 d) {
+    float3 u = f3_sub(b, a), v = f3_sub(d, c), gap = f3_sub(c, a);
+    float3 normal = f3_cross(u, v);
+    float denom = f3_dot(normal, normal);
+    if (f3_dot(f3_cross(gap, v), normal) > 0.5f * denom) { const float3 tmp = a; a = b; b = tmp; }
+    if (f3_dot(f3_cross(gap, u), normal) > 0.5f * denom) { const float3 tmp = c; c = d; d = tmp; }
+    u = f3_sub(b, a); v = f3_sub(d, c); gap = f3_sub(c, a);
+    normal = f3_cross(u, v); denom = f3_dot(normal, normal);
+    const float s = f3_dot(f3_cross(gap, v), normal), t = f3_dot(f3_cross(gap, u), normal);
+    if (denom > 1.0e-12f * f3_dot(u, u) * f3_dot(v, v) &&
+        s >= 0.0f && s <= denom && t >= 0.0f && t <= denom) {
+        const float height = f3_dot(gap, normal);
+        return height * height / denom;
+    }
+    return fminf(fminf(msPointSegSq(a, c, d), msPointSegSq(b, c, d)),
+                 fminf(msPointSegSq(c, a, b), msPointSegSq(d, a, b)));
+}
+
+__device__ __forceinline__ float msRankDistSq(const QueryEdge& qe, const float4* __restrict__ pos4,
+                                                float3 q0, float3 q1) {
+    const float3 d2 = f3_sub(q1, q0);
+    const float gap = fcd_edge_dist_sq_branchless(qe.p0, qe.d1, qe.aLenSq, qe.invA, q0, d2);
+    if (qe.spatial && gap <= 1.0e-5f * fmaxf(qe.aLenSq, f3_dot(d2, d2))) {
+        const float4 p1 = __ldg(pos4 + qe.u1);
+        return msNearEdgeDistSq(qe.p0, make_float3(p1.x, p1.y, p1.z), q0, q1);
+    }
+    return gap;
 }
 
 __device__ __forceinline__ uint4 msConsumeRev(
@@ -1635,7 +1683,8 @@ __device__ __forceinline__ void msReverifyOwnEdges(
         const float4 q04 = __ldg(pos4 + oInfo.x), q14 = __ldg(pos4 + oInfo.y);
         const float3 q0 = make_float3(q04.x, q04.y, q04.z);
         const float3 q1 = make_float3(q14.x, q14.y, q14.z);
-        const float dist2 = fcd_edge_dist_sq_branchless(qe.p0, qe.d1, qe.aLenSq, qe.invA, q0, f3_sub(q1, q0));
+        if (qe.spatial && (f3_non_finite(q0) || f3_non_finite(q1))) continue;
+        const float dist2 = msRankDistSq(qe, pos4, q0, q1);
 #ifdef FCD_EE_REDIRECT
         if (FCD_EE_REDIRECT(qe.origE, oInfo.z, dist2)) continue;
 #endif
@@ -1655,7 +1704,7 @@ __device__ __forceinline__ void msStorePriority(uint32_t* p, uint32_t val) {
 #endif
 }
 
-template<typename Index4, typename Edge>
+template<bool BOUND_CHECKED = false, typename Index4, typename Edge>
 __device__ __forceinline__ void msTestEeCand(
     const QueryEdge& qe, uint32_t oe, uint32_t edgeCount, uint32_t vertexCount,
     float revGateSq, uint32_t revSlot, bool doRevScatter,
@@ -1667,7 +1716,7 @@ __device__ __forceinline__ void msTestEeCand(
     if (!doRevScatter && top.worst == 0.0f) return;
     const uint4 oInfo = msEdgeInfo(__ldg(reordEdgeInfo + oe));
     const bool isHi = (oInfo.z > qe.origE);
-    if (!EE_BOTH_SIDES && !isHi && !doRevScatter) return;
+    if ((!EE_BOTH_SIDES || qe.spatial) && !isHi && !doRevScatter) return;
     const uint32_t v0 = oInfo.x, v1 = oInfo.y;
     if (!top.filter.accepts(qe.u0, v0)) return;
     if (!top.filter.external && (qe.u0 == v0 || qe.u0 == v1 || qe.u1 == v0 || qe.u1 == v1)) return;
@@ -1675,22 +1724,34 @@ __device__ __forceinline__ void msTestEeCand(
     const float4 q04 = __ldg(pos4 + v0), q14 = __ldg(pos4 + v1);
     const float3 q0 = make_float3(q04.x, q04.y, q04.z);
     const float3 q1 = make_float3(q14.x, q14.y, q14.z);
-    const float gap2 = fcd_box_dist_sq(qe.loP, qe.hiP, f3_min(q0, q1), f3_max(q0, q1));
+    if (qe.spatial && (f3_non_finite(q0) || f3_non_finite(q1))) return;
+    // Direct spatial discovery has already tested the refitted edge AABB.
+    // Other callers still need this bound, including reverse-hint scatter.
+    float gap2 = 0.0f;
+    if constexpr (!BOUND_CHECKED) {
+        gap2 = fcd_box_dist_sq(qe.loP, qe.hiP, f3_min(q0, q1), f3_max(q0, q1));
+    }
     if (!isHi) {
-        if (doRevScatter && gap2 < revGateSq && eeRevOut) {
-            if (qe.stableHints) {
-                msStorePriority(eeRevOut + oe * 4u + (revSlot & 3u), msEncodeHint(qe.re, qe.step));
-            } else {
-                // Last writer wins either way; a plain store avoids atomicExch, which
-                // makes CUDA 13 generate much slower EE kernels on sm_75.
-                eeRevOut[oe * 4u + (revSlot & 3u)] = qe.re;
+        if constexpr (!BOUND_CHECKED) {
+            if (doRevScatter && gap2 < revGateSq && eeRevOut) {
+                if (qe.stableHints) {
+                    msStorePriority(eeRevOut + oe * 4u + (revSlot & 3u), msEncodeHint(qe.re, qe.step));
+                } else if (qe.spatial) {
+                    msStorePriority(eeRevOut + oe * 4u + (revSlot & 3u), qe.re);
+                } else {
+                    // Last writer wins either way; a plain store avoids atomicExch, which
+                    // makes CUDA 13 generate much slower EE kernels on sm_75.
+                    eeRevOut[oe * 4u + (revSlot & 3u)] = qe.re;
+                }
             }
         }
         if constexpr (!EE_BOTH_SIDES) return;
     }
-    if (gap2 >= top.worst) return;
+    if constexpr (!BOUND_CHECKED) {
+        if (gap2 >= top.worst && (!qe.spatial || gap2 > top.worst * 1.005f + 1.0e-6f)) return;
+    }
 
-    const float dist2 = fcd_edge_dist_sq_branchless(qe.p0, qe.d1, qe.aLenSq, qe.invA, q0, f3_sub(q1, q0));
+    const float dist2 = msRankDistSq(qe, pos4, q0, q1);
     if (dist2 >= top.worst) return;
 
     const MeshletDirectNeighbors a0 = msLoadAdj8(reordVertAdj8, qe.u0);
@@ -1914,6 +1975,162 @@ __device__ __forceinline__ void msEmitEeTop4(
 #endif
 }
 
+// Optional direct EE hierarchy. Rest-midpoint ordering from fcd_core_meshlet_build
+// keeps each 16-edge leaf and 256-edge block spatially coherent. Float bounds
+// avoid FP16 overflow and need no frame conversion on the T4.
+struct alignas(16) MsEdgeBound {
+    float3 lo, hi;
+    uint32_t maxId;
+};
+
+__device__ __forceinline__ MsEdgeBound msEmptyEdgeBound() {
+    const float3 lo = make_float3(MS_FLT_MAX, MS_FLT_MAX, MS_FLT_MAX);
+    const float3 hi = make_float3(-MS_FLT_MAX, -MS_FLT_MAX, -MS_FLT_MAX);
+    return {lo, hi, 0u};
+}
+
+__device__ __forceinline__ MsEdgeBound msUnionEdgeBound(MsEdgeBound a, MsEdgeBound b) {
+    return {f3_min(a.lo, b.lo), f3_max(a.hi, b.hi), max(a.maxId, b.maxId)};
+}
+
+template<typename Edge>
+__global__ void ms_refit_edges_kernel(
+    MeshletParams u, const float4* __restrict__ pos4, const Edge* __restrict__ edges,
+    MsEdgeBound* __restrict__ edgeBoxes, MsEdgeBound* __restrict__ leaves,
+    MsEdgeBound* __restrict__ blocks, const uint32_t* __restrict__ doDiscFlag
+) {
+    if (doDiscFlag[u.flagSlot] == 0u) return;
+    __shared__ MsEdgeBound scratch[256];
+    __shared__ MsEdgeBound leafBounds[16];
+    const uint32_t lid = threadIdx.x;
+    const uint32_t re = blockIdx.x * 256u + lid;
+    MsEdgeBound box = msEmptyEdgeBound();
+    if (re < u.edgeCount) {
+        const uint4 info = msEdgeInfo(__ldg(edges + re));
+        const float4 a4 = __ldg(pos4 + info.x), b4 = __ldg(pos4 + info.y);
+        const float3 a = make_float3(a4.x, a4.y, a4.z), b = make_float3(b4.x, b4.y, b4.z);
+        if (!f3_non_finite(a) && !f3_non_finite(b)) {
+            box = {f3_min(a, b), f3_max(a, b), info.z};
+        }
+    }
+    scratch[lid] = box;
+    edgeBoxes[re] = box; // allocation includes the padded tail
+    __syncthreads();
+    if (lid < 16u) {
+        MsEdgeBound leaf = msEmptyEdgeBound();
+        #pragma unroll
+        for (uint32_t j = 0u; j < 16u; ++j) leaf = msUnionEdgeBound(leaf, scratch[lid * 16u + j]);
+        leaves[blockIdx.x * 16u + lid] = leaf;
+        leafBounds[lid] = leaf;
+    }
+    __syncthreads();
+    if (lid == 0u) {
+        MsEdgeBound block = msEmptyEdgeBound();
+        #pragma unroll
+        for (uint32_t j = 0u; j < 16u; ++j) block = msUnionEdgeBound(block, leafBounds[j]);
+        blocks[blockIdx.x] = block;
+    }
+}
+
+__device__ __forceinline__ bool msEdgeBoxNear(const MsEdgeBound* b, const QueryEdge& qe, float worst) {
+    // Keep the 16-way mask scan branchless, including owner rejection.
+    const MsEdgeBound box = *b;
+    const float gap = fcd_box_dist_sq(qe.loP, qe.hiP, box.lo, box.hi);
+    return (box.maxId > qe.origE) & (gap <= worst * 1.005f + 1.0e-6f);
+}
+
+__device__ __forceinline__ uint32_t msEdgeMask16(const MsEdgeBound* boxes, const QueryEdge& qe, float worst) {
+    uint32_t mask = 0u;
+    #pragma unroll 8
+    for (uint32_t i = 0; i < 16; ++i) {
+        if (msEdgeBoxNear(boxes + i, qe, worst)) mask |= 1u << i;
+    }
+    return mask;
+}
+
+template<typename Index4, typename Edge>
+__global__ void ms_direct_ee_kernel(
+    MeshletParams u, const float4* __restrict__ pos4,
+    const Edge* __restrict__ edges, const Index4* __restrict__ adj,
+    const MsEdgeBound* __restrict__ edgeBoxes, const MsEdgeBound* __restrict__ leaves,
+    const MsEdgeBound* __restrict__ blocks, const uint4* __restrict__ prior,
+    uint4* __restrict__ winners, uint4* __restrict__ revIn,
+    uint32_t* __restrict__ pairCounts, uint32_t* __restrict__ eePair0,
+    uint32_t* __restrict__ eePair1, const uint32_t* __restrict__ doDiscFlag
+) {
+    if (doDiscFlag[u.flagSlot] == 0u) return;
+    const uint32_t re = blockIdx.x * blockDim.x + threadIdx.x;
+    const bool inRange = re < u.edgeCount;
+    Top4 top = msInitTop4(u.queryRadiusSq);
+#ifdef FCD_SPLIT
+    top.filter = u.filter;
+#endif
+    const uint32_t first = re & ~31u;
+    if (first >= u.edgeCount) return;
+    const uint4 info = msEdgeInfo(__ldg(edges + (inRange ? re : first)));
+    const uint32_t origE = info.z;
+    const QueryEdge qe = msLoadQueryEdge(re, origE, info.x, info.y, pos4, 0u, false, true);
+    const float4 end4 = __ldg(pos4 + info.y);
+    const bool active = inRange && !f3_non_finite(qe.p0) && !f3_non_finite(make_float3(end4.x, end4.y, end4.z));
+    if (inRange) revIn[re] = make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID);
+    if (active) {
+        const uint4 old = __ldg(prior + re * MS_CAND_STRIDE4);
+        msReverifyOwnEdges(old, qe, u.edgeCount, u.vertexCount, edges, pos4, top);
+#if FCD_ST_KNN_SLOTS == 8
+        const uint4 oldHi = __ldg(prior + re * 2u + 1u);
+        msReverifyOwnEdges(oldHi, qe, u.edgeCount, u.vertexCount, edges, pos4, top);
+#endif
+    }
+
+    // Each warp covers exactly two aligned leaves. The refit padded the last
+    // block with empty boxes, so all lanes can vote even on a partial warp.
+    const MsEdgeBound group = msUnionEdgeBound(leaves[first >> 4], leaves[(first >> 4) + 1u]);
+    const uint32_t blockCount = (u.edgeCount + 255u) >> 8u;
+    for (uint32_t base = 0u; base < blockCount; base += 32u) {
+        const uint32_t id = base + (re & 31u);
+        bool live = false;
+        if (id < blockCount) {
+            const MsEdgeBound box = blocks[id];
+            live = fcd_box_dist_sq(group.lo, group.hi, box.lo, box.hi) <= u.queryRadiusSq * 1.005f + 1.0e-6f;
+        }
+        uint32_t sharedMask = __ballot_sync(0xffffffffu, live);
+        uint32_t pending = 0u;
+        while (sharedMask) {
+            const uint32_t bit = __ffs(sharedMask) - 1;
+            sharedMask &= sharedMask - 1u;
+            if (active && msEdgeBoxNear(blocks + base + bit, qe, top.worst)) pending |= 1u << bit;
+        }
+        while (pending) {
+            const uint32_t block = base + __ffs(pending) - 1;
+            pending &= pending - 1u;
+            uint32_t leafMask = msEdgeMask16(leaves + block * 16u, qe, top.worst);
+            while (leafMask) {
+                const uint32_t leaf = block * 16u + __ffs(leafMask) - 1;
+                leafMask &= leafMask - 1u;
+                uint32_t hits = msEdgeMask16(edgeBoxes + leaf * 16u, qe, top.worst);
+                while (hits) {
+                    const uint32_t other = leaf * 16u + __ffs(hits) - 1;
+                    hits &= hits - 1u;
+                    msTestEeCand<true>(qe, other, u.edgeCount, u.vertexCount, 0.0f, 0u, false,
+                                       edges, pos4, adj, nullptr, top);
+                }
+            }
+        }
+    }
+    if (inRange) {
+#if FCD_ST_KNN_SLOTS == 8
+        msTop4PromoteTop4(top);
+        winners[re * 2u] = top.packed4(0u);
+        winners[re * 2u + 1u] = top.packed4(4u);
+#else
+        msTop4PromoteBest(top);
+        winners[re] = make_uint4(top.b0, top.b1, top.b2, top.b3);
+#endif
+    }
+    // Every warp lane reaches the cooperative pair reservation, including padding.
+    msEmitEeTop4(active, origE, u.maxEePairs, top, edges, pairCounts, eePair0, eePair1);
+}
+
 // ============================================================================
 // Kernel 5: Discovery EE (runs on discovery & CFL-triggered steps)
 // ============================================================================
@@ -1975,7 +2192,7 @@ __global__ void MS_EE_LB ms_query_ee_kernel(
                 eeTop4Out[re * 2u + 1u] = make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID);
 #endif
             } else {
-                const QueryEdge qe = msLoadQueryEdge(re, origE, u0, u1, pos4, curStep, !HIGH_RECALL);
+                const QueryEdge qe = msLoadQueryEdge(re, origE, u0, u1, pos4, curStep, !HIGH_RECALL, u.spatial != 0u);
                 const float r2 = u.queryRadiusSq;
                 const float revGateSq = HIGH_RECALL ? r2 : (r2 * MS_EE_REVGATE_SCALE_SQ);
                 const uint32_t revSlot = ((re * 2654435761u) + curStep) & 3u;
@@ -2194,7 +2411,7 @@ __global__ void MS_EE_LB ms_reuse_ee_kernel(
                 eeTop4Out[re * 2u + 1u] = make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID);
 #endif
             } else {
-                const QueryEdge qe = msLoadQueryEdge(re, origE, u0, u1, pos4, curStep, !HIGH_RECALL);
+                const QueryEdge qe = msLoadQueryEdge(re, origE, u0, u1, pos4, curStep, !HIGH_RECALL, u.spatial != 0u);
                 const float r2 = u.queryRadiusSq;
                 const uint32_t revSlot = ((re * 2654435761u) + curStep) & 3u;
 
@@ -2310,6 +2527,7 @@ __global__ void MS_EE_LB ms_reuse_ee_kernel(
 
                 msTop4PromoteBest(top);
 #if FCD_ST_KNN_SLOTS == 8
+                if (u.spatial) msTop4PromoteTop4(top);
                 eeTop4Out[re * 2u] = top.packed4(0u);
                 eeTop4Out[re * 2u + 1u] = top.packed4(4u);
 #else
@@ -2410,6 +2628,7 @@ struct MeshletKnnCuda::Impl {
     uint32_t parity = 0u;
     uint32_t stepIdx = 0u;
     bool compact = false;
+    bool spatial = false;
     bool useSerialDag = false;
     cudaStream_t auxStream = nullptr;
     cudaEvent_t evFork = nullptr;
@@ -2440,6 +2659,9 @@ struct MeshletKnnCuda::Impl {
     MeshletTriBox4* d_triBoxes = nullptr;
     MeshletBox32*   d_meshletBoxes32 = nullptr;
     MeshletBox32*   d_superBoxes = nullptr;
+    MsEdgeBound* d_edgeBoxes = nullptr;
+    MsEdgeBound* d_edgeLeaves = nullptr;
+    MsEdgeBound* d_edgeBlocks = nullptr;
     uint32_t* d_doDiscFlag = nullptr;
     uint4*    d_vtTop4SlotA = nullptr;
     uint4*    d_vtTop4SlotB = nullptr;
@@ -2480,6 +2702,9 @@ struct MeshletKnnCuda::Impl {
         cudaFree(d_triBoxes);
         cudaFree(d_meshletBoxes32);
         cudaFree(d_superBoxes);
+        cudaFree(d_edgeBoxes);
+        cudaFree(d_edgeLeaves);
+        cudaFree(d_edgeBlocks);
         cudaFree(d_doDiscFlag);
         cudaFree(d_vtTop4SlotA);
         cudaFree(d_vtTop4SlotB);
@@ -2534,7 +2759,16 @@ struct MeshletKnnCuda::Impl {
             d_meshletBoxes32, d_superBoxes, vtOut, d_prevPos4, d_faceAdj4,
             d_doDiscFlag, d_virtSampleInfo
         );
-        if (highRecall) {
+        if (spatial) {
+            const uint32_t edgeRefitTg = std::max<uint32_t>(1u, (u.edgeCount + 255u) / 256u);
+            ms_refit_edges_kernel<<<edgeRefitTg, 256, 0, stream>>>(
+                u, d_pos4, edges, d_edgeBoxes, d_edgeLeaves, d_edgeBlocks, d_doDiscFlag
+            );
+            ms_direct_ee_kernel<<<eeTg, MS_EE_TG_SIZE, 0, stream>>>(
+                u, d_pos4, edges, adj, d_edgeBoxes, d_edgeLeaves, d_edgeBlocks,
+                eeIn, eeOut, eeRevIn, d_counters, d_ee0, d_ee1, d_doDiscFlag
+            );
+        } else if (highRecall) {
             ms_query_ee_kernel<true, HAS_VIRTUAL><<<eeTg, MS_EE_TG_SIZE, 0, stream>>>(
                 u, d_pos4, edges, vtOut, d_meshletFaceReordEdges, adj,
                 d_counters, d_ee0, d_ee1, eeIn, eeOut, eeRevIn, eeRevOut,
@@ -2680,11 +2914,13 @@ MeshletKnnCuda::MeshletKnnCuda(
     const CollisionMesh& mesh,
     float queryRadius,
     bool highRecall,
+    bool spatial,
     cudaStream_t initStream
 #ifdef FCD_SPLIT
     , const uint32_t* bodyIds, bool external, uint32_t stride
 #endif
-) : builtRadius(queryRadius), lastRadius(queryRadius), builtHighRecall(highRecall), impl(new Impl()) {
+) : builtRadius(queryRadius), lastRadius(queryRadius), builtHighRecall(highRecall || spatial), builtSpatial(spatial), impl(new Impl()) {
+    highRecall = highRecall || spatial;
     const uint32_t v = mesh.vertexCount;
     const uint32_t f = mesh.faceCount;
     const uint32_t e = mesh.edgeCount;
@@ -2701,7 +2937,7 @@ MeshletKnnCuda::MeshletKnnCuda(
         mesh.vertAdj8.empty() ? nullptr : mesh.vertAdj8.data(),
         mesh.edgeAdj8.empty() ? nullptr : mesh.edgeAdj8.data(),
         mesh.compIds.empty() ? nullptr : mesh.compIds.data(),
-        mesh.avgEdgeLen, queryRadius, highRecall ? 1 : 0, EE_BOTH_SIDES ? 1 : 0
+        mesh.avgEdgeLen, queryRadius, spatial ? FCD_MESHLET_HIGH_RECALL_SPATIAL : (highRecall ? 1 : 0), EE_BOTH_SIDES ? 1 : 0
     );
     if (!built) {
         valid = false;
@@ -2729,6 +2965,7 @@ MeshletKnnCuda::MeshletKnnCuda(
     const uint32_t totalQ = view.total_query_count;
     const uint32_t clusterCount = view.query_cluster_count;
     impl->totalQueryCount = totalQ;
+    impl->spatial = spatial;
 
     // Upload & allocate GPU buffers
     const uint32_t numBox32 = std::max<uint32_t>(1u, (mCount + 31u) / 32u);
@@ -2789,6 +3026,12 @@ MeshletKnnCuda::MeshletKnnCuda(
     impl->d_triBoxes       = msAllocZeroDevice<MeshletTriBox4>(std::max<uint32_t>(1u, mCount) * 8u);
     impl->d_meshletBoxes32 = msAllocZeroDevice<MeshletBox32>(numBox32);
     impl->d_superBoxes     = msAllocZeroDevice<MeshletBox32>(numSuper32);
+    if (spatial) {
+        const uint32_t edgeBlocks = std::max<uint32_t>(1u, (e + 255u) / 256u);
+        impl->d_edgeBoxes = msAllocDevice<MsEdgeBound>(size_t(edgeBlocks) * 256u);
+        impl->d_edgeLeaves = msAllocDevice<MsEdgeBound>(size_t(edgeBlocks) * 16u);
+        impl->d_edgeBlocks = msAllocDevice<MsEdgeBound>(edgeBlocks);
+    }
     impl->d_doDiscFlag     = msAllocZeroDevice<uint32_t>(8u);
     impl->d_vtTop4SlotA    = msAllocZeroDevice<uint4>(std::max<uint32_t>(1u, totalQ) * MS_CAND_STRIDE4);
     impl->d_vtTop4SlotB    = msAllocZeroDevice<uint4>(std::max<uint32_t>(1u, totalQ) * MS_CAND_STRIDE4);
@@ -2804,6 +3047,7 @@ MeshletKnnCuda::MeshletKnnCuda(
     impl->params.meshletCount = mCount;
     impl->params.queryClusterCount = clusterCount;
     impl->params.anchorRv = anchorRv;
+    impl->params.spatial = spatial ? 1u : 0u;
 
     valid = impl->d_reordToOrigV && impl->d_meshletReordVerts && impl->d_meshletFaceCount &&
             impl->d_meshletFacesLocal && impl->d_meshletFaceReordVerts && impl->d_meshletFaceReordEdges &&
@@ -2815,6 +3059,7 @@ MeshletKnnCuda::MeshletKnnCuda(
             impl->d_triBoxes && impl->d_meshletBoxes32 && impl->d_superBoxes && impl->d_doDiscFlag &&
             impl->d_vtTop4SlotA && impl->d_vtTop4SlotB && impl->d_eeTop4A && impl->d_eeTop4B &&
             impl->d_eeRevA && impl->d_eeRevB;
+    valid = valid && (!spatial || (impl->d_edgeBoxes && impl->d_edgeLeaves && impl->d_edgeBlocks));
 
     if (valid) {
         int dev = 0, ccMajor = 8;
