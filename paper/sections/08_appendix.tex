@@ -1,0 +1,296 @@
+\appendix
+
+\section{Additional Evaluation Results}
+\label{sec:appendix}
+
+This appendix collects the full per-configuration tables and secondary plots summarized in Section~\ref{sec:eval}.
+
+\subsection{Newton/Warp vs.\ CUDA on Suite~v3 (NVIDIA~A100)}
+\label{sec:newton}
+
+Table~\ref{tab:newton} gives the full A100-PCIE-40GB breakdown comparing all seven native CUDA configurations against stock Newton/Warp (commit \code{9bde7fb}, refit and rebuild, default 16/32 slots and overflow-free 201/351 slots) graded by the frozen CPU oracle on Suite~v3.
+
+\begin{table*}[tbp]
+  \centering
+  \caption{\textbf{Newton/Warp and our CUDA configurations on Suite~v3 (13 scenes), NVIDIA~A100-PCIE-40GB, contributor-measured.} Sum of per-scene GPU ms, median of 3 repeats; recall averaged over the 13 scenes in \%. Newton slots: VT per vertex / directed EE per edge; 16/32 is Newton's default. Overflow: dropped VT / directed EE entries summed over all steps, with the number of scenes that overflow in parentheses. Bloat in parentheses excludes \emph{8K Fast Flick}. \code{Invalid == 0} on every row.}
+  \label{tab:newton}
+  \small
+  \setlength{\tabcolsep}{3.5pt}
+  \begin{tabular}{@{}llrrrrrrrl@{}}
+    \toprule
+    \textbf{Method} & \textbf{Config} & \textbf{A100 ms} & \textbf{VT Crit} & \textbf{EE Crit} & \textbf{VT Top-4} & \textbf{EE Top-4} & \textbf{Bloat} & \textbf{Overflow} & \textbf{Scorer} \\
+    \midrule
+    \STNCHash{} (\code{st-knn}) & \code{fast, s=6} & \textbf{1.092} & 98.67 & 99.08 & 97.87 & 97.62 & 0.30 & --- & PASS (Tier~3) \\
+    \STNCHash{} (\code{st-knn}) & \code{hash s=2} & 1.474 & 99.94 & 99.91 & 99.77 & 99.57 & 0.30 & --- & PASS (Tier~2) \\
+    \STNCMeshlet{} (\code{meshlet-knn}) & \code{s=6} & 1.408 & 99.88 & 99.51 & 99.67 & 98.45 & 0.30 & --- & PASS (Tier~3) \\
+    \STNCMeshlet{} (\code{meshlet-knn}) & \code{s=6, high} & 1.661 & 99.88 & 99.76 & 99.67 & 99.08 & 0.30 & --- & PASS (Tier~2) \\
+    BVH8 (\code{bvh8}) & \code{amort, s=2} & 2.346 & 99.97 & 98.31 & 98.90 & 97.86 & 0.52 & --- & PASS (Tier~3) \\
+    BVH8 (\code{bvh8}) & \code{exact, s=1} & 3.699 & 100.0 & 100.0 & 100.0 & 100.0 & 0.30 & --- & PASS (Tier~1) \\
+    Grid hash (\code{grid-hash}) & \code{exact} & 6.810 & 100.0 & 100.0 & 100.0 & 100.0 & 0.30 & --- & PASS (ref.) \\
+    \midrule
+    Newton/Warp & refit, 16/32 & 34.821 & 71.19 & 88.83 & 74.12 & 91.28 & 3621 (1.38) & 95.5\,M / 435\,M (8) & FAIL \\
+    Newton/Warp & rebuild, 16/32 & 39.546 & 72.91 & 89.70 & 76.07 & 91.88 & 3621 (1.38) & 95.5\,M / 435\,M (8) & FAIL \\
+    Newton/Warp & refit, 201/351 & 35.954 & 100.0 & 99.996 & 100.0 & 99.77 & 3622 (1.64) & 0 (0) & FAIL (bloat) \\
+    Newton/Warp & rebuild, 201/351 & 40.663 & 100.0 & 99.996 & 100.0 & 99.77 & 3622 (1.64) & 0 (0) & FAIL (bloat) \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\subsection{Contact Audit \& Full Operator Ablation Matrices}
+\label{sec:app-ablation}
+
+Figure~\ref{fig:contact-audit} contrasts aggregate and nonstructural EE Top-4 recall on \emph{12K Irregular Sleeve}.
+Tables~\ref{tab:wing_ablation}, \ref{tab:operator-ablation}, \ref{tab:operator-ablation-cuda}, and~\ref{tab:operator-ablation-t4} report the full Wing-Lemma expansion sweep on RTX~5080 and the complete Metal (Apple~M3 and M5) and CUDA (RTX~5080 and Tesla~T4, \code{hash s=2} and \code{fast, s=6}) operator ablations summarized in Table~\ref{tab:ablation-summary}.
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=\columnwidth]{figures/contact_audit.pdf}
+  \caption{\textbf{Aggregate recall can hide missed neighbors.}
+  Circles include all EE Top-4 slots. Diamonds restrict the same three-step score to nonstructural groups on the sleeve. Each row uses four slots on RTX PRO 6000 Blackwell (\code{bench/contact\_audit}, revision \code{85b612a}).}
+  \Description{Exact BVH8 covers both sets. The stride-two hash finds 97.9 percent overall and 77.6 percent on the subset. Fast hash and meshlets find 64.8 and 57.2 percent of the subset.}
+  \label{fig:contact-audit}
+\end{figure}
+
+\begin{table}[tbp]
+  \centering
+  \caption{\textbf{Wing-Lemma ablation (\STNCHash{} \code{s=2}, 12-scene Suite~v3, RTX~5080).} Three expansions reduce misses on young EE targets (age 1--3 substeps) by 74\% ($31{,}801 \to 8{,}335$) relative to rotating probes.}
+  \label{tab:wing_ablation}
+  \small
+  \begin{tabular}{@{}lrrrr@{}}
+    \toprule
+    \textbf{EE Step-4 Operator} & \textbf{Exp.} & \textbf{ms} & \textbf{EE Crit} & \textbf{EE Top-4} \\
+    \midrule
+    4 rotating probes & --- & 0.827 & 99.72\% & 99.02\% \\
+    Wing frontier (1 expansion) & 1 & 0.829 & 99.64\% & 98.79\% \\
+    Wing frontier (2 expansions) & 2 & 0.847 & 99.78\% & 99.12\% \\
+    \textbf{Wing frontier ($K-1=3$, ours)} & \textbf{3} & \textbf{0.866} & \textbf{99.90\%} & \textbf{99.51\%} \\
+    Wing frontier (4 expansions) & 4 & 0.887 & 99.90\% & 99.53\% \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+\begin{table*}[tbp]
+  \centering
+  \caption{\textbf{Unified \STNCHash{} operator ablation on Suite~v3 (13 scenes, $K=4$, Apple~M3 and Apple~M5, contributor-measured; \code{bench/ablation}).} Summed per-scene median GPU time over 5 interleaved single-encoder rounds on M3 and 7 rounds on M5, with 13-scene mean 3-substep oracle recall (M3 shown; M5 agrees within $0.08$\,pp across all 17 rows, full CSV in \code{bench/ablation/results/m5}). ``Worst scene'' reports $\min(\text{VT Crit}, \text{EE Crit})$ across the 13 scenes. \code{Invalid == 0} and mean bloat $0.10$--$0.30\times$ on every row.}
+  \label{tab:operator-ablation}
+  \footnotesize
+  \setlength{\tabcolsep}{3.0pt}
+  \begin{tabular}{@{}lrrrrrrrrl@{}}
+    \toprule
+    \textbf{Configuration (\code{st-knn}, \code{hash s=2} unless noted)} & \textbf{M3 ms} & \textbf{M3 $\Delta$} & \textbf{M5 ms} & \textbf{M5 $\Delta$} & \textbf{VT Crit} & \textbf{EE Crit} & \textbf{VT Top-4} & \textbf{EE Top-4} & \textbf{Worst Scene ($\min$ Crit)} \\
+    \midrule
+    \textbf{Full \STNCHash{} (\code{hash s=2}, default)} & \textbf{5.397} & \textbf{---} & \textbf{4.580} & \textbf{---} & \textbf{99.93\%} & \textbf{99.89\%} & \textbf{99.75\%} & \textbf{99.56\%} & \emph{12K Irregular Sleeve} (99.4\%) \\
+    w/o Self-temporal reuse ($T_{t-1}$) & 5.498 & $+1.9\%$ & 4.614 & $+0.7\%$ & 97.98\% & 99.50\% & 98.15\% & 99.07\% & \emph{32K Single-Layer Fold} (84.4\%) \\
+    w/o All temporal state (memoryless \code{s=2}) & 3.386 & $-37.3\%$ & 2.790 & $-39.1\%$ & 89.26\% & 86.25\% & 86.11\% & 83.11\% & \emph{8K Two-Layer Shear} (63.1\%) \\
+    w/o Graph-JFA ($N_Q$) & 4.685 & $-13.2\%$ & 3.975 & $-13.2\%$ & 99.88\% & 99.73\% & 99.58\% & 98.88\% & \emph{8K Tight Twist} (98.8\%) \\
+    w/o Reverse hints ($R_{t-1}$) & 4.515 & $-16.3\%$ & 3.940 & $-14.0\%$ & 99.84\% & 98.79\% & 99.50\% & 98.64\% & \emph{10K Unstructured Fold} (94.0\%) \\
+    w/o VT-derived EE seeding & 4.182 & $-22.5\%$ & 3.585 & $-21.7\%$ & 99.93\% & 97.22\% & 99.75\% & 96.39\% & \emph{8K Fast Flick} (85.9\%) \\
+    w/o Target frontier (\code{VT=0, EE=0}) & 4.563 & $-15.4\%$ & 3.795 & $-17.1\%$ & 96.76\% & 99.35\% & 96.08\% & 98.37\% & \emph{32K Two-Layer Shear} (83.6\%) \\
+    \midrule
+    EE Wing Frontier: 0 expansions & 4.926 & $-8.7\%$ & 4.111 & $-10.2\%$ & 99.92\% & 99.54\% & 99.74\% & 98.65\% & \emph{Coarse-on-Fine Contact} (97.8\%) \\
+    EE Wing Frontier: 1 expansion & 5.094 & $-5.6\%$ & 4.286 & $-6.4\%$ & 99.92\% & 99.64\% & 99.75\% & 98.92\% & \emph{Coarse-on-Fine Contact} (98.3\%) \\
+    EE Wing Frontier: 2 expansions & 5.258 & $-2.6\%$ & 4.422 & $-3.4\%$ & 99.93\% & 99.77\% & 99.75\% & 99.21\% & \emph{Coarse-on-Fine Contact} (99.0\%) \\
+    EE Wing Frontier: 4 expansions ($K$, saturated) & 5.535 & $+2.6\%$ & 4.679 & $+2.2\%$ & 99.93\% & 99.90\% & 99.75\% & 99.58\% & \emph{12K Irregular Sleeve} (99.4\%) \\
+    \midrule
+    w/o CFL motion gate & 5.251 & $-2.7\%$ & 4.409 & $-3.7\%$ & 98.01\% & 97.94\% & 97.84\% & 97.62\% & \emph{8K Fast Flick} (75.0\%) \\
+    w/o Reservoir overflow & 5.418 & $+0.4\%$ & 4.504 & $-1.6\%$ & 99.70\% & 99.88\% & 99.60\% & 99.54\% & \emph{32K Single-Layer Fold} (96.9\%) \\
+    w/o Surface-column wide-face filing & 5.383 & $-0.3\%$ & 4.512 & $-1.5\%$ & 99.92\% & 99.89\% & 99.75\% & 99.56\% & \emph{12K Irregular Sleeve} (99.4\%) \\
+    w/o Crowded-bucket wide scan & 5.360 & $-0.7\%$ & 4.535 & $-1.0\%$ & 99.93\% & 99.89\% & 99.75\% & 99.53\% & \emph{12K Irregular Sleeve} (99.4\%) \\
+    w/o Morton mesh remap & 5.446 & $+0.9\%$ & 4.660 & $+1.8\%$ & 99.92\% & 99.89\% & 99.75\% & 99.55\% & \emph{12K Irregular Sleeve} (99.4\%) \\
+    \midrule
+    Tier~3 preset (\code{fast, s=6}) & 4.371 & $-19.0\%$ & 3.672 & $-19.8\%$ & 99.89\% & 99.75\% & 99.57\% & 98.95\% & \emph{12K Irregular Sleeve} (98.9\%) \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\begin{table*}[tbp]
+  \centering
+  \caption{\textbf{CUDA \STNCHash{} operator ablation on Suite~v3 (13 scenes), RTX~5080, contributor-measured} (\code{bench/ablation/run\_ablation\_cuda.sh}; Table~\ref{tab:operator-ablation} is the Metal counterpart for \code{hash s=2}). Each row turns one operator off in its own build; the wing-frontier rows give $F_t$ that many best-first expansions in both VT and EE instead of each budget's default (VT~4 / EE~3 for \code{hash s=2}, VT~3 / EE~1 for \code{fast, s=6}). Time: sum of the 13 per-scene GPU ms, median of 5 interleaved rounds. Recall: 13-scene average. The full build gives both in absolute terms (ms, \%); every other row gives the change in time (\%) and in recall (points). Tier applies the Tier thresholds (Sec.~\ref{sec:method}) to the average critical recall (---: below Tier~3). \code{Invalid == 0} on every row.}
+  \label{tab:operator-ablation-cuda}
+  \small
+  \setlength{\tabcolsep}{3pt}
+  \begin{tabular}{@{}lrrrrrcrrrrrc@{}}
+    \toprule
+    & \multicolumn{6}{c}{\textbf{\code{hash s=2}}} & \multicolumn{6}{c}{\textbf{\code{fast, s=6}}} \\
+    \cmidrule(lr){2-7} \cmidrule(l){8-13}
+    & & \multicolumn{2}{c}{\textbf{Crit}} & \multicolumn{2}{c}{\textbf{Top-4}} & & & \multicolumn{2}{c}{\textbf{Crit}} & \multicolumn{2}{c}{\textbf{Top-4}} & \\
+    \cmidrule(lr){3-4} \cmidrule(lr){5-6} \cmidrule(lr){9-10} \cmidrule(lr){11-12}
+    \textbf{Operator turned off} & \textbf{Time} & \textbf{VT} & \textbf{EE} & \textbf{VT} & \textbf{EE} & \textbf{Tier} & \textbf{Time} & \textbf{VT} & \textbf{EE} & \textbf{VT} & \textbf{EE} & \textbf{Tier} \\
+    \midrule
+    None (full build) & 0.866\,ms & 99.95 & 99.90 & 99.77 & 99.57 & 2 & 0.721\,ms & 99.92 & 99.77 & 99.60 & 98.98 & 2 \\
+    \midrule
+    Temporal reuse $C_{t-1}$ & $+6.6\%$ & $-1.91$ & $-0.36$ & $-1.57$ & $-0.47$ & 3 & $+3.0\%$ & $-3.05$ & $-1.35$ & $-3.08$ & $-2.92$ & 3 \\
+    Reverse feedback $R_{t-1}$ & $-6.8\%$ & $-0.08$ & $-0.15$ & $-0.24$ & $-0.38$ & 2 & $-8.7\%$ & $-0.13$ & $-0.20$ & $-0.45$ & $-0.61$ & 2 \\
+    Graph-JFA $N_Q$ & $-11.7\%$ & $-0.05$ & $-0.16$ & $-0.18$ & $-0.66$ & 2 & $-6.6\%$ & $-0.44$ & $-0.14$ & $-0.76$ & $-0.91$ & 3 \\
+    $C_{t-1}$, $R_{t-1}$ and $N_Q$ & $-28.6\%$ & $-10.55$ & $-12.21$ & $-13.50$ & $-15.54$ & --- & $-35.8\%$ & $-25.01$ & $-26.62$ & $-26.55$ & $-29.77$ & --- \\
+    VT-derived EE & $-13.9\%$ & 0.00 & $-2.59$ & 0.00 & $-3.09$ & 3 & $-17.3\%$ & 0.00 & $-17.21$ & 0.00 & $-15.67$ & --- \\
+    GPU CFL gate & $-2.4\%$ & $-1.92$ & $-1.92$ & $-1.91$ & $-1.92$ & 3 & $-13.8\%$ & $-9.95$ & $-9.71$ & $-10.10$ & $-9.93$ & --- \\
+    Reservoir overflow & $-0.5\%$ & $-0.18$ & $-0.01$ & $-0.12$ & $-0.02$ & 2 & $-0.5\%$ & $-0.22$ & $-0.01$ & $-0.14$ & $-0.05$ & 2 \\
+    Wide-face filing & $-1.7\%$ & 0.00 & 0.00 & 0.00 & 0.00 & 2 & $-1.4\%$ & 0.00 & 0.00 & 0.00 & 0.00 & 2 \\
+    Crowded-bucket wide scan & $-0.4\%$ & 0.00 & 0.00 & 0.00 & $-0.02$ & 2 & \multicolumn{6}{c}{\emph{none in this budget}} \\
+    Morton re-index & $+2.6\%$ & 0.00 & $+0.01$ & 0.00 & 0.00 & 2 & $+2.5\%$ & 0.00 & 0.00 & 0.00 & 0.00 & 2 \\
+    \midrule
+    \multicolumn{13}{@{}l}{\emph{Wing-frontier depth of $F_t$ (expansions in VT and EE)}} \\
+    0 & $-13.5\%$ & $-3.13$ & $-0.51$ & $-3.66$ & $-1.17$ & 3 & $-10.3\%$ & $-8.52$ & $-1.91$ & $-9.54$ & $-2.03$ & --- \\
+    1 & $-8.7\%$ & $-1.02$ & $-0.33$ & $-1.61$ & $-0.80$ & 3 & $-4.3\%$ & $-2.32$ & $-0.43$ & $-3.22$ & $-0.72$ & 3 \\
+    2 & $-5.1\%$ & $-0.66$ & $-0.10$ & $-1.08$ & $-0.37$ & 3 & $+0.7\%$ & $-0.82$ & $-0.03$ & $-1.43$ & 0.00 & 3 \\
+    3 & $-1.4\%$ & $-0.01$ & 0.00 & $-0.04$ & 0.00 & 2 & $+5.0\%$ & 0.00 & $+0.10$ & 0.00 & $+0.43$ & 2 \\
+    4 & $+2.7\%$ & 0.00 & 0.00 & 0.00 & $+0.02$ & 2 & $+9.8\%$ & $+0.01$ & $+0.10$ & $+0.06$ & $+0.46$ & 2 \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\begin{table*}[tbp]
+  \centering
+  \caption{\textbf{Tesla~T4 timing for the CUDA operator ablation of Table~\ref{tab:operator-ablation-cuda}} (\code{bench/ablation/results/tesla-t4.md}). Sum of 13 scene GPU times, median over five interleaved rounds; changes are relative to the full build on the same T4 and preset. Both presets have \code{Invalid == 0} for every variant. Rows from Temporal reuse through Morton re-index disable the named component.}
+  \label{tab:operator-ablation-t4}
+  \small
+  \setlength{\tabcolsep}{5pt}
+  \begin{tabular}{@{}lrrrr@{}}
+    \toprule
+    & \multicolumn{2}{c}{\textbf{\code{hash s=2}}} & \multicolumn{2}{c}{\textbf{\code{fast, s=6}}} \\
+    \cmidrule(lr){2-3} \cmidrule(l){4-5}
+    \textbf{Variant} & \textbf{T4 ms} & \textbf{Change} & \textbf{T4 ms} & \textbf{Change} \\
+    \midrule
+    Full build & 4.2797 & --- & 3.2640 & --- \\
+    Temporal reuse & 4.5717 & $+6.8\%$ & 3.3410 & $+2.4\%$ \\
+    Reverse feedback & 3.6742 & $-14.1\%$ & 2.6446 & $-19.0\%$ \\
+    Graph-JFA & 3.5146 & $-17.9\%$ & 2.9492 & $-9.6\%$ \\
+    VT-derived EE & 3.1727 & $-25.9\%$ & 2.2858 & $-30.0\%$ \\
+    GPU CFL gate & 4.2322 & $-1.1\%$ & 2.8208 & $-13.6\%$ \\
+    Reservoir overflow & 4.2595 & $-0.5\%$ & 3.2436 & $-0.6\%$ \\
+    Wide-face filing & 4.2500 & $-0.7\%$ & 3.2344 & $-0.9\%$ \\
+    Crowded-bucket wide scan & 4.2601 & $-0.5\%$ & 3.2629 & $-0.0\%$ \\
+    Morton re-index & 4.4411 & $+3.8\%$ & 3.3966 & $+4.1\%$ \\
+    \midrule
+    Wing frontier 0 & 3.4064 & $-20.4\%$ & 2.8128 & $-13.8\%$ \\
+    Wing frontier 1 & 3.7935 & $-11.4\%$ & 3.1535 & $-3.4\%$ \\
+    Wing frontier 2 & 4.0523 & $-5.3\%$ & 3.4139 & $+4.6\%$ \\
+    Wing frontier 3 & 4.2399 & $-0.9\%$ & 3.6027 & $+10.4\%$ \\
+    Wing frontier 4 & 4.4209 & $+3.3\%$ & 3.7618 & $+15.3\%$ \\
+    No temporal, reverse or JFA & 2.5107 & $-41.3\%$ & 1.5252 & $-53.3\%$ \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\subsection{Additional Closed-Loop Results: NeDO \& Triangle Shapes}
+\label{sec:app-closed-loop}
+
+Tables~\ref{tab:nedo-closedloop} and~\ref{tab:vbd-shapes} provide the complete per-configuration crossing counts for the NeDO \emph{two-layers} scene and the four-mesh Newton VBD triangle-shape ablation discussed in Section~\ref{sec:closed-loop}.
+
+\begin{table*}[tbp]
+  \centering
+  \caption{NeDO two-layers closed loop (H100, 4{,}040 steps): independent runs with any cloth--cloth crossing,
+  the worst run's maximum crossing count, and median detector time per step. $^\dagger$One further run aborted after the cloth blew up.}
+  \label{tab:nedo-closedloop}
+  \small
+  \begin{tabular}{@{}lrrr@{}}
+    \toprule
+    \textbf{Detector (slots)} & \textbf{Runs crossing} & \textbf{Worst} & \textbf{ms/step} \\
+    \midrule
+    NeDO grid (all pairs) & 0 / 60 & 0 & --- \\
+    BVH8 exact (16) & 0 / 60 & 0 & 0.52 \\
+    \STNC{} (8) & 5 / 60 & 13 & 0.42 \\
+    \STNC{} (4) & 19 / 20 & 1716 & 0.22 \\
+    BVH8 exact (4) & 18 / 19$^\dagger$ & 1190 & --- \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\begin{table*}[tbp]
+  \centering
+  \caption{\textbf{Triangle shape in the Newton VBD closed loop (NVIDIA~A10, about 32{,}000 vertices).} Crumple (120 frames): runs with any penetration out of all runs, with the worst run's peak count in parentheses. Twist (800 frames): the peak count of the worse of two runs (one for Newton). $r/h$ is the search radius over each sheet's own mean edge length at rest. In the native Newton sliver crumple the sum of excess row entries sampled at frame ends was 7{,}877. The A10 log omits row capacity. The eight-slot \STNCMeshlet{} row was rerun at commit \code{5d8340f}, after the duplicate-pair fix.}
+  \label{tab:vbd-shapes}
+  \small
+  \begin{tabular}{@{}lrrrrrrrr@{}}
+    \toprule
+    & \multicolumn{4}{c}{\textbf{Crumple} ($r/h=1.2$)} & \multicolumn{4}{c}{\textbf{Twist} ($r/h=0.6$)} \\
+    \cmidrule(lr){2-5} \cmidrule(l){6-9}
+    \textbf{Detector (slots)} & \textbf{Right} & \textbf{Equilateral} & \textbf{Graded} & \textbf{Sliver} & \textbf{Right} & \textbf{Equilateral} & \textbf{Graded} & \textbf{Sliver} \\
+    \midrule
+    Newton (native) & 0 / 1 & 0 / 1 & 0 / 1 & 0 / 1 & 0 & 0 & 0 & 0 \\
+    BVH8 exact (16) & 0 / 8 & 0 / 8 & 0 / 8 & 8 / 8 (171) & 0 & 0 & 0 & 0 \\
+    \midrule
+    BVH8 exact (8) & 0 / 8 & 0 / 8 & 1 / 8 (4) & 8 / 8 (161) & 17 & 19 & 16 & 0 \\
+    \STNCHash{} (8) & 0 / 8 & 0 / 8 & 0 / 8 & 8 / 8 (313) & 19 & 3 & 30 & 0 \\
+    \STNCMeshlet{}, high recall (8) & 0 / 8 & 0 / 8 & 4 / 8 (30) & 8 / 8 (320) & 16 & 5 & 11 & 0 \\
+    \midrule
+    BVH8 exact (4) & 1 / 8 (4) & 0 / 8 & 0 / 8 & 8 / 8 (250) & 281 & 341 & 424 & 120 \\
+    \STNCHash{} (4) & 3 / 8 (10) & 1 / 8 (2) & 1 / 8 (12) & 8 / 8 (462) & 422 & 411 & 565 & 195 \\
+    \STNCMeshlet{}, high recall (4) & 6 / 8 (30) & 0 / 8 & 6 / 8 (54) & 8 / 8 (1184) & 351 & 391 & 571 & 199 \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\subsection{Additional Scaling Tables \& Multi-Stream Batching}
+\label{sec:app-scaling}
+
+Table~\ref{tab:kscaling} gives the exact crossover $K$ values and ratios plotted in Figure~\ref{fig:kscaling}.
+Figure~\ref{fig:multi-env} shows concurrent multi-stream batching of independent self-colliding shear worlds, and Table~\ref{tab:directed-vt} gives the full directed point-to-surface timing, VRAM, and single-step recall matrix across $W \in \{1, 32, 128, 1{,}024\}$ worlds in both sub-CFL and fast-shear regimes.
+
+\begin{table*}[tbp]
+  \centering
+  \caption{\textbf{Top-$K$ maintenance scaling (\code{bench/topk}) on Apple~M5 (Metal) and NVIDIA~Tesla~T4 (CUDA).} Crossover $K$: the smallest $K$ from which the best bitonic kernel beats the best scalar kernel (a/a2/b) at that and every larger $K$ (both of 2 passes $\times$ 7 interleaved rounds agree, gap $\ge 5\%$); ``vs (a)'' compares against the \code{StTop4} shape alone. ``Floor-eq.'': crossover of the 32-lane bitonic kernel alone after moving it onto the one-thread streaming floor, which removes its coalesced-read advantage (M5 only; on T4 the one-thread floor is not a lower bound). Cands./query: mean stream length. Rejected: share of candidates that never enter the $K=4$ list. Bitonic / scalar: best bitonic over best scalar; both ratios are ns per candidate at $K=64$. T4 replays every fourth \STNCHash{} query.}
+  \label{tab:kscaling}
+  \small
+  \setlength{\tabcolsep}{4pt}
+  \begin{tabular}{@{}lrrrrrrrrrrr@{}}
+    \toprule
+     & & & \multicolumn{3}{c}{\textbf{M5 crossover $K$}} & \multicolumn{2}{c}{\textbf{T4 crossover $K$}} & \multicolumn{2}{c}{\textbf{Bitonic / scalar}} & \multicolumn{2}{c}{\textbf{(a) / (a2)}} \\
+    \cmidrule(lr){4-6} \cmidrule(lr){7-8} \cmidrule(lr){9-10} \cmidrule(l){11-12}
+    \textbf{Workload} & \textbf{Cands./query} & \textbf{Rejected} & vs best & vs (a) & floor-eq. & vs best & vs (a) & M5 & T4 & M5 & T4 \\
+    \midrule
+    \STNCHash{} (VT queries) & 21.5 & 77\% & 64 & 16 & $>64$ & 4 & 4 & 0.67$\times$ & 0.49$\times$ & 49$\times$ & 11$\times$ \\
+    \STNCHash{} (EE queries) & 12.6 & 64\% & 32 & 16 & $>64$ & 32 & 32 & 0.63$\times$ & 0.70$\times$ & 39$\times$ & 11$\times$ \\
+    \STNCMeshlet{} (Top-$M$) & 138.8 & 95\% & 4 & 4 & 64 & 4 & 4 & 0.38$\times$ & 0.54$\times$ & 39$\times$ & 23$\times$ \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\begin{figure*}[tbp]
+  \centering
+  \includegraphics[width=\textwidth]{figures/multi_env.pdf}
+  \caption{\textbf{Concurrent collision queries on 1--256 worlds.} Up to eight CUDA streams process independent worlds of 2,048 or 8,192 vertices on an RTX PRO 6000 Blackwell. The top row shows batch time and the bottom row aggregate throughput. Source data are in \code{bench/multi\_env/results.csv}.}
+  \Description{Batch time grows with world count. Throughput rises fastest for the first few worlds. Hash leads at 2,048 vertices per world and meshlets lead at 8,192 vertices at the largest batch.}
+  \label{fig:multi-env}
+\end{figure*}
+
+\begin{table*}[tbp]
+  \centering
+  \caption{\textbf{Directed point-to-surface batching across 1--1,024 worlds (RTX~PRO~6000 Blackwell).} Target surface: $2{,}025$ vertices ($3{,}872$ triangles) queried by $6{,}400$ external probes ($r = 6$\,mm, 24 substeps; $41.1\%$ active under a $2r$-buffered coarse AABB mask). Median device-only GPU ms/step over five repeats; VRAM is detector-owned memory at $W=1{,}024$. Recall is single-step (averaged over steps 18--23, distinct tie-group matching over all Top-4 and $d < r/2$ critical slots) against an exact CPU spatial-hash oracle at $W=32$ in the sub-CFL regime (fast shear: $99.96$--$100.00\%$ critical, $99.95$--$100.00\%$ Top-4; zero illegal pairs across all directed rows). Raw logs are in \code{bench/directed\_vt/results/rtx\_pro\_6000.md}.}
+  \label{tab:directed-vt}
+  \small
+  \setlength{\tabcolsep}{4.5pt}
+  \begin{tabular}{@{}lrrrrrrrrr@{}}
+    \toprule
+    & \multicolumn{5}{c}{\textbf{Sub-CFL contact ($\approx 0.06r$/step)}} & \multicolumn{2}{c}{\textbf{Fast shear ($\approx 0.18r$/step)}} & \multicolumn{2}{c}{\textbf{Oracle ($W=32$)}} \\
+    \cmidrule(lr){2-6} \cmidrule(lr){7-8} \cmidrule(l){9-10}
+    \textbf{Configuration} & \textbf{1w} & \textbf{32w} & \textbf{128w} & \textbf{1024w} & \textbf{VRAM} & \textbf{128w} & \textbf{1024w} & \textbf{VT Crit} & \textbf{VT Top-4} \\
+    \midrule
+    General BVH8 (mega-mesh) & 0.057 & 0.399 & 1.005 & 6.838 & 879.5 & 1.014 & 6.873 & --- & --- \\
+    General \STNCMeshlet{} (mega-mesh) & 0.023 & 0.617 & 1.549 & 10.280 & 915.5 & 1.564 & 10.568 & --- & --- \\
+    \midrule
+    Directed BVH8 & 0.047 & 0.065 & 0.124 & 0.673 & 116.5 & 0.121 & 0.655 & 100.00\% & 100.00\% \\
+    Directed BVH8 + AABB mask & 0.048 & 0.065 & 0.120 & 0.651 & 158.5 & 0.117 & 0.633 & 100.00\% & 100.00\% \\
+    Directed \STNCMeshlet{} \code{s=6} & 0.030 & 0.040 & 0.086 & 0.680 & 350.5 & 0.106 & 0.717 & 100.00\% & 100.00\% \\
+    Directed \STNCMeshlet{} \code{high} & 0.030 & 0.048 & 0.098 & 0.736 & 350.5 & 0.114 & 0.858 & 100.00\% & 100.00\% \\
+    Directed \STNCMeshlet{} + AABB mask & 0.030 & 0.039 & 0.082 & 0.605 & 392.5 & 0.102 & 0.637 & 100.00\% & 100.00\% \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
+
+\subsection{Separate Self and External Body Caches}
+\label{sec:app-body-caches}
+
+Figure~\ref{fig:body-caches} details the split four-slot self/external cache policy evaluated in Section~\ref{sec:rigid-deformable} on the rolling sphere and compliant-pad pinch scenes.
+
+\begin{figure*}[tbp]
+  \centering
+  \includegraphics[width=\textwidth]{figures/body_caches.pdf}
+  \caption{\textbf{Which external contacts reach the solver?} CUDA \STNCMeshlet{}, standard preset.
+  (a) Critical external VT recall on the sphere, pooled over three 48-frame runs in the original order. Global $K=8$ covers more pairs overall.
+  (b) On the same 1,200-step pinch trajectory for each policy, the split covers 236,872 of 236,874 eligible pad samples and 168,842 of 172,692 block samples.
+  (c) Median peak slip in five independent closed-loop runs per grid and policy, on a log scale with markers offset horizontally. The dashed reference uses direct grid interpolation.}
+  \Description{The split raises sphere external Top-4 recall from 97.7 to 100 percent but reduces all-critical coverage from 89.5 to 68.4 percent. It restores both sampling directions and follows the analytic slip curve across five pad grids.}
+  \label{fig:body-caches}
+\end{figure*}
