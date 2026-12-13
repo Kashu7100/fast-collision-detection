@@ -3,6 +3,63 @@ import FastCollision
 @testable import fcd_bench
 
 final class OracleGeometryTests: XCTestCase {
+    func testNearCornerRankingsInEveryFaceOrder() {
+        typealias V = SIMD3<Float>
+        func check(_ p: V, _ near: [V], _ far: [V], _ expected: Float) {
+            func project(_ face: [V], _ order: [Int]) -> Float {
+                ExactCpuOracle.triDistSq(face[order[0]], face[order[1]], face[order[2]], p)
+            }
+            for order in [[0,1,2], [0,2,1], [1,2,0], [1,0,2], [2,0,1], [2,1,0]] {
+                let d = project(near, order)
+                XCTAssertEqual(d, expected, accuracy: expected.ulp)
+                XCTAssertLessThan(d, project(far, order))
+            }
+        }
+        // Rotated Crossing, frame 25. Expected squared distances were
+        // computed independently with rational barycentric coordinates.
+        // Vertex 4347, faces 863 and 861.
+        check(V(0.1144802198, 0.1892322004, -0.09474383295),
+              [V(0.1190956533, 0.19673343, -0.09811099619),
+               V(0.114473775, 0.1892377883, -0.09474060684),
+               V(0.1191993505, 0.1933102906, -0.09238934517)],
+              [V(0.1143688932, 0.192661956, -0.1004616618),
+               V(0.1097628847, 0.1851525754, -0.09709919989),
+               V(0.114473775, 0.1892377883, -0.09474060684)],
+              8.316729726797808e-11)
+        // Vertex 5864, faces 3847 and 3972.
+        check(V(0.0249590911, 0.03162544593, -0.0009860461578),
+              [V(0.02496474423, 0.03495388478, -0.006762376986),
+               V(0.02010398917, 0.02766512707, -0.003272539005),
+               V(0.02495629154, 0.0316278711, -0.0009846463799)],
+              [V(0.02010398917, 0.02766512707, -0.003272539005),
+               V(0.02010398917, 0.02433178946, 0.002500972711),
+               V(0.02495629154, 0.0316278711, -0.0009846463799)],
+              1.5678264499545413e-11)
+        // Vertex 7864, faces 7785 and 7786.
+        check(V(0.09994214028, -0.006005674601, 0.2159257233),
+              [V(0.09998782724, -0.002711899579, 0.2101293653),
+               V(0.09529488534, -0.01014599204, 0.2135353088),
+               V(0.09994176775, -0.006005354226, 0.2159259021)],
+              [V(0.09998782724, -0.002711899579, 0.2101293653),
+               V(0.09994176775, -0.006005354226, 0.2159259021),
+               V(0.104656525, 0.001409851015, 0.212509051)],
+              2.733805925438655e-13)
+    }
+
+    func testShearProjectionRoundsToStrictCutoff() {
+        // 32K shear, step 6. The exact projection is just outside the
+        // critical radius and rounds to the cutoff. Equality is excluded.
+        typealias V = SIMD3<Float>
+        let p = V(-0x1.04967ep-2, 0x1.fe703ap-12, 0x1.a52694p-3)
+        let f = [V(-0x1.05e4ep-2, 0x1.0c75dep-8, 0x1.9af33ep-3),
+                 V(-0x1.05e4ep-2, 0x1.0a5d9p-8, 0x1.a4a032p-3),
+                 V(-0x1.010e66p-2, 0x1.125636p-8, 0x1.9af33ep-3)]
+        for order in [[0,1,2], [0,2,1], [1,0,2], [1,2,0], [2,0,1], [2,1,0]] {
+            let d = ExactCpuOracle.triDistSq(f[order[0]], f[order[1]], f[order[2]], p)
+            XCTAssertEqual(d, Float(0x1.d7dbf4p-17))
+        }
+    }
+
     func testCollapsedTriangleInEveryCornerOrder() {
         for gap: Float in [0.001, 0.004] {
             let rest: [Float] = [0,0,0, 0,0.01,0, 0.02,0,0, 0.008,0,gap]

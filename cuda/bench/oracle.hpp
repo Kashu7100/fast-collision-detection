@@ -111,35 +111,21 @@ static inline V3 readV3(const std::vector<float>& pos, uint32_t i) {
     return {pos[o], pos[o + 1], pos[o + 2]};
 }
 
-static inline float triDistSq(V3 a, V3 b, V3 c, V3 p) {
-    if (a == b || b == c || c == a) {
-        return static_cast<float>(pointSegmentDistSq(toDouble(p), toDouble(a), toDouble(a == c ? b : c)));
+// Resolve the closest feature in double. In a tight fold, subtracting
+// float projections can move a face across the relative Top-K tie boundary.
+static inline float triDistSq(V3 a0, V3 b0, V3 c0, V3 p0) {
+    const D3 a = toDouble(a0), b = toDouble(b0), c = toDouble(c0), p = toDouble(p0);
+    const D3 ab = b - a, ac = c - a, ap = p - a;
+    const D3 n = cross(ab, ac);
+    const double n2 = lenSq(n);
+    if (n2 > 0 && dot(cross(ab, ap), n) >= 0 &&
+        dot(cross(c - b, p - b), n) >= 0 && dot(cross(a - c, p - c), n) >= 0) {
+        const double h = dot(n, ap);
+        return static_cast<float>(h * h / n2);
     }
-    const V3 ab = b - a, ac = c - a, ap = p - a;
-    const float d1 = dot(ab, ap), d2 = dot(ac, ap);
-    if (d1 <= 0.0f && d2 <= 0.0f) return lenSq(ap);
-    const V3 bp = p - b;
-    const float d3 = dot(ab, bp), d4 = dot(ac, bp);
-    if (d3 >= 0.0f && d4 <= d3) return lenSq(bp);
-    const float vc = d1 * d4 - d3 * d2;
-    if (vc <= 0.0f && d1 >= 0.0f && d3 <= 0.0f) {
-        return lenSq(ap - (d1 / (d1 - d3)) * ab);
-    }
-    const V3 cp = p - c;
-    const float d5 = dot(ab, cp), d6 = dot(ac, cp);
-    if (d6 >= 0.0f && d5 <= d6) return lenSq(cp);
-    const float vb = d5 * d2 - d1 * d6;
-    if (vb <= 0.0f && d2 >= 0.0f && d6 <= 0.0f) {
-        return lenSq(ap - (d2 / (d2 - d6)) * ac);
-    }
-    const float va = d3 * d6 - d5 * d4;
-    if (va <= 0.0f && (d4 - d3) >= 0.0f && (d5 - d6) >= 0.0f) {
-        const float w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
-        return lenSq(bp - w * (c - b));
-    }
-    const float denom = 1.0f / (va + vb + vc);
-    const V3 diff = ap - ab * (vb * denom) - ac * (vc * denom);
-    return lenSq(diff);
+    // Outside projections and degenerate faces attain the minimum on an edge.
+    return static_cast<float>(std::min({pointSegmentDistSq(p, a, b), pointSegmentDistSq(p, b, c),
+                                        pointSegmentDistSq(p, c, a)}));
 }
 
 static inline float edgeDistSq(V3 p1, V3 q1, V3 p2, V3 q2) {
