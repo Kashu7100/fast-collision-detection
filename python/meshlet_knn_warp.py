@@ -437,8 +437,11 @@ def ms_warp_reuse_vt_kernel(
                 nb = ms_select8(ring0.direct, k)
                 if nb < 0:
                     break
-                ns = vt_prev[old_phase, nb][0]
-                if ns >= 0:
+                nb_vt = vt_prev[old_phase, nb]
+                for m in range(4):
+                    ns = ms_select4(nb_vt, m)
+                    if ns < 0:
+                        break
                     ids, dists = ms_eval_tri(u0, u1, False, p, ring0, ring1, ns, positions, slot_faces, tri_lo, tri_hi, False, ids, dists)
         else:
             for k in range(2):
@@ -1005,8 +1008,11 @@ def ms_warp_reuse_vt_k8_kernel(
                 nb = ms_select8(ring0.direct, k)
                 if nb < 0:
                     break
-                ns = vt_prev[old_phase, nb][0]
-                if ns >= 0:
+                nb_vt = vt_prev[old_phase, nb]
+                for m in range(4):
+                    ns = ms_select8(nb_vt, m)
+                    if ns < 0:
+                        break
                     ids, dists = ms_eval_tri8(u0, u1, False, p, ring0, ring1, ns, positions, slot_faces, tri_lo, tri_hi, False, ids, dists)
         else:
             for k in range(2):
