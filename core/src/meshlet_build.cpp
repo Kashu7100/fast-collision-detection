@@ -443,15 +443,33 @@ FcdCoreMeshletData* fcd_core_meshlet_build(
         }
 
         // 4) Reorder edges spatially + identify long edges (> 2r)
-        std::vector<std::pair<uint64_t, uint32_t>> edgeSortKeys;
-        edgeSortKeys.reserve(e);
-        for (uint32_t oe = 0u; oe < e; ++oe) {
-            const uint32_t r0 = origToReordV[edges[static_cast<size_t>(oe) * 2u + 0u]];
-            const uint32_t r1 = origToReordV[edges[static_cast<size_t>(oe) * 2u + 1u]];
-            edgeSortKeys.push_back({ (static_cast<uint64_t>(std::min(r0, r1)) << 32) | static_cast<uint64_t>(std::max(r0, r1)), oe });
+        std::vector<uint32_t> edgeOrder;
+        if (high_recall == FCD_MESHLET_HIGH_RECALL_SPATIAL) {
+            // Keep both the queries and consecutive groups of 16 targets coherent.
+            // Edge IDs in the outputs and ownership tests stay in original order.
+            std::vector<Vec3f> centers(e);
+            std::vector<uint32_t> components(e);
+            for (uint32_t i = 0; i < e; ++i) {
+                const auto base = static_cast<size_t>(i) * 2u;
+                const auto& a = restP[edges[base]];
+                const auto& b = restP[edges[base + 1u]];
+                centers[i] = {0.5f * a.x + 0.5f * b.x, 0.5f * a.y + 0.5f * b.y, 0.5f * a.z + 0.5f * b.z};
+                components[i] = comp_ids[edges[base]];
+            }
+            edgeOrder = CollisionMesh::buildBvh8Order(centers, components, bvh8LevelsFor(e));
+        } else {
+            std::vector<std::pair<uint64_t, uint32_t>> edgeSortKeys;
+            edgeSortKeys.reserve(e);
+            for (uint32_t oe = 0u; oe < e; ++oe) {
+                const uint32_t r0 = origToReordV[edges[static_cast<size_t>(oe) * 2u + 0u]];
+                const uint32_t r1 = origToReordV[edges[static_cast<size_t>(oe) * 2u + 1u]];
+                edgeSortKeys.push_back({ (static_cast<uint64_t>(std::min(r0, r1)) << 32) | static_cast<uint64_t>(std::max(r0, r1)), oe });
+            }
+            std::sort(edgeSortKeys.begin(), edgeSortKeys.end(),
+                      [](const auto& a, const auto& b) { return a.first != b.first ? a.first < b.first : a.second < b.second; });
+            edgeOrder.reserve(e);
+            for (const auto& entry : edgeSortKeys) edgeOrder.push_back(entry.second);
         }
-        std::sort(edgeSortKeys.begin(), edgeSortKeys.end(),
-                  [](const auto& a, const auto& b) { return a.first != b.first ? a.first < b.first : a.second < b.second; });
 
         std::vector<uint32_t> origToReordE(e, MS_INVALID_ID);
         auto& reordEdgeInfo = out->reordEdgeInfo;
@@ -465,7 +483,7 @@ FcdCoreMeshletData* fcd_core_meshlet_build(
         };
         std::vector<LongEdgeRec> longRecs;
         for (uint32_t re = 0u; re < e; ++re) {
-            const uint32_t origE = edgeSortKeys[re].second;
+            const uint32_t origE = edgeOrder[re];
             origToReordE[origE] = re;
             const uint32_t ov0 = edges[static_cast<size_t>(origE) * 2u + 0u];
             const uint32_t ov1 = edges[static_cast<size_t>(origE) * 2u + 1u];

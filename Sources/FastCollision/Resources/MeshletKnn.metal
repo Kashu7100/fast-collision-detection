@@ -21,6 +21,9 @@ constant float MS_FLT_MAX             = 3.402823466e+38f;
 constant float MS_HALF_MAX            = 65504.0f;          // largest finite half
 constant half  MS_HALF_MAX_H          = 65504.0h;
 constant float MS_FRAME_SWITCH_SQ     = 128.0f * 128.0f;   // box frame leaves world space once |anchor| >= 128r (in r^2)
+#ifndef MS_SPATIAL
+#define MS_SPATIAL 0
+#endif
 #ifndef MS_HIGH_RECALL
 #define MS_HIGH_RECALL 0
 #endif
@@ -56,6 +59,7 @@ struct MeshletParams {
     uint eeTg;
     uint preserveCounters;
     uint anchorRv;           // vertex whose current position anchors the FP16 box frame (#79)
+    uint checkRelativeMotion;
 };
 
 struct MeshletTriBox4 {
@@ -464,9 +468,19 @@ kernel void ms_gather_pos_cfl(
             float3 prevDisc = prevPos4[rv].xyz;
             float3 dpStep = p - prevStep;
             float3 dpCum  = p - prevDisc;
+            // If all displacements relative to one common anchor stay below
+            // r/8, any two points can close by at most r/4 since discovery.
+            // Keep the existing absolute motion and non-finite checks as well.
+            bool relative = false;
+            if (u.checkRelativeMotion != 0u) {
+                uint av = min(u.anchorRv, u.vertexCount - 1u);
+                float3 anchor = msGatherQueryPos(av, u.vertexCount, pos, reordToOrigV, virtSampleInfo);
+                float3 delta = dpCum - (anchor - prevPos4[av].xyz);
+                relative = dot(delta, delta) >= u.queryRadiusSq * (0.125f * 0.125f);
+            }
             // A non-finite position, in this frame or stored from an earlier one, also counts as fast.
             // The test reads exponent bits of loaded values, as fast math may treat computed ones as finite.
-            fast = (dot(dpStep, dpStep) > u.queryRadiusSq * MS_CFL_STEP_SCALE_SQ) ||
+            fast = relative || (dot(dpStep, dpStep) > u.queryRadiusSq * MS_CFL_STEP_SCALE_SQ) ||
                    (dot(dpCum, dpCum)   > u.queryRadiusSq * MS_CFL_CUM_SCALE_SQ) ||
                    msNonFinite3(p) || msNonFinite3(prevStep) || msNonFinite3(prevDisc);
         }
@@ -1516,6 +1530,59 @@ inline QueryEdge msLoadQueryEdge(uint re, uint origE, uint u0, uint u1, device c
     return { re, origE, u0, u1, p0, d1, min(p0, p1), max(p0, p1), aLenSq, (aLenSq > 1.0e-12f) ? (1.0f / aLenSq) : 0.0f };
 }
 
+inline float msPointSegSq(float3 point, float3 start, float3 end) {
+    float3 edge = end - start;
+    float3 fromStart = point - start;
+    float3 fromEnd = point - end;
+    if (fcd_dot(edge, fromStart) <= 0.0f) return fcd_dot(fromStart, fromStart);
+    if (fcd_dot(edge, fromEnd) >= 0.0f) return fcd_dot(fromEnd, fromEnd);
+    float3 area = fcd_cross(edge, fromStart);
+    return fcd_dot(area, area) / fcd_dot(edge, edge);
+}
+
+// In a tight fold the squared gap can be much smaller than the rounding
+// error from reconstructing the two closest points in world coordinates.
+inline float msNearEdgeDistSq(float3 a, float3 b, float3 c, float3 d) {
+    float3 u = b - a, v = d - c, gap = c - a;
+    float3 normal = fcd_cross(u, v);
+    float denom = fcd_dot(normal, normal);
+    // Anchor each line at the endpoint closer to its projected closest point.
+    if (fcd_dot(fcd_cross(gap, v), normal) > 0.5f * denom) {
+        float3 tmp = a; a = b; b = tmp;
+    }
+    if (fcd_dot(fcd_cross(gap, u), normal) > 0.5f * denom) {
+        float3 tmp = c; c = d; d = tmp;
+    }
+    u = b - a; v = d - c; gap = c - a;
+    normal = fcd_cross(u, v);
+    denom = fcd_dot(normal, normal);
+    float s = fcd_dot(fcd_cross(gap, v), normal), t = fcd_dot(fcd_cross(gap, u), normal);
+    if (denom > 1.0e-12f * fcd_dot(u, u) * fcd_dot(v, v) &&
+        s >= 0.0f && s <= denom && t >= 0.0f && t <= denom) {
+        float height = fcd_dot(gap, normal);
+        return height * height / denom;
+    }
+    const float acd = msPointSegSq(a, c, d);
+    const float bcd = msPointSegSq(b, c, d);
+    const float cab = msPointSegSq(c, a, b);
+    const float dab = msPointSegSq(d, a, b);
+    const float first = acd < bcd ? acd : bcd;
+    const float second = cab < dab ? cab : dab;
+    return first < second ? first : second;
+}
+
+inline float msRankDistSq(thread const QueryEdge& qe, device const float4* pos4, float3 q0, float3 q1) {
+    float3 d2 = q1 - q0;
+    float gap = fcd_edge_dist_sq_branchless(qe.p0, qe.d1, qe.aLenSq, qe.invA, q0, d2);
+#if MS_SPATIAL
+    // Re-evaluate very tight rankings using the original endpoints.
+    if (gap <= 1.0e-5f * max(qe.aLenSq, dot(d2,d2))) {
+        return msNearEdgeDistSq(qe.p0, pos4[qe.u1].xyz, q0, q1);
+    }
+#endif
+    return gap;
+}
+
 inline uint4 msConsumeRev(uint readRev, uint re, device uint4* eeRevIn, thread bool& hasRev) {
     if (readRev == 0u) { hasRev = false; return uint4(MS_INVALID_ID); }
     uint4 rev = eeRevIn[re];
@@ -1546,7 +1613,12 @@ inline void msReverifyOwnEdges(
         if (oe < edgeCount) {
             uint4 e = msEdgeInfo(reordEdgeInfo[oe]);
             float3 q0 = pos4[e.x].xyz;
-            ds[k] = fcd_edge_dist_sq_branchless(qe.p0, qe.d1, qe.aLenSq, qe.invA, q0, pos4[e.y].xyz - q0);
+            float3 q1 = pos4[e.y].xyz;
+#if MS_SPATIAL
+            // Cached edges bypass the refitted boxes, which reject invalid endpoints.
+            if (msNonFinite3(q0) || msNonFinite3(q1)) continue;
+#endif
+            ds[k] = msRankDistSq(qe, pos4, q0, q1);
         }
     }
     top = msPackOwn(own, ds, top.worst);
@@ -1562,7 +1634,7 @@ inline void msReverifyOwnEdges(
         if (oInfo.x >= vertexCount || oInfo.y >= vertexCount) continue;
         if (!msAcceptBody(qe.u0, oInfo.x, reordBodyIds)) continue;
         float3 q0 = pos4[oInfo.x].xyz;
-        float dist2 = fcd_edge_dist_sq_branchless(qe.p0, qe.d1, qe.aLenSq, qe.invA, q0, pos4[oInfo.y].xyz - q0);
+        float dist2 = msRankDistSq(qe, pos4, q0, pos4[oInfo.y].xyz);
         if (dist2 < thresh) msTop4Insert(top, packed, dist2);
     }
 #endif
@@ -1593,13 +1665,19 @@ inline void msTestEeCandT(
     float gap2 = fcd_box_dist_sq(qe.loP, qe.hiP, min(q0, q1), max(q0, q1));
     if (DO_REV_SCATTER && !isHi) {
         if (gap2 < revGateSq) {
+#if MS_SPATIAL
+            // Multiple queries can target the same reverse hint. The slot
+            // starts at MS_INVALID_ID, so the lowest index always wins.
+            atomic_fetch_min_explicit(&eeRevOut[oe * 4u + (revSlot & 3u)], qe.re, memory_order_relaxed);
+#else
             atomic_store_explicit(&eeRevOut[oe * 4u + (revSlot & 3u)], qe.re, memory_order_relaxed);
+#endif
         }
         return;
     }
     if (gap2 >= top.worst) return;
 
-    float dist2 = fcd_edge_dist_sq_branchless(qe.p0, qe.d1, qe.aLenSq, qe.invA, q0, q1 - q0);
+    float dist2 = msRankDistSq(qe, pos4, q0, q1);
     if (dist2 >= top.worst) return;
 
     bool isLoc = false;
@@ -1668,11 +1746,35 @@ inline void msTestEeCreaseQuad(
         if (oInfo.x == qe.u0 || oInfo.x == qe.u1 || oInfo.y == qe.u0 || oInfo.y == qe.u1) continue;
         float3 q0 = pos4[oInfo.x].xyz, q1 = pos4[oInfo.y].xyz;
         if (fcd_box_dist_sq(qe.loP, qe.hiP, min(q0, q1), max(q0, q1)) >= thresh) continue;
-        float dist2 = fcd_edge_dist_sq_branchless(qe.p0, qe.d1, qe.aLenSq, qe.invA, q0, q1 - q0);
+        float dist2 = msRankDistSq(qe, pos4, q0, q1);
         if (dist2 < thresh) {
             msTop4Insert(top, oe | MS_LOCAL_BIT, dist2);
             thresh = min(top.worst, MS_CREASE_R2);
         }
+    }
+}
+
+// During reuse, check a rotating neighbor's leading VT face.
+// Check its edges normally, without sending additional reverse hints.
+inline void msPullVtLeaders(
+    constant MeshletParams& u, thread const QueryEdge& qe, uint u0, uint u1,
+    uint origE, uint maxSlot, uint vt0x, uint vt1x,
+    device const uint4* vtTop4Slot, device const uint4* meshletFaceReordEdges4,
+    device const MeshletEdge* reordEdgeInfo, device const float4* pos4,
+    device const MeshletDirectNeighbors* reordVertAdj8, device const uint* reordBodyIds,
+    thread Top4& top
+) {
+    uint slot = u.stepIdx & 7u;
+    for (uint i = 0u; i < 2u; ++i) {
+        MeshletDirectNeighbors adj = reordVertAdj8[i == 0u ? u0 : u1];
+        uint nb = slot < 4u ? msLane4(uint4(adj.first), slot) : msLane4(uint4(adj.second), slot - 4u);
+        if (nb >= u.vertexCount || nb == u0 || nb == u1) continue;
+        uint f = vtTop4Slot[nb * MS_CAND_STRIDE4].x & MS_ID_MASK;
+        if (f >= maxSlot || f == vt0x || f == vt1x) continue;
+        uint4 fe = meshletFaceReordEdges4[f];
+        if (fe.w <= origE) continue;
+        msTestEeQuad(fe, 3u, qe, u.edgeCount, u.vertexCount, 0.0f, 0u, false,
+                     reordEdgeInfo, pos4, reordVertAdj8, nullptr, reordBodyIds, top);
     }
 }
 
@@ -2143,6 +2245,11 @@ kernel void ms_reuse_ee(
                                                 reordEdgeAdj4, nullptr, eeTop4In, reordEdgeInfo, pos4, reordVertAdj8, reordBodyIds, top);
 #endif
 
+#if MS_SPATIAL
+                msPullVtLeaders(u, qe, u0, u1, origE, maxSlot, vt0x, vt1x,
+                                vtTop4Slot, meshletFaceReordEdges4, reordEdgeInfo, pos4,
+                                reordVertAdj8, reordBodyIds, top);
+#endif
                 msTop4PromoteTop2(top);
                 if (simdN1 < u.edgeCount && (vCnt > 0u || top.worst == r2 || top.d0 < 0.72f * r2)) {
                     msTestEeCandT<false>(qe, simdN1, u.edgeCount, u.vertexCount, 0.0f, 0u,
@@ -2150,14 +2257,14 @@ kernel void ms_reuse_ee(
                 }
 #if MS_HIGH_RECALL
                 if (top.b0 != MS_INVALID_ID) {
-                    msExpandEdgeWings((vCnt > 0u) ? 4u : 2u, u.stepIdx, r2, revSlot,
+                    msExpandEdgeWings((MS_SPATIAL || vCnt > 0u) ? 4u : 2u, u.stepIdx, r2, revSlot,
                                       false, evenStep, false,
                                       qe, u.edgeCount, u.vertexCount, reordEdgeAdj4, reordEdgeAdjExtra4,
                                       reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, reordBodyIds, top);
                 }
 #else
                 if (vCnt > 0u || top.d0 < 0.72f * r2) {
-                    msExpandEdgeWings((vCnt > 0u) ? 4u : 2u, u.stepIdx, 0.0f, 0u,
+                    msExpandEdgeWings(vCnt > 0u ? 4u : 2u, u.stepIdx, 0.0f, 0u,
                                       false, false, false,
                                       qe, u.edgeCount, u.vertexCount, reordEdgeAdj4, nullptr,
                                       reordEdgeInfo, pos4, reordVertAdj8, nullptr, reordBodyIds, top);
@@ -2181,3 +2288,240 @@ kernel void ms_reuse_ee(
 
     msEmitEeTop4(doEmit, origE, lane, u.maxEePairs, top, reordEdgeInfo, pairCounts, eePair0, eePair1);
 }
+
+#if MS_SPATIAL
+// The four ID bounds are original edge IDs at the bottom and maxima one
+// level up. Zero is safe padding because the owner must have a smaller ID.
+struct MeshletEdgeQuad {
+    MeshletTriBox4 bounds;
+    uint4 maxID;
+};
+static_assert(sizeof(MeshletEdgeQuad) == 64, "MeshletEdgeQuad must be 64 bytes");
+
+inline MeshletEdgeQuad msEdgeQuad(half3 lo, half3 hi, uint id, uint lane) {
+    ushort base = ushort(lane & ~3u);
+    MeshletTriBox4 bounds = {
+        msShuffle4(lo.x, base), msShuffle4(lo.y, base), msShuffle4(lo.z, base),
+        msShuffle4(hi.x, base), msShuffle4(hi.y, base), msShuffle4(hi.z, base)
+    };
+    uint4 ids(id, simd_shuffle(id, base + 1), simd_shuffle(id, base + 2), simd_shuffle(id, base + 3));
+    return {bounds, ids};
+}
+
+// A block entry carries the maximum original ID of its 256 edges.
+// Keep the stride in sync with the private buffer allocated by MeshletKnn.
+struct MeshletEdgeBlock32 {
+    half minX[32], minY[32], minZ[32];
+    half maxX[32], maxY[32], maxZ[32];
+    uint maxID[32];
+};
+static_assert(sizeof(MeshletEdgeBlock32) == 512, "MeshletEdgeBlock32 must be 512 bytes");
+
+// One 256-thread group builds a complete block. Reduce the outward-rounded
+// edge bounds directly so the leaf and block enclose even the FP16 padding.
+kernel void ms_fit_edges(
+    constant MeshletParams& u [[buffer(0)]],
+    device const float4* pos4 [[buffer(1)]],
+    device const MeshletEdge* edges [[buffer(2)]],
+    device MeshletEdgeQuad* boxes [[buffer(3)]],
+    device MeshletEdgeQuad* leaves [[buffer(4)]],
+    device MeshletEdgeBlock32* blocks [[buffer(5)]],
+    uint re [[thread_position_in_grid]],
+    uint sg [[simdgroup_index_in_threadgroup]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    threadgroup half3 leafLo[16], leafHi[16];
+    threadgroup uint leafMax[16];
+    float4 frame = msFrame(u, pos4);
+    half3 lo(MS_HALF_MAX_H), hi(-MS_HALF_MAX_H);
+    uint id = 0u;
+    if (re < u.edgeCount) {
+        uint4 edge = msEdgeInfo(edges[re]);
+        float3 a = pos4[edge.x].xyz, b = pos4[edge.y].xyz;
+        if (!msNonFinite3(a) && !msNonFinite3(b)) {
+            lo = msRoundDownHalf3(msToFrameLo(min(a, b), frame));
+            hi = msRoundUpHalf3(msToFrameHi(max(a, b), frame));
+            id = edge.z;
+        }
+    }
+    MeshletEdgeQuad box = msEdgeQuad(lo, hi, id, lane);
+    if ((lane & 3u) == 0u) boxes[re >> 2u] = box;
+    #pragma unroll
+    for (uint d = 1u; d < 16u; d <<= 1u) {
+        lo = min(lo, simd_shuffle_xor(lo, d));
+        hi = max(hi, simd_shuffle_xor(hi, d));
+        id = max(id, simd_shuffle_xor(id, d));
+    }
+    if ((lane & 15u) == 0u) {
+        uint k = (re >> 4u) & 15u;
+        leafLo[k] = lo;
+        leafHi[k] = hi;
+        leafMax[k] = id;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (sg == 0u) {
+        uint k = lane & 15u, block = re >> 8u;
+        lo = leafLo[k];
+        hi = leafHi[k];
+        MeshletEdgeQuad leaf = msEdgeQuad(lo, hi, leafMax[k], lane);
+        if (lane < 16u && (lane & 3u) == 0u) leaves[block * 4u + (lane >> 2u)] = leaf;
+        lo = simd_min(lo);
+        hi = simd_max(hi);
+        uint maxID = simd_max(leafMax[k]);
+        if (lane == 0u) {
+            uint b = block >> 5u, i = block & 31u;
+            blocks[b].maxID[i] = maxID;
+            blocks[b].minX[i] = lo.x; blocks[b].minY[i] = lo.y; blocks[b].minZ[i] = lo.z;
+            blocks[b].maxX[i] = hi.x; blocks[b].maxY[i] = hi.y; blocks[b].maxZ[i] = hi.z;
+        }
+    }
+}
+
+inline uint msEdgeMask16(device const MeshletEdgeQuad* nodes, half3 lo, half3 hi, float worst, uint owner) {
+    // Same conservative distance slack as the triangle hierarchy.
+    half limit = half(worst * 1.005f + 1.0e-6f);
+    uint mask = 0u;
+    #pragma unroll
+    for (uint i = 0u; i < 4u; ++i) {
+        MeshletEdgeQuad q = nodes[i];
+        half4 d = msTriBoxDistSq4(q.bounds, lo, hi);
+        uint4 bits = select(uint4(0u), uint4(1u, 2u, 4u, 8u), (d <= limit) & (q.maxID > owner));
+        mask |= (bits.x | bits.y | bits.z | bits.w) << (4u * i);
+    }
+    return mask;
+}
+
+kernel void ms_direct_edges(
+    constant MeshletParams& u [[buffer(0)]],
+    device const float4* pos4 [[buffer(1)]],
+    device const MeshletEdge* edges [[buffer(2)]],
+    device const MeshletEdgeBlock32* blocks [[buffer(3)]],
+    device const uint4* prior [[buffer(4)]],
+    device const MeshletDirectNeighbors* adj [[buffer(5)]],
+    device uint4* winners [[buffer(6)]],
+    device const MeshletEdgeQuad* leaves [[buffer(7)]],
+    device const MeshletEdgeQuad* boxes [[buffer(8)]],
+    device atomic_uint* pairCounts [[buffer(9)]],
+    device uint* eePair0 [[buffer(10)]],
+    device uint* eePair1 [[buffer(11)]],
+    device uint4* revIn [[buffer(12)]],
+#if MS_BODY_FILTER != 0
+    device const uint* reordBodyIds [[buffer(13)]],
+#endif
+    uint re [[thread_position_in_grid]],
+    uint lane [[thread_index_in_simdgroup]]
+) {
+    if (u.edgeCount == 0u || u.vertexCount == 0u) return;
+#if MS_BODY_FILTER == 0
+    device const uint* reordBodyIds = nullptr;
+#endif
+    // Keep the partial last SIMD group in all ballots.
+    uint4 info = msEdgeInfo(edges[min(re, u.edgeCount - 1u)]);
+    QueryEdge qe = msLoadQueryEdge(re, info.z, info.x, info.y, pos4);
+    bool active = re < u.edgeCount && !msNonFinite3(qe.p0) && !msNonFinite3(pos4[qe.u1].xyz);
+    if (re < u.edgeCount) {
+        revIn[re] = uint4(MS_INVALID_ID);
+        if (!active) winners[re] = uint4(MS_INVALID_ID);
+    }
+    if (!simd_any(active)) return;
+
+    // Recompute distances at this pose before pruning. Ownership, topology
+    // and body membership of a cached pair are fixed for the detector.
+    Top4 top = msInitTop4(u.queryRadiusSq);
+    uint4 old = active ? prior[re] : uint4(MS_INVALID_ID);
+    msReverifyOwnEdges(old, qe, u.edgeCount, u.vertexCount, edges, pos4, reordBodyIds, top);
+    uint4 checked = old & MS_ID_MASK;
+    uint4 checkedBits = uint4(1u) << (checked & 15u);
+    uint4 checkedLeaves = checked >> 4u;
+
+    float4 frame = msFrame(u, pos4);
+    half3 lo = msRoundDownHalf3(msToFrameLo(active ? qe.loP : frame.xyz, frame));
+    half3 hi = msRoundUpHalf3(msToFrameHi(active ? qe.hiP : frame.xyz, frame));
+    half3 qlo = simd_min(active ? lo : half3(MS_HALF_MAX_H));
+    half3 qhi = simd_max(active ? hi : half3(-MS_HALF_MAX_H));
+    // A whole SIMD group can reject a block when it is too far from the
+    // union of the queries, or all of its original IDs are too small.
+    uint minOwner = simd_min(info.z);
+    half groupLimit = half(simd_max(top.worst) * 1.005f + 1.0e-6f);
+    uint count = (u.edgeCount + 255u) >> 8u;
+    // Preserve ascending candidate order for equal distances.
+    for (uint b = 0u; b < (count + 31u) / 32u; ++b) {
+        half3 sl(0.0h), sh(0.0h);
+        uint maxID = 0u;
+        bool live = false;
+        if (b * 32u + lane < count) {
+            sl = half3(blocks[b].minX[lane], blocks[b].minY[lane], blocks[b].minZ[lane]);
+            sh = half3(blocks[b].maxX[lane], blocks[b].maxY[lane], blocks[b].maxZ[lane]);
+            maxID = blocks[b].maxID[lane];
+            half3 gap = max(max(sl - qhi, qlo - sh), half3(0.0h));
+            live = maxID > minOwner && dot(gap, gap) <= groupLimit;
+        }
+
+        // Broadcast each surviving block once. Give each query its own
+        // mask before fetching any leaves. All lanes participate, including
+        // the padding lanes that may hold bounds for a real block.
+        uint shared = uint(simd_vote::vote_t(simd_ballot(live)));
+        uint pending = 0u;
+        half limit = half(top.worst * 1.005f + 1.0e-6f);
+        while (shared != 0u) {
+            uint src = ctz(shared);
+            shared &= shared - 1u;
+            half3 gap = max(max(simd_shuffle(sl, src) - hi, lo - simd_shuffle(sh, src)), half3(0.0h));
+            uint highest = simd_shuffle(maxID, src);
+            if (highest > info.z && dot(gap, gap) <= limit) pending |= 1u << src;
+        }
+        if (!active) continue;
+
+        uint block = 0u, mask = 0u;
+        while ((pending | mask) != 0u) {
+            // Drain up to eight leaves in one distance loop. A batch may
+            // span blocks. Waiting to tighten top.worst only adds work.
+            uint leafIDs[8], hits[8];
+            uint pendingLeaves = 0u;
+            #pragma clang loop unroll(disable)
+            for (uint k = 0u; k < 8u && (pending | mask) != 0u; ++k) {
+                if (mask == 0u) {
+                    block = b * 32u + ctz(pending);
+                    pending &= pending - 1u;
+                    mask = msEdgeMask16(leaves + block * 4u, lo, hi, top.worst, info.z);
+                }
+                if (mask != 0u) {
+                    uint leaf = block * 16u + ctz(mask);
+                    mask &= mask - 1u;
+                    uint word = msEdgeMask16(boxes + leaf * 4u, lo, hi, top.worst, info.z);
+                    uint4 skip = select(uint4(0u), checkedBits, checkedLeaves == leaf);
+                    word &= ~(skip.x | skip.y | skip.z | skip.w);
+                    leafIDs[k] = leaf;
+                    hits[k] = word;
+                    if (word != 0u) pendingLeaves |= 1u << k;
+                }
+            }
+            while (pendingLeaves != 0u) {
+                uint k = ctz(pendingLeaves), word = hits[k];
+                uint other = leafIDs[k] * 16u + ctz(word);
+                hits[k] = word & (word - 1u);
+                if (hits[k] == 0u) pendingLeaves &= pendingLeaves - 1u;
+                uint4 edge = msEdgeInfo(edges[other]);
+                if (!msAcceptBody(info.x, edge.x, reordBodyIds)) continue;
+#if MS_BODY_FILTER != 2
+                if (any(edge.xyxy == info.xxyy)) continue;
+#endif
+                float d2 = msRankDistSq(qe, pos4, pos4[edge.x].xyz, pos4[edge.y].xyz);
+                if (!(d2 < top.worst)) continue;
+                bool local = false;
+#if MS_BODY_FILTER != 2
+                MeshletDirectNeighbors a = adj[info.x], c = adj[info.y];
+                MeshletFace x(edge.x), y(edge.y);
+                local = any((a.first == x) | (a.first == y) | (a.second == x) | (a.second == y) |
+                            (c.first == x) | (c.first == y) | (c.second == x) | (c.second == y));
+                if (local && d2 >= MS_CREASE_R2) continue;
+#endif
+                msTop4Insert(top, other | (local ? MS_LOCAL_BIT : 0u), d2);
+            }
+        }
+    }
+    msTop4PromoteBest(top);
+    if (active) winners[re] = uint4(top.b0, top.b1, top.b2, top.b3);
+    msEmitEeTop4(active, info.z, lane, u.maxEePairs, top, edges, pairCounts, eePair0, eePair1);
+}
+#endif

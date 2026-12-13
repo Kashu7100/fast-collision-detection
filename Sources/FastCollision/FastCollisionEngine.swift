@@ -41,6 +41,10 @@ public struct CollisionConfig {
     public var bvhTopK: Int
     /// Meshlet-kNN: false = Tier 3 fast default, true = Tier 2 high-recall (>= 99.5% EE crit).
     public var meshletHighRecall: Bool
+    /// Metal Meshlet K=4 only. Use high recall with direct edge discovery and
+    /// earlier refresh under relative motion. Requires additional GPU memory.
+    /// Ignored at K=8, which still follows meshletHighRecall.
+    public var meshletSpatialDiscovery: Bool
     /// ST-kNN: use reduced Tier-3 fast propagation budget (fewer neighbor/frontier probes for max speed).
     public var fastBudget: Bool
     /// ST-kNN: nearest candidates kept per query (4 or 8; default 4).
@@ -67,6 +71,7 @@ public struct CollisionConfig {
         bvhStride: Int = 1,
         bvhTopK: Int = 0,
         meshletHighRecall: Bool = false,
+        meshletSpatialDiscovery: Bool = false,
         fastBudget: Bool = false,
         stTopK: Int = 4,
         bodyFilter: CollisionBodyFilter = .all
@@ -79,6 +84,7 @@ public struct CollisionConfig {
         self.bvhStride = bvhStride
         self.bvhTopK = bvhTopK
         self.meshletHighRecall = meshletHighRecall
+        self.meshletSpatialDiscovery = meshletSpatialDiscovery
         self.fastBudget = fastBudget
         self.stTopK = stTopK
         self.bodyFilter = bodyFilter
@@ -821,13 +827,15 @@ public final class FastCollisionEngine {
     /// Edge samples and cluster extents are sized for the build radius, so a smaller radius rebuilds;
     /// a larger one restarts temporal reuse with a full discovery step.
     private func ensureMeshletKnn(queryRadius: Float) throws -> MeshletKnn {
-        let wantHigh = config.meshletHighRecall
-        if let existing = meshletKnn, queryRadius >= existing.builtRadius, existing.builtHighRecall == wantHigh {
+        let wantSpatial = config.meshletSpatialDiscovery && pipelines.stTopK == 4
+        let wantHigh = config.meshletHighRecall || wantSpatial
+        if let existing = meshletKnn, queryRadius >= existing.builtRadius,
+           existing.builtHighRecall == wantHigh, existing.builtSpatial == wantSpatial {
             if queryRadius != existing.lastRadius { existing.reset() }
             return existing
         }
         let built = try MeshletKnn(
-            device: device, mesh: mesh, queryRadius: queryRadius, highRecall: wantHigh,
+            device: device, mesh: mesh, queryRadius: queryRadius, highRecall: wantHigh, spatial: wantSpatial,
             topK: pipelines.stTopK, bodyIds: bodyIds, bodyFilter: pipelines.bodyFilter
         )
         meshletKnn = built

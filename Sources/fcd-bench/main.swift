@@ -66,6 +66,11 @@ var algoSpecs: [(label: String, backend: CollisionBackend, hashStride: Int, bvhS
     ("meshlet-knn (s=6, high)", .meshletKnn, 1, 1, true,  false),
 ]
 if external { algoSpecs = [(externalLabel, .stKnn, 1, 1, false, false)] }
+// Keep every standard row and the default scoreboard unchanged.
+let spatialIndex = algoSpecs.count
+if !external && benchTopK == 4 && args.contains("--meshlet-spatial") {
+    algoSpecs.append(("meshlet-knn (s=6, spatial)", .meshletKnn, 1, 1, true, false))
+}
 var totals = algoSpecs.map { AlgoScore(label: $0.label) }
 var jsonScenes = [[String: Any]]()
 
@@ -92,6 +97,7 @@ for sc in scenarios {
             bvhStride: spec.bvhStride,
             bvhTopK: benchTopK > 4 ? benchTopK : 0,
             meshletHighRecall: spec.meshletHighRecall,
+            meshletSpatialDiscovery: aIdx == spatialIndex,
             fastBudget: spec.fastBudget,
             stTopK: benchTopK
         )
