@@ -43,6 +43,7 @@ public:
 
     void setBackend(FcdBackend backend);
     void reset();
+    int32_t setGroups(const uint32_t* queryGroupIds, const uint32_t* faceGroupIds);
 
     int32_t encodeDetect(
         const float* d_targetXyz,

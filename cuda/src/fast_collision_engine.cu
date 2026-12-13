@@ -1369,6 +1369,15 @@ FCD_API int32_t fcd_detect_directed_vt(
     return det->directed->detectRaw(target_xyz, query_xyz, query_radius, out_vt_q, out_vt_f, out_stats);
 }
 
+FCD_API int32_t fcd_set_directed_groups(
+    FcdDetector* det,
+    const uint32_t* query_group_ids,
+    const uint32_t* face_group_ids
+) {
+    if (!det || !det->directed) return -1;
+    return det->directed->setGroups(query_group_ids, face_group_ids);
+}
+
 FCD_API int32_t fcd_cuda_encode_detect(
     FcdDetector* det,
     const float* d_positions,

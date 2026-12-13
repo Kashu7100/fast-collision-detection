@@ -240,3 +240,12 @@ public func fcd_detect_directed_vt(
 ) -> Int32 {
     return -1
 }
+
+@_cdecl("fcd_set_directed_groups")
+public func fcd_set_directed_groups(
+    _ ptr: UnsafeMutableRawPointer?,
+    _ queryGroupIds: UnsafePointer<UInt32>?,
+    _ faceGroupIds: UnsafePointer<UInt32>?
+) -> Int32 {
+    return -1
+}

@@ -7,6 +7,7 @@ EXPORTS
     fcd_destroy
     fcd_set_backend
     fcd_set_fast_budget
+    fcd_set_directed_groups
     fcd_reset
     fcd_get_pair_capacity
     fcd_get_found_counts
