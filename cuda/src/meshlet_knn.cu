@@ -2108,32 +2108,13 @@ __global__ void MS_EE_LB ms_reuse_ee_kernel(
                     return slot >= maxSlot || (!EE_BOTH_SIDES && __ldg(meshletFaceReordEdges4 + slot).w <= origE);
                 };
                 skip = noTargets(vt0y) && noTargets(vt1y);
-                if constexpr (HIGH_RECALL) {
-                    if (skip) {
-                        const uint32_t vt0Third = (evenStep ? rawVt0.z : rawVt0.w) & MS_ID_MASK;
-                        const uint32_t vt1Third = (evenStep ? rawVt1.z : rawVt1.w) & MS_ID_MASK;
-                        skip = noTargets(vt0Third) && noTargets(vt1Third);
-                    }
-                } else {
-                    if (skip) {
-                        const uint32_t vt0z = rawVt0.z & MS_ID_MASK, vt0w = rawVt0.w & MS_ID_MASK;
-                        const uint32_t vt1z = rawVt1.z & MS_ID_MASK, vt1w = rawVt1.w & MS_ID_MASK;
-                        skip = noTargets(vt0z) && noTargets(vt0w) && noTargets(vt1z) && noTargets(vt1w);
-                    }
+                if (skip) {
+                    const uint32_t vt0z = rawVt0.z & MS_ID_MASK, vt0w = rawVt0.w & MS_ID_MASK;
+                    const uint32_t vt1z = rawVt1.z & MS_ID_MASK, vt1w = rawVt1.w & MS_ID_MASK;
+                    skip = noTargets(vt0z) && noTargets(vt0w) && noTargets(vt1z) && noTargets(vt1w);
                 }
             }
             if (skip) {
-                if constexpr (HIGH_RECALL) {
-                    if (vt0x < maxSlot || vt1x < maxSlot) {
-                        const QueryEdge qe = msLoadQueryEdge(re, origE, u0, u1, pos4, curStep, !HIGH_RECALL);
-                        const uint32_t revSlot = ((re * 2654435761u) + curStep) & 3u;
-                        MS_EE_UNROLL
-                        for (uint32_t si = 0u; si < 2u; ++si) {
-                            const uint32_t fx = (si == 0u) ? vt0x : ((vt1x != vt0x) ? vt1x : MS_INVALID_ID);
-                            if (fx < maxSlot) msTestEeQuad(__ldg(meshletFaceReordEdges4 + fx), 3u, qe, u.edgeCount, u.vertexCount, u.queryRadiusSq, revSlot + si, true, reordEdgeInfo, pos4, reordVertAdj8, eeRevOut, top);
-                        }
-                    }
-                }
                 eeTop4Out[re * MS_CAND_STRIDE4] = make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID);
 #if FCD_ST_KNN_SLOTS == 8
                 eeTop4Out[re * 2u + 1u] = make_uint4(MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID, MS_INVALID_ID);
@@ -2163,16 +2144,10 @@ __global__ void MS_EE_LB ms_reuse_ee_kernel(
                         if (sv >= u.totalQueryCount) break;
                         raw = __ldg(vtTop4Slot + sv * MS_CAND_STRIDE4);
                     }
-                    // Fast reuse consumes all four cached faces, including virtual samples.
-                    // Preserve high-recall's rotating third endpoint face and top-2 virtual faces.
-                    constexpr uint32_t MAX_FJ = HIGH_RECALL ? 3u : 4u;
-                    const uint32_t fLim = (HIGH_RECALL && qi < 2u) ? 3u : 2u;
-                    MS_EE_UNROLL
-                    for (uint32_t fj = 0u; fj < MAX_FJ; ++fj) {
-                        if constexpr (HIGH_RECALL) { if (fj >= fLim) break; }
-                        const uint32_t fSlot = (HIGH_RECALL
-                            ? ((fj == 0u) ? raw.x : ((fj == 1u) ? raw.y : (evenStep ? raw.z : raw.w)))
-                            : msLane4(raw, fj)) & MS_ID_MASK;
+                    // Consume all four cached endpoint faces (and top-2 virtual faces in high-recall).
+                    const uint32_t fLim = (HIGH_RECALL && qi >= 2u) ? 2u : 4u;
+                    for (uint32_t fj = 0u; fj < fLim; ++fj) {
+                        const uint32_t fSlot = msLane4(raw, fj) & MS_ID_MASK;
                         if (fSlot >= maxSlot) continue;
                         if (fSlot == prevF || (qi >= 1u && fSlot == vt0x) || (qi >= 2u && fSlot == vt1x)) continue;
                         prevF = fSlot;
