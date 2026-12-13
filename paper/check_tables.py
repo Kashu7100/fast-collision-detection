@@ -300,7 +300,11 @@ def directed_vt_scaling(tex):
 
 
 if __name__ == '__main__':
-    source = (PAPER / 'sections/06_evaluation.tex').read_text()
+    source = (
+        (PAPER / 'sections/06_evaluation.tex').read_text()
+        + '\n'
+        + (PAPER / 'sections/08_appendix.tex').read_text()
+    )
     shapes(source)
     sliver_capacity()
     scale(source)
