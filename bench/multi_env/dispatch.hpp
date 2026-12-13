@@ -145,6 +145,8 @@ struct Batch {
     std::vector<Graph> graphs;
     const unsigned worlds;
     std::vector<Event> fences;
+    // External kernels can advance device state without advancing host detector counters.
+    mutable bool externalSteps = false;
 
     Batch(const fcd::CollisionMesh& mesh, unsigned count, unsigned streams, bool shared, bool markGroups)
         : workers(streams), done(streams), worlds(count), fences(markGroups ? count : 0) {
@@ -171,6 +173,7 @@ struct Batch {
         // Every previous rollout has completed on the joined root stream.
         for (const auto& d : detectors)
             fcd_reset(d.get());
+        externalSteps = false;
     }
     static unsigned phase(const Frames& frames, unsigned w, unsigned offset) {
         return (w + offset) % (frames.size() - warm - steps + 1);
@@ -186,6 +189,7 @@ struct Batch {
     }
     // Exactly the same fork/join and per-world order during direct use and capture.
     void encode(bool mark = false, bool wait = false) const {
+        require(!externalSteps, "reset before direct encoding");
         if (workers.size() > 1) check(cudaEventRecord(start.e, root()));
         for (size_t i = 1; i < workers.size(); ++i)
             check(cudaStreamWaitEvent(workers[i].s, start.e, 0));
@@ -236,9 +240,10 @@ struct Batch {
     // 0 direct, 1 ordered graphs, 2 record only, 3 record and wait.
     // Only scheduled hash steps get fences. Other steps can still rebuild on motion.
     void submit(unsigned i, int mode) const {
-        if (mode == 1)
+        if (mode == 1) {
+            require(!externalSteps, "reset before replay");
             check(cudaGraphLaunch(graphs[i].exec, root()));
-        else if (mode >= 2 && (warm + i) % 2 == 0)
+        } else if (mode >= 2 && (warm + i) % 2 == 0)
             encode(true, mode == 3);
         else
             encode();

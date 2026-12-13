@@ -8,6 +8,8 @@ counters, temporal state and output arrays are always disjoint.
 
 See [moving-world dispatch scaling](scale.md) for a separate controlled comparison of direct submission and per-step graph replay.
 
+See [lockstep ST-kNN worlds](worlds.md) for a benchmark of 2D CUDA grids against the same dispatch controls.
+
 ## Reproduce
 
 From the repository root on a dedicated GPU with the CUDA toolkit and Python 3.9+:
