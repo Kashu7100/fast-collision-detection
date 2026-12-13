@@ -903,6 +903,77 @@ inline void msFlushCandList(
     device const uint* reordBodyIds,
     thread Top4& top, thread half& worstD2H
 ) {
+#if MS_TOP_K == 4
+    // Keep one query per lane. The shared list is stable until the caller's
+    // next barrier. Visit the near prefix, then the far suffix, in list order.
+    if (!active) return;
+    uint count = head + (MS_CAND_CAP - tail);
+    for (uint first = 0u; first < count; first += 32u) {
+        uint candidates = 0u;
+        uint end = min(first + 32u, count);
+        for (uint i = first; i < end; ++i) {
+            uint m = sCand[i < head ? i : tail + (i - head)];
+            uint blk = m >> 5u, sl = m & 31u;
+            half3 lo = half3(meshletBoxes32[blk].minX[sl], meshletBoxes32[blk].minY[sl], meshletBoxes32[blk].minZ[sl]);
+            half3 hi = half3(meshletBoxes32[blk].maxX[sl], meshletBoxes32[blk].maxY[sl], meshletBoxes32[blk].maxZ[sl]);
+            half3 d = max(max(lo - myHiH, myLoH - hi), half3(0.0h));
+            if (fma(d.x, d.x, fma(d.y, d.y, d.z * d.z)) <= worstD2H) candidates |= 1u << (i - first);
+        }
+        // Build at most eight face masks before doing exact tests. The bound
+        // only decreases during a batch, so delayed pruning can add work only.
+        while (candidates != 0u) {
+            uint words[8] = {}, bases[8] = {};
+            uint pending = 0u;
+            #pragma clang loop unroll(disable)
+            for (uint k = 0u; k < 8u && candidates != 0u; ++k) {
+                uint i = first + ctz(candidates);
+                candidates &= candidates - 1u;
+                uint m = sCand[i < head ? i : tail + (i - head)];
+                bool firstLocal = (myLoc.m0 & MS_ID_MASK) == m;
+                bool secondLocal = (myLoc.m1 & MS_ID_MASK) == m;
+                uint ring = firstLocal ? myLoc.ring0 : (secondLocal ? myLoc.ring1 : 0u);
+                uint faces = 0u;
+                #pragma unroll
+                for (uint g = 0u; g < 8u; ++g) {
+                    half4 d = msTriBoxDistSq4(triBoxes[m * 8u + g], myLoH, myHiH);
+                    bool4 local = (uint4(1u, 2u, 4u, 8u) & (ring >> (g * 4u))) != 0u;
+                    half4 limit = select(half4(worstD2H), half4(min(worstD2H, creaseH)), local);
+                    ushort4 bits = select(ushort4(0), ushort4(1, 2, 4, 8), d <= limit);
+                    faces |= uint(bits.x | bits.y | bits.z | bits.w) << (4u * g);
+                }
+                if (firstLocal) faces &= ~myLoc.inc0;
+                else if (secondLocal) faces &= ~myLoc.inc1;
+
+                // Previously verified slots must not displace another winner.
+                uint4 ids(top.b0, top.b1, top.b2, top.b3);
+                uint4 skip = select(uint4(0u), uint4(1u) << (ids & 31u), (ids >> 5u) == m);
+                faces &= ~(skip.x | skip.y | skip.z | skip.w);
+                words[k] = faces;
+                bases[k] = m * 32u;
+                if (faces != 0u) pending |= 1u << k;
+            }
+            while (pending != 0u) {
+                uint k = ctz(pending), word = words[k];
+                uint slot = bases[k] + ctz(word);
+                words[k] = word & (word - 1u);
+                if (words[k] == 0u) pending &= pending - 1u;
+
+                uint4 f = uint4(meshletFaceReordVerts[slot]);
+                if (!msAcceptBody(myU0, f.x, reordBodyIds)) continue;
+#if MS_BODY_FILTER != 2
+                if (any(f.xyz == myU0) || (isVirt && any(f.xyz == myU1))) continue;
+#endif
+                float d = fcd_tri_dist_sq_bounded_branchless(pos4[f.x].xyz, pos4[f.y].xyz, pos4[f.z].xyz, myP, top.worst);
+                if (!(d < top.worst)) continue;
+#if MS_BODY_FILTER != 2
+                if (d >= MS_CREASE_R2 && msIsLocalFace(isVirt, f.x, f.y, f.z, reordVertAdj8[myU0], myU1, reordVertAdj8)) continue;
+#endif
+                msTop4Insert(top, slot, d);
+            }
+            worstD2H = half(top.worst * 1.005f + 1.0e-6f);
+        }
+    }
+#else
     uint qLen = 0u;
     for (uint pass = 0u; pass < 2u; pass++) {
         uint lo = (pass == 0u) ? 0u : tail;
@@ -922,6 +993,7 @@ inline void msFlushCandList(
             simdgroup_barrier(mem_flags::mem_threadgroup);
         }
     }
+#endif
 }
 
 inline void msTagLocalSlot(
@@ -1031,7 +1103,9 @@ kernel void ms_query_vt(
 
     threadgroup uint sWork[MS_VT_SG_PER_TG][MS_CAND_CAP];
     threadgroup MsVtQueueScratch sQueue[MS_VT_SG_PER_TG];
+#if MS_TOP_K == 8
     atomic_store_explicit(&sQueue[sgId].ownerMask[lane], 0u, memory_order_relaxed);
+#endif
     uint prefixMask = (1u << lane) - 1u;
 
     uint2 span = clusterSpan[q];
