@@ -243,6 +243,61 @@ def directed_vt_scaling(tex):
         if snippet not in block:
             raise ValueError(f'Missing or stale scaling claim in 06_evaluation.tex: {snippet}')
 
+    top1_path = BENCH / 'directed_vt/results/scaling_rtx_pro_6000_top1.csv'
+    t1 = {}
+    with top1_path.open() as f:
+        for r in csv.DictReader(f):
+            t1[(r['method'], int(r['worlds']))] = {
+                'ms': float(r['batch_ms']),
+                'wps': float(r['world_steps_per_s']),
+                'hits': int(r['last_hits']),
+            }
+    top1_methods = (
+        'fcd_directed_bvh8_top1', 'fcd_directed_bvh8_top1_mask',
+        'fcd_directed_meshlet_top1', 'fcd_directed_meshlet_top1_mask',
+        'warp_bvh_packed', 'warp_bvh_packed_mask',
+    )
+    for w in worlds:
+        hits = {t1[(m, w)]['hits'] for m in top1_methods}
+        if len(hits) != 1:
+            raise ValueError(f'Top-1 hit mismatch at W={w}: {hits}')
+    b1m = t1[('fcd_directed_bvh8_top1_mask', 1024)]
+    b1u = t1[('fcd_directed_bvh8_top1', 1024)]
+    m1m = t1[('fcd_directed_meshlet_top1_mask', 1024)]
+    m1p = t1[('fcd_directed_meshlet_top1_mask', 256)]
+    pkm = t1[('warp_bvh_packed_mask', 1024)]
+    for snippet in (
+        f"${b1m['ms']:.3f}$\\,ms",
+        f"${b1m['wps']/1e6:.2f}\\text{{M}}$ world-steps/s",
+        f"${pkm['ms']/b1m['ms']:.2f}\\times$ faster than packed Warp Mesh BVH at ${pkm['ms']:.3f}$\\,ms",
+        f"${b1u['ms']:.3f}$\\,ms unmasked",
+        f"${m1m['ms']:.3f}$\\,ms",
+        f"${m1m['wps']/1e6:.2f}\\text{{M}}$ world-steps/s, peaking at ${m1p['wps']/1e6:.2f}\\text{{M}}$ at $W=256$",
+    ):
+        if snippet not in block:
+            raise ValueError(f'Missing or stale Top-1 scaling claim in 06_evaluation.tex: {snippet}')
+
+    top1_32k_path = BENCH / 'directed_vt/results/scaling_rtx_pro_6000_top1_32k.csv'
+    t32 = {}
+    with top1_32k_path.open() as f:
+        for r in csv.DictReader(f):
+            t32[(r['method'], int(r['worlds']))] = {
+                'ms': float(r['batch_ms']),
+                'wps': float(r['world_steps_per_s']),
+                'hits': int(r['last_hits']),
+            }
+    b32 = t32[('fcd_directed_bvh8_top1_mask', 1024)]
+    m32 = t32[('fcd_directed_meshlet_top1_mask', 1024)]
+    p32 = t32[('warp_bvh_packed_mask', 1024)]
+    h32 = t32[('warp_hashgrid_mask', 1024)]
+    for snippet in (
+        f"${p32['ms']:.3f}$\\,ms masked; ${h32['ms']:.3f}$\\,ms for HashGrid",
+        f"${p32['ms']/b32['ms']:.2f}\\times$ for exact \\code{{directed-bvh8}} (${b32['ms']:.3f}$\\,ms, ${b32['wps']/1e3:.1f}\\text{{k}}$ world-steps/s)",
+        f"${p32['ms']/m32['ms']:.2f}\\times$ for \\code{{directed-meshlet}} (${m32['ms']:.3f}$\\,ms, ${m32['wps']/1e3:.1f}\\text{{k}}$ world-steps/s; ${h32['ms']/m32['ms']:.1f}\\times$ vs.\\ HashGrid)",
+    ):
+        if snippet not in block:
+            raise ValueError(f'Missing or stale 32K Top-1 scaling claim in 06_evaluation.tex: {snippet}')
+
 
 if __name__ == '__main__':
     source = (PAPER / 'sections/06_evaluation.tex').read_text()
