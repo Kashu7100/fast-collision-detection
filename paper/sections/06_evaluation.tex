@@ -760,10 +760,11 @@ The ablations isolate each operator's role: \code{init-only} retains $99.2$--$99
 Removing reverse hints ($R_{t-1}$) lowers \emph{32K Colliding Clusters} critical recall from $99.82\%$ to $86.71\%$ on M5 ($99.85\% \to 92.87\%$ on A6000).
 
 Table~\ref{tab:particles} (bottom) sweeps local packing density $\bar{d}(r) \in [2.0, 29.7]$ against $K \in \{4,8,16,32\}$ on 32{,}768 moving 3D particles (\code{octant s=4}).
-Three regimes emerge cleanly across both GPUs:
-(i)~\emph{Non-saturated} ($K \ge \bar{d}(r)$): critical recall holds at $99.6$--$99.95\%$;
-(ii)~\emph{3D $K$-saturation} ($\bar{d}(r) > K$): even exact Top-$K$ search saturates near $K/\bar{d}(r)$ all-pairs coverage ($13.5\%$ at $\bar{d}=29.7, K=4$), while scaling $K$ to $16$--$32$ restores $97.0$--$98.4\%$ critical recall at $1.38$--$2.49\times$ speedup over exact grid hash; and
-(iii)~\emph{Sub-percolation} ($\bar{d}=2.0 < \bar{d}_c \approx 4.5$): isolated pairs lack 2-hop paths between hash steps, limiting single-step outer-shell Top-$K$ recall to $88.7\%$ while 3-step critical recall stays at $99.6$--$99.7\%$.
+For a directed all-neighbor list with per-particle degree $d_i$, the exact fixed-$K$ capacity fraction is $\sum_i \min(K, d_i) / \sum_i d_i$ (the ratio $K/\bar{d}(r)$ is only an upper bound and does not by itself determine critical recall, since individual particles saturate whenever $d_i > K$).
+Across the measured rows on both GPUs:
+(i)~for $\bar{d}(r) \le 11.4$ with $K \ge \bar{d}(r)$, critical recall stays at $99.62$--$99.95\%$;
+(ii)~in the sparse $\bar{d}(r)=2.0$ cloud, most particles have only 1--2 in-radius neighbors, leaving few 2-hop cache-graph paths between hash steps and holding single-step outer-shell Top-$K$ recall at $88.6$--$88.8\%$ while 3-step critical recall remains $99.62$--$99.69\%$; and
+(iii)~at higher densities ($\bar{d}(r) \in \{18.8, 29.7\}$), per-query saturation dominates small $K$ (at $\bar{d}=29.7, K=4$, exact $K$-cap all-pairs coverage falls to $13.5\%$ and critical recall to $76.05$--$76.09\%$), whereas raising $K$ to $16$ or $32$ restores $97.03$--$98.42\%$ critical recall at $1.38$--$2.49\times$ speedup over exact grid hash (even at $\bar{d}=29.7, K=32$, where $K > \bar{d}$ on average, tail queries with $d_i > 32$ keep exact $K$-cap all-pairs coverage at $94.3\%$ and critical recall at $98.29$--$98.42\%$).
 
 \begin{table*}[t]
   \centering
@@ -783,13 +784,13 @@ Three regimes emerge cleanly across both GPUs:
     \midrule
     \textbf{Density $\times K$ Sweep (32K Box, \code{octant s=4})} & \textbf{Actual $\bar{d}(r)$} & \textbf{$K$} & \textbf{M5 Spd.} & \textbf{A6000 Spd.} & \textbf{Crit ($<0.5r$)} & \textbf{All (Exact $K$)} & \textbf{All (\STNC{})} \\
     \midrule
-    Sub-percolation ($\bar{d} < \bar{d}_c$) & 2.0 & 4 & 2.54$\times$ & 2.76$\times$ & 99.62--99.68\% & 96.1--96.3\% & 85.5--85.6\% \\
+    Sparse cloud (few 2-hop paths) & 2.0 & 4 & 2.54$\times$ & 2.76$\times$ & 99.62--99.68\% & 96.1--96.3\% & 85.5--85.6\% \\
     Matched budget ($K \approx \bar{d}$) & 7.6 & 8 & 1.45$\times$ & 1.63$\times$ & 99.88--99.89\% & 87.2--87.5\% & 84.1--84.3\% \\
     Headroom ($K > \bar{d}$) & 11.4 & 16 & 1.49$\times$ & 1.60$\times$ & 99.78\% & 98.1--98.3\% & 90.9--91.4\% \\
     Saturated ($K \ll \bar{d}$) & 18.8 & 4 & 2.97$\times$ & 3.19$\times$ & 88.24--88.49\% & 21.3\% & 21.2--21.3\% \\
     Heavy saturation ($K \ll \bar{d}$) & 29.7 & 4 & 4.03$\times$ & 4.04$\times$ & 76.05--76.09\% & 13.5\% & 13.4--13.5\% \\
-    Mitigated by scaling $K$ & 29.7 & 16 & 2.41$\times$ & 2.49$\times$ & 97.03--97.04\% & 53.6\% & 52.6--53.1\% \\
-    Mitigated by scaling $K$ & 29.7 & 32 & 1.76$\times$ & 1.38$\times$ & 98.29--98.42\% & 94.3\% & 79.5--80.9\% \\
+    Dense cloud, raised $K$ & 29.7 & 16 & 2.41$\times$ & 2.49$\times$ & 97.03--97.04\% & 53.6\% & 52.6--53.1\% \\
+    Dense cloud, tail $d_i > K$ & 29.7 & 32 & 1.76$\times$ & 1.38$\times$ & 98.29--98.42\% & 94.3\% & 79.5--80.9\% \\
     \bottomrule
   \end{tabular}
 \end{table*}
