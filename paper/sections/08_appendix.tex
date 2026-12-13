@@ -10,7 +10,7 @@ This appendix collects the full per-configuration tables and secondary plots sum
 
 Table~\ref{tab:newton} gives the full A100-PCIE-40GB breakdown comparing all seven native CUDA configurations against stock Newton/Warp (commit \code{9bde7fb}, refit and rebuild, default 16/32 slots and overflow-free 201/351 slots) graded by the frozen CPU oracle on Suite~v3.
 
-\begin{table*}[t]
+\begin{table*}[tbp]
   \centering
   \caption{\textbf{Newton/Warp and our CUDA configurations on Suite~v3 (13 scenes), NVIDIA~A100-PCIE-40GB, contributor-measured.} Sum of per-scene GPU ms, median of 3 repeats; recall averaged over the 13 scenes in \%. Newton slots: VT per vertex / directed EE per edge; 16/32 is Newton's default. Overflow: dropped VT / directed EE entries summed over all steps, with the number of scenes that overflow in parentheses. Bloat in parentheses excludes \emph{8K Fast Flick}. \code{Invalid == 0} on every row.}
   \label{tab:newton}
@@ -42,7 +42,7 @@ Table~\ref{tab:newton} gives the full A100-PCIE-40GB breakdown comparing all sev
 Figure~\ref{fig:contact-audit} contrasts aggregate and nonstructural EE Top-4 recall on \emph{12K Irregular Sleeve}.
 Tables~\ref{tab:wing_ablation}, \ref{tab:operator-ablation}, and~\ref{tab:operator-ablation-cuda} report the full Wing-Lemma expansion sweep on RTX~5080 and the complete 17-configuration Metal (Apple~M3 and M5) and CUDA (RTX~5080, \code{hash s=2} and \code{fast, s=6}) operator ablations summarized in Table~\ref{tab:ablation-summary}.
 
-\begin{figure}[t]
+\begin{figure}[tbp]
   \centering
   \includegraphics[width=\columnwidth]{figures/contact_audit.pdf}
   \caption{\textbf{Aggregate recall can hide missed neighbors.}
@@ -51,7 +51,7 @@ Tables~\ref{tab:wing_ablation}, \ref{tab:operator-ablation}, and~\ref{tab:operat
   \label{fig:contact-audit}
 \end{figure}
 
-\begin{table}[t]
+\begin{table}[tbp]
   \centering
   \caption{\textbf{Wing-Lemma ablation (\STNCHash{} \code{s=2}, 12-scene Suite~v3, RTX~5080).} Three expansions reduce misses on young EE targets (age 1--3 substeps) by 74\% ($31{,}801 \to 8{,}335$) relative to rotating probes.}
   \label{tab:wing_ablation}
@@ -69,7 +69,7 @@ Tables~\ref{tab:wing_ablation}, \ref{tab:operator-ablation}, and~\ref{tab:operat
   \end{tabular}
 \end{table}
 
-\begin{table*}[t]
+\begin{table*}[tbp]
   \centering
   \caption{\textbf{Unified \STNCHash{} operator ablation on Suite~v3 (13 scenes, $K=4$, Apple~M3 and Apple~M5, contributor-measured; \code{bench/ablation}).} Summed per-scene median GPU time over 5 interleaved single-encoder rounds on M3 and 7 rounds on M5, with 13-scene mean 3-substep oracle recall (M3 shown; M5 agrees within $0.08$\,pp across all 17 rows, full CSV in \code{bench/ablation/results/m5}). ``Worst scene'' reports $\min(\text{VT Crit}, \text{EE Crit})$ across the 13 scenes. \code{Invalid == 0} and mean bloat $0.10$--$0.30\times$ on every row.}
   \label{tab:operator-ablation}
@@ -103,7 +103,7 @@ Tables~\ref{tab:wing_ablation}, \ref{tab:operator-ablation}, and~\ref{tab:operat
   \end{tabular}
 \end{table*}
 
-\begin{table*}[t]
+\begin{table*}[tbp]
   \centering
   \caption{\textbf{CUDA \STNCHash{} operator ablation on Suite~v3 (13 scenes), RTX~5080, contributor-measured} (\code{bench/ablation/run\_ablation\_cuda.sh}; Table~\ref{tab:operator-ablation} is the Metal counterpart for \code{hash s=2}). Each row turns one operator off in its own build; the wing-frontier rows give $F_t$ that many best-first expansions in both VT and EE instead of each budget's default (VT~4 / EE~3 for \code{hash s=2}, VT~3 / EE~1 for \code{fast, s=6}). Time: sum of the 13 per-scene GPU ms, median of 5 interleaved rounds. Recall: 13-scene average. The full build gives both in absolute terms (ms, \%); every other row gives the change in time (\%) and in recall (points). Tier applies the Tier thresholds (Sec.~\ref{sec:method}) to the average critical recall (---: below Tier~3). \code{Invalid == 0} on every row.}
   \label{tab:operator-ablation-cuda}
@@ -145,13 +145,13 @@ Tables~\ref{tab:wing_ablation}, \ref{tab:operator-ablation}, and~\ref{tab:operat
 
 Tables~\ref{tab:nedo-closedloop} and~\ref{tab:vbd-shapes} provide the complete per-configuration crossing counts for the NeDO \emph{two-layers} scene and the four-mesh Newton VBD triangle-shape ablation discussed in Section~\ref{sec:closed-loop}.
 
-\begin{table}[t]
+\begin{table*}[tbp]
   \centering
   \caption{NeDO two-layers closed loop (H100, 4{,}040 steps): independent runs with any cloth--cloth crossing,
   the worst run's maximum crossing count, and median detector time per step. $^\dagger$One further run aborted after the cloth blew up.}
   \label{tab:nedo-closedloop}
   \small
-  \begin{tabular*}{\columnwidth}{@{\extracolsep{\fill}}lrrr@{}}
+  \begin{tabular}{@{}lrrr@{}}
     \toprule
     \textbf{Detector (slots)} & \textbf{Runs crossing} & \textbf{Worst} & \textbf{ms/step} \\
     \midrule
@@ -161,10 +161,10 @@ Tables~\ref{tab:nedo-closedloop} and~\ref{tab:vbd-shapes} provide the complete p
     \STNC{} (4) & 19 / 20 & 1716 & 0.22 \\
     BVH8 exact (4) & 18 / 19$^\dagger$ & 1190 & --- \\
     \bottomrule
-  \end{tabular*}
-\end{table}
+  \end{tabular}
+\end{table*}
 
-\begin{table*}[t]
+\begin{table*}[tbp]
   \centering
   \caption{\textbf{Triangle shape in the Newton VBD closed loop (NVIDIA~A10, about 32{,}000 vertices).} Crumple (120 frames): runs with any penetration out of all runs, with the worst run's peak count in parentheses. Twist (800 frames): the peak count of the worse of two runs (one for Newton). $r/h$ is the search radius over each sheet's own mean edge length at rest. In the native Newton sliver crumple the sum of excess row entries sampled at frame ends was 7{,}877. The A10 log omits row capacity. The eight-slot \STNCMeshlet{} row was rerun at commit \code{5d8340f}, after the duplicate-pair fix.}
   \label{tab:vbd-shapes}
@@ -195,7 +195,7 @@ Tables~\ref{tab:nedo-closedloop} and~\ref{tab:vbd-shapes} provide the complete p
 Table~\ref{tab:kscaling} gives the exact crossover $K$ values and ratios plotted in Figure~\ref{fig:kscaling}.
 Figure~\ref{fig:multi-env} shows concurrent multi-stream batching of independent self-colliding shear worlds, and Table~\ref{tab:directed-vt} gives the full directed point-to-surface timing, VRAM, and single-step recall matrix across $W \in \{1, 32, 128, 1{,}024\}$ worlds in both sub-CFL and fast-shear regimes.
 
-\begin{table*}[t]
+\begin{table*}[tbp]
   \centering
   \caption{\textbf{Top-$K$ maintenance scaling (\code{bench/topk}) on Apple~M5 (Metal) and NVIDIA~Tesla~T4 (CUDA).} Crossover $K$: the smallest $K$ from which the best bitonic kernel beats the best scalar kernel (a/a2/b) at that and every larger $K$ (both of 2 passes $\times$ 7 interleaved rounds agree, gap $\ge 5\%$); ``vs (a)'' compares against the \code{StTop4} shape alone. ``Floor-eq.'': crossover of the 32-lane bitonic kernel alone after moving it onto the one-thread streaming floor, which removes its coalesced-read advantage (M5 only; on T4 the one-thread floor is not a lower bound). Cands./query: mean stream length. Rejected: share of candidates that never enter the $K=4$ list. Bitonic / scalar: best bitonic over best scalar; both ratios are ns per candidate at $K=64$. T4 replays every fourth \STNCHash{} query.}
   \label{tab:kscaling}
@@ -214,7 +214,7 @@ Figure~\ref{fig:multi-env} shows concurrent multi-stream batching of independent
   \end{tabular}
 \end{table*}
 
-\begin{figure*}[t]
+\begin{figure*}[tbp]
   \centering
   \includegraphics[width=\textwidth]{figures/multi_env.pdf}
   \caption{\textbf{Concurrent collision queries on 1--256 worlds.} Up to eight CUDA streams process independent worlds of 2,048 or 8,192 vertices on an RTX PRO 6000 Blackwell. The top row shows batch time and the bottom row aggregate throughput. Source data are in \code{bench/multi\_env/results.csv}.}
@@ -222,7 +222,7 @@ Figure~\ref{fig:multi-env} shows concurrent multi-stream batching of independent
   \label{fig:multi-env}
 \end{figure*}
 
-\begin{table*}[t]
+\begin{table*}[tbp]
   \centering
   \caption{\textbf{Directed point-to-surface batching across 1--1,024 worlds (RTX~PRO~6000 Blackwell).} Target surface: $2{,}025$ vertices ($3{,}872$ triangles) queried by $6{,}400$ external probes ($r = 6$\,mm, 24 substeps; $41.1\%$ active under a $2r$-buffered coarse AABB mask). Median device-only GPU ms/step over five repeats; VRAM is detector-owned memory at $W=1{,}024$. Recall is single-step (averaged over steps 18--23, distinct tie-group matching over all Top-4 and $d < r/2$ critical slots) against an exact CPU spatial-hash oracle at $W=32$ in the sub-CFL regime (fast shear: $99.96$--$100.00\%$ critical, $99.95$--$100.00\%$ Top-4; zero illegal pairs across all directed rows). Raw logs are in \code{bench/directed\_vt/results/rtx\_pro\_6000.md}.}
   \label{tab:directed-vt}
@@ -251,7 +251,7 @@ Figure~\ref{fig:multi-env} shows concurrent multi-stream batching of independent
 
 Figure~\ref{fig:body-caches} details the split four-slot self/external cache policy evaluated in Section~\ref{sec:rigid-deformable} on the rolling sphere and compliant-pad pinch scenes.
 
-\begin{figure*}[t]
+\begin{figure*}[tbp]
   \centering
   \includegraphics[width=\textwidth]{figures/body_caches.pdf}
   \caption{\textbf{Which external contacts reach the solver?} CUDA \STNCMeshlet{}, standard preset.
