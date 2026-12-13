@@ -12,6 +12,10 @@
 #include "fast_collision.h"
 #include "fast_collision_cuda.h"
 
+// Test hooks exported by FastCollisionCUDA when it is built with FCD_TEST_HOOKS.
+extern "C" void fcd_test_fail_grid_hash_alloc(int32_t enabled);
+extern "C" uint32_t fcd_test_grid_hash_buffer_count(const FcdDetector* det);
+
 namespace {
 
 int g_failures = 0;
@@ -1503,6 +1507,287 @@ void testMeshletK8UpperSlotVtToEeSeeding() {
     }
 }
 
+void testDirectedVtGroupExclusion() {
+    std::printf("[TEST] directed VT exclusion groups (multi-object BVH8 + Meshlet-kNN, pair-list + nearest)\n");
+    // Build 3 stacked subdivided square plates (groups 0, 1, 2) separated by a 4 mm gap
+    // along Z, and query ALL vertices of all 3 plates against the single concatenated
+    // 3-plate mesh across W = 3 worlds. Without group filtering, every query vertex sits
+    // at distance 0 from its own >= 2..6 incident triangles, crowding out cross-plate hits.
+    const int gridN = 4; // (gridN+1)^2 = 25 verts, 2*gridN^2 = 32 faces per plate
+    const uint32_t numBodies = 3u;
+    const uint32_t vertsPerBody = static_cast<uint32_t>((gridN + 1) * (gridN + 1));
+    const uint32_t facesPerBody = static_cast<uint32_t>(2 * gridN * gridN);
+    const uint32_t totalVerts = numBodies * vertsPerBody;
+    const uint32_t totalFaces = numBodies * facesPerBody;
+    const uint32_t W = 3u;
+    const float gap = 0.004f;
+    const float qR = 0.008f;
+
+    std::vector<float> restPos;
+    std::vector<uint32_t> faces;
+    std::vector<uint32_t> queryGroups;
+    std::vector<uint32_t> faceGroups;
+    for (uint32_t b = 0u; b < numBodies; ++b) {
+        const uint32_t vOff = b * vertsPerBody;
+        const float z = static_cast<float>(b) * gap;
+        for (int iy = 0; iy <= gridN; ++iy) {
+            for (int ix = 0; ix <= gridN; ++ix) {
+                restPos.push_back(static_cast<float>(ix) * 0.02f);
+                restPos.push_back(static_cast<float>(iy) * 0.02f);
+                restPos.push_back(z);
+                queryGroups.push_back(b);
+            }
+        }
+        for (int iy = 0; iy < gridN; ++iy) {
+            for (int ix = 0; ix < gridN; ++ix) {
+                const uint32_t v00 = vOff + static_cast<uint32_t>(iy * (gridN + 1) + ix);
+                const uint32_t v10 = v00 + 1u;
+                const uint32_t v01 = v00 + static_cast<uint32_t>(gridN + 1);
+                const uint32_t v11 = v01 + 1u;
+                faces.push_back(v00); faces.push_back(v10); faces.push_back(v11);
+                faceGroups.push_back(b);
+                faces.push_back(v00); faces.push_back(v11); faces.push_back(v01);
+                faceGroups.push_back(b);
+            }
+        }
+    }
+
+    // Replicate across W worlds with distinct world offsets and slight Z variation.
+    std::vector<float> allPos(static_cast<size_t>(W) * totalVerts * 3u);
+    for (uint32_t w = 0u; w < W; ++w) {
+        for (uint32_t v = 0u; v < totalVerts; ++v) {
+            allPos[(w * totalVerts + v) * 3u + 0u] = restPos[v * 3u + 0u] + static_cast<float>(w) * 10.0f;
+            allPos[(w * totalVerts + v) * 3u + 1u] = restPos[v * 3u + 1u];
+            allPos[(w * totalVerts + v) * 3u + 2u] = restPos[v * 3u + 2u];
+        }
+    }
+
+    // Reject non-directed handle.
+    {
+        FcdConfig regCfg{};
+        fcd_default_config(FCD_BACKEND_BVH8, qR, &regCfg);
+        FcdDetector* regDet = fcd_create(restPos.data(), totalVerts, faces.data(), totalFaces, &regCfg);
+        CHECK(regDet != nullptr, "fcd_create failed");
+        CHECK(fcd_set_directed_groups(regDet, queryGroups.data(), faceGroups.data()) != 0,
+              "fcd_set_directed_groups should fail on non-directed detector");
+        fcd_destroy(regDet);
+    }
+
+    const FcdBackend backends[2] = { FCD_BACKEND_BVH8, FCD_BACKEND_MESHLET_KNN };
+    const char* bNames[2] = { "bvh8", "meshlet" };
+
+    for (int bi = 0; bi < 2; ++bi) {
+        FcdConfig cfg{};
+        fcd_default_config(backends[bi], qR, &cfg);
+        FcdDetector* det = fcd_create_directed_vt(
+            restPos.data(), totalVerts, faces.data(), totalFaces,
+            restPos.data(), totalVerts, W, &cfg
+        );
+        CHECKF(det != nullptr, "fcd_create_directed_vt failed for %s", bNames[bi]);
+        if (!det) continue;
+
+        // Invalid argument checks: mismatched NULL / non-NULL must fail.
+        CHECKF(fcd_set_directed_groups(det, queryGroups.data(), nullptr) != 0,
+               "%s: mismatched NULL face_group_ids should fail", bNames[bi]);
+        CHECKF(fcd_set_directed_groups(det, nullptr, faceGroups.data()) != 0,
+               "%s: mismatched NULL query_group_ids should fail", bNames[bi]);
+
+        // Set exclusion groups.
+        CHECKF(fcd_set_directed_groups(det, queryGroups.data(), faceGroups.data()) == 0,
+               "%s: fcd_set_directed_groups failed", bNames[bi]);
+
+        uint32_t maxVt = 0u, maxEe = 0u;
+        fcd_get_pair_capacity(det, &maxVt, &maxEe);
+        std::vector<uint32_t> outQ(maxVt), outF(maxVt);
+
+        // Run 4 steps (exercising both discovery and temporal reuse on meshlet-knn)
+        // with tiny 0.2 mm lateral drift per step.
+        std::vector<float> stepPos = allPos;
+        for (int step = 0; step < 4; ++step) {
+            for (uint32_t w = 0u; w < W; ++w) {
+                for (uint32_t v = 0u; v < totalVerts; ++v) {
+                    const uint32_t b = queryGroups[v];
+                    stepPos[(w * totalVerts + v) * 3u + 0u] =
+                        allPos[(w * totalVerts + v) * 3u + 0u] + static_cast<float>(step * b) * 0.0002f;
+                }
+            }
+            FcdDetectStats st{};
+            CHECKF(fcd_detect_directed_vt(det, stepPos.data(), stepPos.data(), qR, outQ.data(), outF.data(), &st) == 0,
+                   "%s step %d: fcd_detect_directed_vt failed", bNames[bi], step);
+
+            uint32_t selfHits = 0u;
+            std::vector<uint8_t> hasCrossHit(static_cast<size_t>(W) * totalVerts, 0u);
+            for (uint32_t i = 0u; i < st.vt_count; ++i) {
+                const uint32_t ql = outQ[i] % totalVerts;
+                const uint32_t fl = outF[i] % totalFaces;
+                if (queryGroups[ql] == faceGroups[fl]) {
+                    ++selfHits;
+                } else {
+                    hasCrossHit[outQ[i]] = 1u;
+                }
+            }
+            uint32_t covered = 0u;
+            for (uint8_t h : hasCrossHit) covered += h;
+            CHECKF(selfHits == 0u, "%s step %d: expected 0 self-group pairs, got %u", bNames[bi], step, selfHits);
+            CHECKF(covered == W * totalVerts,
+                   "%s step %d: expected all %u queries to hit another group, got %u",
+                   bNames[bi], step, W * totalVerts, covered);
+        }
+
+        // Verify Top-1 nearest-face encoder also excludes self-group faces and hits adjacent plates.
+        float* dPos = nullptr;
+        int32_t* dFace = nullptr;
+        float* dDist2 = nullptr;
+        cudaStream_t stream = nullptr;
+        CHECK(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) == cudaSuccess, "cudaStreamCreateWithFlags failed");
+        CHECK(cudaMalloc(reinterpret_cast<void**>(&dPos), allPos.size() * sizeof(float)) == cudaSuccess, "cudaMalloc dPos failed");
+        CHECK(cudaMalloc(reinterpret_cast<void**>(&dFace), static_cast<size_t>(W) * totalVerts * sizeof(int32_t)) == cudaSuccess, "cudaMalloc dFace failed");
+        CHECK(cudaMalloc(reinterpret_cast<void**>(&dDist2), static_cast<size_t>(W) * totalVerts * sizeof(float)) == cudaSuccess, "cudaMalloc dDist2 failed");
+        CHECK(cudaMemcpy(dPos, allPos.data(), allPos.size() * sizeof(float), cudaMemcpyHostToDevice) == cudaSuccess, "cudaMemcpy failed");
+
+        CHECKF(fcd_cuda_encode_directed_vt_nearest(det, dPos, dPos, nullptr, qR, dFace, dDist2, stream) == 1,
+               "%s: fcd_cuda_encode_directed_vt_nearest failed", bNames[bi]);
+        CHECK(cudaStreamSynchronize(stream) == cudaSuccess, "cudaStreamSynchronize failed");
+
+        std::vector<int32_t> hFace(static_cast<size_t>(W) * totalVerts);
+        std::vector<float> hDist2(static_cast<size_t>(W) * totalVerts);
+        CHECK(cudaMemcpy(hFace.data(), dFace, hFace.size() * sizeof(int32_t), cudaMemcpyDeviceToHost) == cudaSuccess, "D2H face failed");
+        CHECK(cudaMemcpy(hDist2.data(), dDist2, hDist2.size() * sizeof(float), cudaMemcpyDeviceToHost) == cudaSuccess, "D2H dist2 failed");
+
+        uint32_t nearestSelf = 0u, nearestMiss = 0u, nearestBadDist = 0u;
+        const float expectedD2 = gap * gap;
+        for (uint32_t idx = 0u; idx < W * totalVerts; ++idx) {
+            const int32_t f = hFace[idx];
+            if (f < 0 || static_cast<uint32_t>(f) >= totalFaces) {
+                ++nearestMiss;
+            } else if (faceGroups[static_cast<uint32_t>(f)] == queryGroups[idx % totalVerts]) {
+                ++nearestSelf;
+            } else if (std::fabs(hDist2[idx] - expectedD2) > 1e-5f) {
+                ++nearestBadDist;
+            }
+        }
+        CHECKF(nearestSelf == 0u && nearestMiss == 0u && nearestBadDist == 0u,
+               "%s nearest: self=%u miss=%u badDist=%u", bNames[bi], nearestSelf, nearestMiss, nearestBadDist);
+
+        // Clearing groups (NULL, NULL) restores unfiltered behavior where d=0 self-faces win.
+        CHECKF(fcd_set_directed_groups(det, nullptr, nullptr) == 0,
+               "%s: clearing groups failed", bNames[bi]);
+        CHECKF(fcd_cuda_encode_directed_vt_nearest(det, dPos, dPos, nullptr, qR, dFace, dDist2, stream) == 1,
+               "%s: nearest after clear failed", bNames[bi]);
+        CHECK(cudaStreamSynchronize(stream) == cudaSuccess, "cudaStreamSynchronize failed");
+        CHECK(cudaMemcpy(hDist2.data(), dDist2, hDist2.size() * sizeof(float), cudaMemcpyDeviceToHost) == cudaSuccess, "D2H dist2 failed");
+        uint32_t zeroHits = 0u;
+        for (float d2 : hDist2) {
+            if (d2 < 1e-8f) ++zeroHits;
+        }
+        CHECKF(zeroHits == W * totalVerts,
+               "%s: after clearing groups, expected all %u queries at d2==0, got %u",
+               bNames[bi], W * totalVerts, zeroHits);
+
+        // CUDA Graph lifecycle test: capture with groups enabled -> replay -> update groups
+        // in-place (merge plates 0 and 1 into group 0 so plate 0 only sees plate 2 at 2*gap
+        // or misses, while plate 2 sees plate 1 at gap) -> replay without UAF -> clear with
+        // (NULL, NULL) -> replay without UAF (d2==0 self-hits return).
+        CHECKF(fcd_set_directed_groups(det, queryGroups.data(), faceGroups.data()) == 0,
+               "%s: re-enabling groups before graph capture failed", bNames[bi]);
+        cudaGraph_t graph = nullptr;
+        cudaGraphExec_t graphExec = nullptr;
+        CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal) == cudaSuccess, "begin capture failed");
+        CHECKF(fcd_cuda_encode_directed_vt_nearest(det, dPos, dPos, nullptr, qR, dFace, dDist2, stream) == 1,
+               "%s: encode during graph capture failed", bNames[bi]);
+        CHECK(cudaStreamEndCapture(stream, &graph) == cudaSuccess, "end capture failed");
+        CHECK(cudaGraphInstantiate(&graphExec, graph, 0) == cudaSuccess, "instantiate graph failed");
+
+        // 1) Replay with original groups (0, 1, 2): all queries hit adjacent plate at d2 == gap^2.
+        CHECK(cudaGraphLaunch(graphExec, stream) == cudaSuccess, "graph launch 1 failed");
+        CHECK(cudaStreamSynchronize(stream) == cudaSuccess, "sync 1 failed");
+        CHECK(cudaMemcpy(hDist2.data(), dDist2, hDist2.size() * sizeof(float), cudaMemcpyDeviceToHost) == cudaSuccess, "D2H 1 failed");
+        uint32_t bad1 = 0u;
+        for (float d2 : hDist2) {
+            if (std::fabs(d2 - expectedD2) > 1e-5f) ++bad1;
+        }
+        CHECKF(bad1 == 0u, "%s graph replay 1: %u queries had unexpected dist2", bNames[bi], bad1);
+
+        // 2) Update groups in-place (merge plates 0 and 1 into group 0; plate 2 stays group 2).
+        //    Plate 0's closest external plate is now plate 2 at distance 2*gap == qR (misses strict < qR).
+        std::vector<uint32_t> mergedQ = queryGroups;
+        std::vector<uint32_t> mergedF = faceGroups;
+        for (uint32_t& g : mergedQ) if (g == 1u) g = 0u;
+        for (uint32_t& g : mergedF) if (g == 1u) g = 0u;
+        CHECKF(fcd_set_directed_groups(det, mergedQ.data(), mergedF.data()) == 0,
+               "%s: in-place group update failed", bNames[bi]);
+        CHECK(cudaGraphLaunch(graphExec, stream) == cudaSuccess, "graph launch 2 failed");
+        CHECK(cudaStreamSynchronize(stream) == cudaSuccess, "sync 2 failed");
+        CHECK(cudaMemcpy(hFace.data(), dFace, hFace.size() * sizeof(int32_t), cudaMemcpyDeviceToHost) == cudaSuccess, "D2H 2 failed");
+        uint32_t bad2 = 0u;
+        for (uint32_t w = 0u; w < W; ++w) {
+            for (uint32_t v = 0u; v < vertsPerBody; ++v) {
+                // Plate 0 queries (group 0) must not hit plate 0 or plate 1 (also group 0).
+                const int32_t f = hFace[w * totalVerts + v];
+                if (f >= 0 && mergedF[static_cast<uint32_t>(f)] == 0u) ++bad2;
+            }
+        }
+        CHECKF(bad2 == 0u, "%s graph replay 2 (in-place update): %u stale self-group hits", bNames[bi], bad2);
+
+        // 3) Clear groups with (NULL, NULL) and replay the same graph: zero UAF, self-hits at d2==0 return.
+        CHECKF(fcd_set_directed_groups(det, nullptr, nullptr) == 0,
+               "%s: clear groups while graph alive failed", bNames[bi]);
+        CHECK(cudaGraphLaunch(graphExec, stream) == cudaSuccess, "graph launch 3 failed");
+        CHECK(cudaStreamSynchronize(stream) == cudaSuccess, "sync 3 failed");
+        CHECK(cudaMemcpy(hDist2.data(), dDist2, hDist2.size() * sizeof(float), cudaMemcpyDeviceToHost) == cudaSuccess, "D2H 3 failed");
+        uint32_t zeroHits3 = 0u;
+        for (float d2 : hDist2) {
+            if (d2 < 1e-8f) ++zeroHits3;
+        }
+        CHECKF(zeroHits3 == W * totalVerts,
+               "%s graph replay 3 (cleared): expected all %u queries at d2==0, got %u",
+               bNames[bi], W * totalVerts, zeroHits3);
+
+        cudaGraphExecDestroy(graphExec);
+        cudaGraphDestroy(graph);
+
+        cudaFree(dPos);
+        cudaFree(dFace);
+        cudaFree(dDist2);
+        cudaStreamDestroy(stream);
+        fcd_destroy(det);
+    }
+}
+
+// Make the grid-hash workspace allocation fail partway through on first selection, then
+// let the retry succeed. The failed attempt must not keep any of the partial workspace.
+void testGridHashAllocationRetry() {
+    std::printf("[test] grid-hash allocation retry after a failed allocation\n");
+    std::vector<float> pos;
+    std::vector<uint32_t> faces;
+    makeTwoSheets(128, 0.01f, 0.004f, pos, faces);
+    const uint32_t nv = static_cast<uint32_t>(pos.size() / 3);
+    const uint32_t nf = static_cast<uint32_t>(faces.size() / 3);
+    const float qR = 0.01f;
+    FcdConfig cfg{};
+    fcd_default_config(FCD_BACKEND_ST_KNN, qR, &cfg);
+    FcdDetectStats stats{};
+
+    // Selecting grid-hash on an ST-kNN detector allocates only the grid-hash workspace.
+    FcdDetector* det = fcd_create(pos.data(), nv, faces.data(), nf, &cfg);
+    CHECK(det != nullptr, "st-knn create failed");
+    if (!det) return;
+    CHECK(fcd_detect(det, pos.data(), qR, nullptr, nullptr, nullptr, nullptr, &stats) == 0, "st-knn detect failed");
+
+    fcd_test_fail_grid_hash_alloc(1);
+    fcd_set_backend(det, FCD_BACKEND_GRID_HASH);
+    CHECK(fcd_detect(det, pos.data(), qR, nullptr, nullptr, nullptr, nullptr, &stats) == -1,
+          "grid-hash detect should fail while the allocation fails");
+    fcd_test_fail_grid_hash_alloc(0);
+    const uint32_t kept = fcd_test_grid_hash_buffer_count(det);
+    CHECKF(kept == 0u, "failed grid-hash allocation kept %u buffers", kept);
+
+    CHECK(fcd_detect(det, pos.data(), qR, nullptr, nullptr, nullptr, nullptr, &stats) == 0,
+          "grid-hash detect failed after the allocation recovered");
+    CHECKF(stats.vt_count > 0u && stats.ee_count > 0u, "grid-hash retry found (%u, %u) pairs", stats.vt_count, stats.ee_count);
+    fcd_destroy(det);
+}
+
 } // namespace
 
 int main() {
@@ -1528,6 +1813,8 @@ int main() {
     testDirectedVtMultiWorldOracleAndFarOffset();
     testDirectedVtApproachingMaskAndSingleStepGraph();
     testDirectedVtRadiusShrinkAndGrow();
+    testDirectedVtGroupExclusion();
+    testGridHashAllocationRetry();
 
     if (g_failures == 0) {
         std::printf("ALL CUDA REGRESSION TESTS PASSED\n");

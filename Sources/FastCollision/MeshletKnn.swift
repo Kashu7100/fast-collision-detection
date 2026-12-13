@@ -160,7 +160,7 @@ final class MeshletKnn {
         let v = mesh.vertexCount, f = mesh.faceCount, e = mesh.edgeCount
         self.edgeCount = e
 
-        let direct = spatial && highRecall && topK == 4
+        let direct = spatial && highRecall && (topK == 4 || topK == 8)
         self.builtSpatial = direct
         let recallMode: Int32 = direct ? FCD_MESHLET_HIGH_RECALL_SPATIAL : (highRecall ? 1 : 0)
         let rawBuilt: OpaquePointer? = mesh.restPositions.withUnsafeBufferPointer { posBuf in

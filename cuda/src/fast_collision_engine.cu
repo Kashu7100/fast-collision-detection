@@ -29,6 +29,11 @@ static inline bool cudaOk(cudaError_t err) {
     return err == cudaSuccess;
 }
 
+#ifdef FCD_TEST_HOOKS
+// Set by fcd-test-cuda through fcd_test_fail_grid_hash_alloc.
+static bool g_failGridAlloc = false;
+#endif
+
 struct ScopedCudaDevice {
     int prevDevice = -1;
     bool switched = false;
@@ -464,25 +469,7 @@ public:
         deviceMesh.reset();
         releaseSt();
         releaseBvh();
-        cudaFree(d_gridFaceBoxes);
-        cudaFree(d_gridEdgeBoxes);
-        cudaFree(d_gridFaceCount);
-        cudaFree(d_gridEdgeCount);
-        cudaFree(d_gridFaceOffset);
-        cudaFree(d_gridEdgeOffset);
-        cudaFree(d_gridFaceCursor);
-        cudaFree(d_gridEdgeCursor);
-        cudaFree(d_gridFaceBlockSums);
-        cudaFree(d_gridEdgeBlockSums);
-        cudaFree(d_gridFaceSorted);
-        cudaFree(d_gridEdgeSorted);
-        cudaFree(d_gridOverflowCnt);
-        cudaFree(d_gridFaceOverflow);
-        cudaFree(d_gridEdgeOverflow);
-        cudaFree(d_gridVertOrder);
-        cudaFree(d_gridEdgeOrder);
-        cudaFree(d_gridPrevVt);
-        cudaFree(d_gridPrevEe);
+        releaseGrid();
         if (stream) cudaStreamDestroy(stream);
     }
 
@@ -542,6 +529,44 @@ public:
         release(d_bvh8EdgeScratchB);
         bvhReady = false;
     }
+
+    void releaseGrid() {
+        release(d_gridFaceBoxes);
+        release(d_gridEdgeBoxes);
+        release(d_gridFaceCount);
+        release(d_gridEdgeCount);
+        release(d_gridFaceOffset);
+        release(d_gridEdgeOffset);
+        release(d_gridFaceCursor);
+        release(d_gridEdgeCursor);
+        release(d_gridFaceBlockSums);
+        release(d_gridEdgeBlockSums);
+        release(d_gridFaceSorted);
+        release(d_gridEdgeSorted);
+        release(d_gridOverflowCnt);
+        release(d_gridFaceOverflow);
+        release(d_gridEdgeOverflow);
+        release(d_gridVertOrder);
+        release(d_gridEdgeOrder);
+        release(d_gridPrevVt);
+        release(d_gridPrevEe);
+        gridReady = false;
+    }
+
+#ifdef FCD_TEST_HOOKS
+    uint32_t gridBufferCount() const {
+        const void* buffers[] = {
+            d_gridFaceBoxes, d_gridEdgeBoxes, d_gridFaceCount, d_gridEdgeCount,
+            d_gridFaceOffset, d_gridEdgeOffset, d_gridFaceCursor, d_gridEdgeCursor,
+            d_gridFaceBlockSums, d_gridEdgeBlockSums, d_gridFaceSorted, d_gridEdgeSorted,
+            d_gridOverflowCnt, d_gridFaceOverflow, d_gridEdgeOverflow,
+            d_gridVertOrder, d_gridEdgeOrder, d_gridPrevVt, d_gridPrevEe,
+        };
+        uint32_t count = 0;
+        for (const void* p : buffers) count += (p != nullptr) ? 1u : 0u;
+        return count;
+    }
+#endif
 
     bool resetSt() {
         const size_t vtBytes = std::max<size_t>(1, static_cast<size_t>(mesh.vertexCount) * CAND_STRIDE) * sizeof(uint32_t);
@@ -740,12 +765,32 @@ public:
 
     bool ensureGridHash() {
         if (gridReady) return true;
+        try {
+            gridReady = initGrid();
+        } catch (const std::bad_alloc&) {
+            gridReady = false;
+        }
+        if (!gridReady) {
+            // Free a partial workspace so a retry starts clean, and clear the
+            // allocation error so the next launch check does not report it.
+            releaseGrid();
+            if (cudaPeekAtLastError() == cudaErrorMemoryAllocation) (void)cudaGetLastError();
+        }
+        return gridReady;
+    }
+
+    bool initGrid() {
         const uint32_t v = mesh.vertexCount;
         const uint32_t f = mesh.faceCount;
         const uint32_t e = mesh.edgeCount;
         const uint32_t gridBlocks = gridBuckets / 256u;
         gridFaceEntryCap = std::max<uint32_t>(f * 6u, 4096u);
         gridEdgeEntryCap = std::max<uint32_t>(e * 6u, 4096u);
+        size_t edgeSortedCount = gridEdgeEntryCap;
+#ifdef FCD_TEST_HOOKS
+        // An impossible request after the earlier buffers succeed.
+        if (g_failGridAlloc) edgeSortedCount = size_t(1) << 46;
+#endif
 
         d_gridFaceBoxes     = allocZeroDevice<GridFaceRec>(std::max<size_t>(1, f));
         d_gridEdgeBoxes     = allocZeroDevice<GridEdgeRec>(std::max<size_t>(1, e));
@@ -758,7 +803,7 @@ public:
         d_gridFaceBlockSums = allocZeroDevice<uint32_t>(std::max<size_t>(1, gridBlocks));
         d_gridEdgeBlockSums = allocZeroDevice<uint32_t>(std::max<size_t>(1, gridBlocks));
         d_gridFaceSorted    = allocZeroDevice<GridFaceRec>(gridFaceEntryCap);
-        d_gridEdgeSorted    = allocZeroDevice<GridEdgeRec>(gridEdgeEntryCap);
+        d_gridEdgeSorted    = allocZeroDevice<GridEdgeRec>(edgeSortedCount);
         d_gridOverflowCnt   = allocZeroDevice<uint32_t>(4);
         d_gridFaceOverflow  = allocZeroDevice<GridFaceRec>(std::max<size_t>(1, f));
         d_gridEdgeOverflow  = allocZeroDevice<GridEdgeRec>(std::max<size_t>(1, e));
@@ -824,9 +869,7 @@ public:
         }
         if (!cudaOk(cudaMemsetAsync(d_gridPrevVt, 0xFF, std::max<size_t>(1, v) * sizeof(uint4), stream))) return false;
         if (!cudaOk(cudaMemsetAsync(d_gridPrevEe, 0xFF, std::max<size_t>(1, e) * sizeof(uint4), stream))) return false;
-        if (!cudaOk(cudaStreamSynchronize(stream))) return false;
-        gridReady = true;
-        return true;
+        return cudaOk(cudaStreamSynchronize(stream));
     }
 
     void setBackend(FcdBackend backend) {
@@ -1369,6 +1412,15 @@ FCD_API int32_t fcd_detect_directed_vt(
     return det->directed->detectRaw(target_xyz, query_xyz, query_radius, out_vt_q, out_vt_f, out_stats);
 }
 
+FCD_API int32_t fcd_set_directed_groups(
+    FcdDetector* det,
+    const uint32_t* query_group_ids,
+    const uint32_t* face_group_ids
+) {
+    if (!det || !det->directed) return -1;
+    return det->directed->setGroups(query_group_ids, face_group_ids);
+}
+
 FCD_API int32_t fcd_cuda_encode_detect(
     FcdDetector* det,
     const float* d_positions,
@@ -1445,6 +1497,29 @@ FCD_API int32_t fcd_cuda_set_device(int32_t device_id) {
     return (cudaSetDevice(device_id) == cudaSuccess) ? 0 : -1;
 }
 
+#ifdef FCD_TEST_HOOKS
+// Test builds only; the .def file lists the public API alone.
+#if defined(_WIN32)
+#define FCD_TEST_API __declspec(dllexport)
+#else
+#define FCD_TEST_API FCD_API
+#endif
+
+// While enabled, grid-hash workspace allocation fails partway through.
+FCD_TEST_API void fcd_test_fail_grid_hash_alloc(int32_t enabled) {
+    fcd::g_failGridAlloc = (enabled != 0);
+}
+
+// Grid-hash workspace buffers the detector holds, without reading device-wide free memory.
+FCD_TEST_API uint32_t fcd_test_grid_hash_buffer_count(const FcdDetector* det) {
+    return (det && det->engine) ? det->engine->gridBufferCount() : 0u;
+}
+#endif
+
 } // extern "C"
 
 #endif // FCD_SPLIT
+
+#if defined(FCD_ENABLE_ST_WORLDS) && !defined(FCD_SPLIT)
+#include "st_worlds.cuh"
+#endif

@@ -672,6 +672,44 @@ static float cpuTriDistSq(const float* v, uint32_t i0, uint32_t i1, uint32_t i2,
     return triDistSq(a, b, c, Vec3{px, py, pz});
 }
 
+// Two parallel faces are in range of both queries. Group IDs are local to
+// each world, while the C API returns world-strided query and face indices.
+static bool checkDirectedGroups(FcdBackend backend) {
+    const float targets[] = {
+        0,0,0, 1,0,0, 0,1,0,  0,0,.003f, 1,0,.003f, 0,1,.003f,
+        2,0,0, 3,0,0, 2,1,0,  2,0,.003f, 3,0,.003f, 2,1,.003f
+    };
+    const uint32_t faces[] = {0, 1, 2, 3, 4, 5};
+    const float queries[] = {.2f,.2f,0, .3f,.3f,.003f, 2.2f,.2f,0, 2.3f,.3f,.003f};
+    const uint32_t groups[] = {7, 11}, swapped[] = {11, 7};
+    FcdConfig cfg{};
+    fcd_default_config(backend, 0.006f, &cfg);
+    FcdDetector* det = fcd_create_directed_vt(targets, 6, faces, 2, queries, 2, 2, &cfg);
+    if (!det) return false;
+
+    uint32_t capacity = 0, ee = 0;
+    fcd_get_pair_capacity(det, &capacity, &ee);
+    std::vector<uint32_t> q(capacity), f(capacity);
+    auto check = [&](const uint32_t* queryIds, const uint32_t* faceIds) {
+        if (fcd_set_directed_groups(det, queryIds, faceIds) != 0) return false;
+        FcdDetectStats stats{};
+        if (fcd_detect_directed_vt(det, targets, queries, 0.006f, q.data(), f.data(), &stats) != 0 ||
+            stats.vt_count != (queryIds ? 4u : 8u)) return false;
+        bool seen[4][4] = {};
+        for (uint32_t i = 0; i < stats.vt_count; ++i) {
+            if (q[i] >= 4 || f[i] >= 4 || q[i] / 2 != f[i] / 2 || seen[q[i]][f[i]]) return false;
+            if (queryIds && queryIds[q[i] % 2] == faceIds[f[i] % 2]) return false;
+            seen[q[i]][f[i]] = true;
+        }
+        return true;
+    };
+    const bool ok = fcd_set_directed_groups(det, groups, nullptr) != 0 &&
+                    fcd_set_directed_groups(det, nullptr, groups) != 0 &&
+                    check(groups, groups) && check(groups, swapped) && check(nullptr, nullptr);
+    fcd_destroy(det);
+    return ok;
+}
+
 static int runNearestRegressionTest() {
     const uint32_t gn = 9u, pn = 8u, W = 4u;
     const float L = 0.16f;
@@ -781,6 +819,10 @@ static int runNearestRegressionTest() {
     std::vector<float> sentinelD(W * qCount, -99.0f);
 
     for (int bi = 0; bi < 2; ++bi) {
+        if (!checkDirectedGroups(backends[bi])) {
+            std::fprintf(stderr, "[FAIL %s] fcd_set_directed_groups regression\n", bNames[bi]);
+            return 1;
+        }
         FcdConfig cfg{};
         fcd_default_config(backends[bi], 0.006f, &cfg);
         FcdDetector* det = fcd_create_directed_vt(tRest.data(), vCount, faces.data(), fCount, qRest.data(), qCount, W, &cfg);
@@ -842,7 +884,7 @@ static int runNearestRegressionTest() {
         fcd_destroy(det);
     }
 
-    std::printf("PASS: directed_vt_nearest Metal regression (bvh8 + meshlet: local IDs, mask/miss overwrite, NULL dist2, radius changes, multi-step replay)\n");
+    std::printf("PASS: directed_vt_nearest Metal regression (bvh8 + meshlet: local IDs, mask/miss overwrite, NULL dist2, radius changes, multi-step replay, exclusion groups)\n");
     return 0;
 }
 

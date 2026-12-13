@@ -1656,8 +1656,16 @@ inline void msReverifyOwnEdges(
         uint4 oInfo = msEdgeInfo(reordEdgeInfo[oe]);
         if (oInfo.x >= vertexCount || oInfo.y >= vertexCount) continue;
         if (!msAcceptBody(qe.u0, oInfo.x, reordBodyIds)) continue;
+#if MS_SPATIAL
+        float3 q0 = pos4[oInfo.x].xyz;
+        float3 q1 = pos4[oInfo.y].xyz;
+        // Cached edges bypass the refitted boxes, which reject invalid endpoints.
+        if (msNonFinite3(q0) || msNonFinite3(q1)) continue;
+        float dist2 = msRankDistSq(qe, pos4, q0, q1);
+#else
         float3 q0 = pos4[oInfo.x].xyz;
         float dist2 = msRankDistSq(qe, pos4, q0, pos4[oInfo.y].xyz);
+#endif
         if (dist2 < thresh) msTop4Insert(top, packed, dist2);
     }
 #endif
@@ -2353,7 +2361,11 @@ kernel void ms_reuse_ee(
                                 vtTop4Slot, meshletFaceReordEdges4, reordEdgeInfo, pos4,
                                 reordVertAdj8, reordBodyIds, top);
 #endif
+#if MS_SPATIAL && MS_TOP_K == 8
+                msTop4PromoteTop4(top);
+#else
                 msTop4PromoteTop2(top);
+#endif
                 if (simdN1 < u.edgeCount && (vCnt > 0u || top.worst == r2 || top.d0 < 0.72f * r2)) {
                     msTestEeCandT<false>(qe, simdN1, u.edgeCount, u.vertexCount, 0.0f, 0u,
                                          reordEdgeInfo, pos4, reordVertAdj8, nullptr, reordBodyIds, top);
@@ -2374,7 +2386,11 @@ kernel void ms_reuse_ee(
                 }
 #endif
 
+#if MS_SPATIAL && MS_TOP_K == 8
+                msTop4PromoteTop4(top);
+#else
                 msTop4PromoteBest(top);
+#endif
                 eeTop4Out[re * MS_CAND_STRIDE4] = uint4(top.b0, top.b1, top.b2, top.b3);
 #if MS_TOP_K == 8
                 eeTop4Out[re * 2u + 1u] = uint4(top.b4, top.b5, top.b6, top.b7);
@@ -2524,18 +2540,38 @@ kernel void ms_direct_edges(
     bool active = re < u.edgeCount && !msNonFinite3(qe.p0) && !msNonFinite3(pos4[qe.u1].xyz);
     if (re < u.edgeCount) {
         revIn[re] = uint4(MS_INVALID_ID);
+#if MS_TOP_K == 8
+        if (!active) {
+            winners[re * 2u] = uint4(MS_INVALID_ID);
+            winners[re * 2u + 1u] = uint4(MS_INVALID_ID);
+        }
+#else
         if (!active) winners[re] = uint4(MS_INVALID_ID);
+#endif
     }
     if (!simd_any(active)) return;
 
     // Recompute distances at this pose before pruning. Ownership, topology
     // and body membership of a cached pair are fixed for the detector.
     Top4 top = msInitTop4(u.queryRadiusSq);
+#if MS_TOP_K == 8
+    uint4 oldLo = active ? prior[re * 2u] : uint4(MS_INVALID_ID);
+    uint4 oldHi = (active && (oldLo.w & MS_ID_MASK) < u.edgeCount) ? prior[re * 2u + 1u] : uint4(MS_INVALID_ID);
+    msReverifyOwnEdges(oldLo, qe, u.edgeCount, u.vertexCount, edges, pos4, reordBodyIds, top);
+    msReverifyOwnEdges(oldHi, qe, u.edgeCount, u.vertexCount, edges, pos4, reordBodyIds, top);
+    uint4 checkedLo = oldLo & MS_ID_MASK;
+    uint4 checkedBitsLo = uint4(1u) << (checkedLo & 15u);
+    uint4 checkedLeavesLo = checkedLo >> 4u;
+    uint4 checkedHi = oldHi & MS_ID_MASK;
+    uint4 checkedBitsHi = uint4(1u) << (checkedHi & 15u);
+    uint4 checkedLeavesHi = checkedHi >> 4u;
+#else
     uint4 old = active ? prior[re] : uint4(MS_INVALID_ID);
     msReverifyOwnEdges(old, qe, u.edgeCount, u.vertexCount, edges, pos4, reordBodyIds, top);
     uint4 checked = old & MS_ID_MASK;
     uint4 checkedBits = uint4(1u) << (checked & 15u);
     uint4 checkedLeaves = checked >> 4u;
+#endif
 
     float4 frame = msFrame(u, pos4);
     half3 lo = msRoundDownHalf3(msToFrameLo(active ? qe.loP : frame.xyz, frame));
@@ -2592,7 +2628,12 @@ kernel void ms_direct_edges(
                     uint leaf = block * 16u + ctz(mask);
                     mask &= mask - 1u;
                     uint word = msEdgeMask16(boxes + leaf * 4u, lo, hi, top.worst, info.z);
+#if MS_TOP_K == 8
+                    uint4 skip = select(uint4(0u), checkedBitsLo, checkedLeavesLo == leaf)
+                               | select(uint4(0u), checkedBitsHi, checkedLeavesHi == leaf);
+#else
                     uint4 skip = select(uint4(0u), checkedBits, checkedLeaves == leaf);
+#endif
                     word &= ~(skip.x | skip.y | skip.z | skip.w);
                     leafIDs[k] = leaf;
                     hits[k] = word;
@@ -2623,8 +2664,16 @@ kernel void ms_direct_edges(
             }
         }
     }
+#if MS_TOP_K == 8
+    msTop4PromoteTop4(top);
+    if (active) {
+        winners[re * 2u] = uint4(top.b0, top.b1, top.b2, top.b3);
+        winners[re * 2u + 1u] = uint4(top.b4, top.b5, top.b6, top.b7);
+    }
+#else
     msTop4PromoteBest(top);
     if (active) winners[re] = uint4(top.b0, top.b1, top.b2, top.b3);
+#endif
     msEmitEeTop4(active, info.z, lane, u.maxEePairs, top, edges, pairCounts, eePair0, eePair1);
 }
 #endif

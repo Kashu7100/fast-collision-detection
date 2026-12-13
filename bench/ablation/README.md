@@ -19,7 +19,7 @@ bash bench/ablation/run_ablation_metal.sh --out bench/ablation/results/m3 --repe
 - `--repeats N` (default `3`): interleaved single-encoder rounds over all 17 operator configurations (alternating forward/reverse cyclic order per round).
 - `--exec-rounds M` (default `4`): interleaved stage-counter rounds over the 4 Metal execution/register variants.
 
-Committed Apple M3 outputs (`tables.md`, `operator_ablation.csv`, `stage_breakdown.csv`, `execution_models.csv`, `vt_lane_histogram.csv`, and `ablation_full.json`) live in [`results/m3/`](results/m3/).
+Committed Apple M3 (5 interleaved rounds) and reference Apple M5 (7 interleaved rounds) outputs (`tables.md`, `operator_ablation.csv`, `stage_breakdown.csv`, `execution_models.csv`, `vt_lane_histogram.csv`, and `ablation_full.json`) live in [`results/m3/`](results/m3/) and [`results/m5/`](results/m5/).
 
 ## Key findings (`Apple M3`, Suite v3 — 13 scenes)
 

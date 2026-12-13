@@ -416,6 +416,18 @@ public func fcd_detect_directed_vt(
     return 0
 }
 
+@_cdecl("fcd_set_directed_groups")
+public func fcd_set_directed_groups(
+    _ ptr: UnsafeMutableRawPointer?,
+    _ queryGroupIds: UnsafePointer<UInt32>?,
+    _ faceGroupIds: UnsafePointer<UInt32>?
+) -> Int32 {
+    guard let ptr = ptr else { return -1 }
+    let box = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue()
+    guard case .directed(let directed) = box.kind else { return -1 }
+    return directed.setGroupsRaw(queryGroupIds: queryGroupIds, faceGroupIds: faceGroupIds)
+}
+
 // ============================================================================
 // Apple Metal Zero-Copy & Extended Directed-VT C Entry Points
 // ============================================================================
@@ -444,18 +456,6 @@ public func fcd_metal_allocated_bytes(_ ptr: UnsafeRawPointer?) -> UInt64 {
     }
     guard let dev = MTLCreateSystemDefaultDevice() else { return 0 }
     return UInt64(dev.currentAllocatedSize)
-}
-
-@_cdecl("fcd_metal_set_directed_groups")
-public func fcd_metal_set_directed_groups(
-    _ ptr: UnsafeMutableRawPointer?,
-    _ queryGroupIds: UnsafePointer<UInt32>?,
-    _ faceGroupIds: UnsafePointer<UInt32>?
-) -> Int32 {
-    guard let ptr = ptr else { return -1 }
-    let box = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue()
-    guard case .directed(let directed) = box.kind else { return -1 }
-    return directed.setGroupsRaw(queryGroupIds: queryGroupIds, faceGroupIds: faceGroupIds)
 }
 
 @_cdecl("fcd_metal_buffer_create")

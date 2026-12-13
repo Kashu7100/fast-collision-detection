@@ -1,7 +1,7 @@
 # A slower closing fold crosses before Meshlet discovers it
 
 The original trace below records the failure on the pinned revision. The current
-probe retains the original modes. For opt-in spatial K=4 it now
+probe retains the original modes. For opt-in spatial K=4 and K=8 it now
 requires all eligible pairs on every pose of each two-triangle trajectory,
 including the return from separation. The one-step release must stay positive.
 This checks a small prescribed approach and release, without simulating cloth.

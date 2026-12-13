@@ -208,7 +208,7 @@ def make_operator_ablation_metal(base_src: str) -> str:
                             if (extNe < extE) {
                                 atomic_store_explicit(&eeRevOut[ne * 4u + ((eeRevSlot + k) & 3u)], e, memory_order_relaxed);
                             } else {
-                                evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ne, edgeGeo, edgePerm, top);
+                                evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ne, edgeGeo, edgePerm, bodyIds, top);
                             }
                         }
                     }
@@ -232,7 +232,7 @@ def make_operator_ablation_metal(base_src: str) -> str:
                             if (extNe < extE) {
                                 atomic_store_explicit(&eeRevOut[ne * 4u + ((eeRevSlot + j + k) & 3u)], e, memory_order_relaxed);
                             } else {
-                                evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ne, edgeGeo, edgePerm, top);
+                                evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ne, edgeGeo, edgePerm, bodyIds, top);
                             }
                         }
                     }
@@ -249,7 +249,7 @@ def make_operator_ablation_metal(base_src: str) -> str:
                                     atomic_store_explicit(&eeRevOut[ne * 4u + ((eeRevSlot + k) & 3u)], e, memory_order_relaxed);
                                 }
                             } else {
-                                evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ne, edgeGeo, edgePerm, top);
+                                evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ne, edgeGeo, edgePerm, bodyIds, top);
                             }
                         }
                     }
@@ -277,7 +277,7 @@ def make_operator_ablation_metal(base_src: str) -> str:
                                     atomic_store_explicit(&eeRevOut[ne * 4u + ((eeRevSlot + j + k) & 3u)], e, memory_order_relaxed);
                                 }
                             } else {
-                                evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ne, edgeGeo, edgePerm, top);
+                                evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ne, edgeGeo, edgePerm, bodyIds, top);
                             }
                         }
                     }
@@ -372,7 +372,7 @@ def make_operator_ablation_metal(base_src: str) -> str:
                 if (extNe < extE) {
                     atomic_store_explicit(&eeRevOut[ne * 4u + ((eeRevSlot + j + lane) & 3u)], e, memory_order_relaxed);
                 } else {
-                    dirty |= evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ne, edgeGeo, edgePerm, top);
+                    dirty |= evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ne, edgeGeo, edgePerm, bodyIds, top);
                 }
             }
         }
@@ -404,7 +404,7 @@ def make_operator_ablation_metal(base_src: str) -> str:
                         atomic_store_explicit(&eeRevOut[ne * 4u + ((eeRevSlot + j + lane) & 3u)], e, memory_order_relaxed);
                     }
                 } else {
-                    dirty |= evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ne, edgeGeo, edgePerm, top);
+                    dirty |= evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, ne, edgeGeo, edgePerm, bodyIds, top);
                 }
             }
         }
@@ -504,8 +504,8 @@ inline bool anyDirectNeighbor3(device const uint* raw, uint baseV, uint t0, uint
     )
     s = replace_exact(
         s,
-        "        bool isLocal = isDirectNeighbor(la, ring)\n                    || isDirectNeighbor(lb, ring)\n                    || isDirectNeighbor(lc, ring);",
-        "        bool isLocal = anyDirectNeighbor3(vertAdj8Raw, v, la, lb, lc);",
+        "        bool isLocal = !kExternalBody && (isDirectNeighbor(la, ring)\n                    || isDirectNeighbor(lb, ring)\n                    || isDirectNeighbor(lc, ring));",
+        "        bool isLocal = !kExternalBody && anyDirectNeighbor3(vertAdj8Raw, v, la, lb, lc);",
         "lazy_vt_body",
     )
     s = replace_exact(s, "            const DirectNeighbors ring = loadVertAdj8(vertAdj8Raw, v);\n", "", "lazy_vt_hoist")
@@ -525,8 +525,8 @@ inline bool anyDirectNeighbor3(device const uint* raw, uint baseV, uint t0, uint
     )
     s = replace_exact(
         s,
-        "        if (dist2 >= LOCAL_CREASE_R2 &&\n            (isDirectNeighbor(v0, adjU0) || isDirectNeighbor(v1, adjU0) ||\n             isDirectNeighbor(v0, adjU1) || isDirectNeighbor(v1, adjU1))) return false;",
-        "        if (dist2 >= LOCAL_CREASE_R2 &&\n            (anyDirectNeighbor2(vertAdj8Raw, u0, v0, v1) ||\n             anyDirectNeighbor2(vertAdj8Raw, u1, v0, v1))) return false;",
+        "        if (!kExternalBody && dist2 >= LOCAL_CREASE_R2 &&\n            (isDirectNeighbor(v0, adjU0) || isDirectNeighbor(v1, adjU0) ||\n             isDirectNeighbor(v0, adjU1) || isDirectNeighbor(v1, adjU1))) return false;",
+        "        if (!kExternalBody && dist2 >= LOCAL_CREASE_R2 &&\n            (anyDirectNeighbor2(vertAdj8Raw, u0, v0, v1) ||\n             anyDirectNeighbor2(vertAdj8Raw, u1, v0, v1))) return false;",
         "lazy_ee_body",
     )
     s, n2 = re.subn(
@@ -971,24 +971,28 @@ public struct StAblationOptions: Hashable, Sendable {
     cp = replace_exact(cp, "import Foundation\nimport Metal", ablation_struct, "cp_struct")
     cp = replace_exact(
         cp,
-        "    static func load(device: MTLDevice, topK: Int, stTopK: Int = 4, swept: Bool) throws -> CollisionPipelines {\n"
-        '        let key = "\\(ObjectIdentifier(device))-\\(topK)-\\(stTopK)-\\(swept)" as NSString\n'
+        "    static func load(\n"
+        "        device: MTLDevice, topK: Int, stTopK: Int = 4, swept: Bool, bodyFilter: CollisionBodyFilter = .all\n"
+        "    ) throws -> CollisionPipelines {\n"
+        '        let key = "\\(ObjectIdentifier(device))-\\(topK)-\\(stTopK)-\\(swept)-\\(bodyFilter.rawValue)" as NSString\n'
         "        if let existing = cache.object(forKey: key) { return existing }\n"
         "        // Several detectors can start together before the first compilation finishes.\n"
         "        creationLock.lock()\n"
         "        defer { creationLock.unlock() }\n"
         "        if let existing = cache.object(forKey: key) { return existing }\n"
-        "        let result = try CollisionPipelines(device: device, topK: topK, stTopK: stTopK, swept: swept)\n"
+        "        let result = try CollisionPipelines(device: device, topK: topK, stTopK: stTopK, swept: swept, bodyFilter: bodyFilter)\n"
         "        cache.setObject(result, forKey: key)\n"
         "        return result\n"
         "    }",
-        "    static func load(device: MTLDevice, topK: Int, stTopK: Int = 4, swept: Bool, ablation: StAblationOptions = StAblationOptions()) throws -> CollisionPipelines {\n"
-        '        let key = "\\(ObjectIdentifier(device))-\\(topK)-\\(stTopK)-\\(swept)-\\(ablation.cacheTag)" as NSString\n'
+        "    static func load(\n"
+        "        device: MTLDevice, topK: Int, stTopK: Int = 4, swept: Bool, bodyFilter: CollisionBodyFilter = .all, ablation: StAblationOptions = StAblationOptions()\n"
+        "    ) throws -> CollisionPipelines {\n"
+        '        let key = "\\(ObjectIdentifier(device))-\\(topK)-\\(stTopK)-\\(swept)-\\(bodyFilter.rawValue)-\\(ablation.cacheTag)" as NSString\n'
         "        if let existing = cache.object(forKey: key) { return existing }\n"
         "        creationLock.lock()\n"
         "        defer { creationLock.unlock() }\n"
         "        if let existing = cache.object(forKey: key) { return existing }\n"
-        "        let result = try CollisionPipelines(device: device, topK: topK, stTopK: stTopK, swept: swept, ablation: ablation)\n"
+        "        let result = try CollisionPipelines(device: device, topK: topK, stTopK: stTopK, swept: swept, bodyFilter: bodyFilter, ablation: ablation)\n"
         "        cache.setObject(result, forKey: key)\n"
         "        return result\n"
         "    }",
@@ -996,8 +1000,8 @@ public struct StAblationOptions: Hashable, Sendable {
     )
     cp = replace_exact(
         cp,
-        "    private init(device: MTLDevice, topK: Int, stTopK: Int, swept: Bool) throws {",
-        "    private init(device: MTLDevice, topK: Int, stTopK: Int, swept: Bool, ablation: StAblationOptions) throws {",
+        "    private init(device: MTLDevice, topK: Int, stTopK: Int, swept: Bool, bodyFilter: CollisionBodyFilter) throws {",
+        "    private init(device: MTLDevice, topK: Int, stTopK: Int, swept: Bool, bodyFilter: CollisionBodyFilter, ablation: StAblationOptions) throws {",
         "cp_init",
     )
     cp = replace_exact(
@@ -1062,14 +1066,33 @@ public struct StAblationOptions: Hashable, Sendable {
     fe = replace_exact(fe, "public final class FastCollisionEngine {", fe_props, "fe_props")
     fe = replace_exact(
         fe,
-        "    public init(device: MTLDevice, queue: MTLCommandQueue? = nil, mesh: CollisionMesh, config: CollisionConfig = CollisionConfig()) throws {",
-        "    public init(device: MTLDevice, queue: MTLCommandQueue? = nil, mesh: CollisionMesh, config: CollisionConfig = CollisionConfig(), ablation: StAblationOptions = StAblationOptions()) throws {\n        self.ablation = ablation",
+        "    public init(\n"
+        "        device: MTLDevice,\n"
+        "        queue: MTLCommandQueue? = nil,\n"
+        "        mesh: CollisionMesh,\n"
+        "        config: CollisionConfig = CollisionConfig(),\n"
+        "        bodyIds: [UInt32]? = nil\n"
+        "    ) throws {",
+        "    public init(\n"
+        "        device: MTLDevice,\n"
+        "        queue: MTLCommandQueue? = nil,\n"
+        "        mesh: CollisionMesh,\n"
+        "        config: CollisionConfig = CollisionConfig(),\n"
+        "        bodyIds: [UInt32]? = nil,\n"
+        "        ablation: StAblationOptions = StAblationOptions()\n"
+        "    ) throws {\n        self.ablation = ablation",
         "fe_init",
     )
     fe = replace_exact(
         fe,
-        "        pipelines = try CollisionPipelines.load(device: device, topK: normalizedConfig.resolvedBvhTopK, stTopK: stK, swept: normalizedConfig.bvhStride > 1)",
-        "        pipelines = try CollisionPipelines.load(device: device, topK: normalizedConfig.resolvedBvhTopK, stTopK: stK, swept: normalizedConfig.bvhStride > 1, ablation: ablation)",
+        "        pipelines = try CollisionPipelines.load(\n"
+        "            device: device, topK: normalizedConfig.resolvedBvhTopK, stTopK: stK,\n"
+        "            swept: normalizedConfig.bvhStride > 1, bodyFilter: bodyFilter\n"
+        "        )",
+        "        pipelines = try CollisionPipelines.load(\n"
+        "            device: device, topK: normalizedConfig.resolvedBvhTopK, stTopK: stK,\n"
+        "            swept: normalizedConfig.bvhStride > 1, bodyFilter: bodyFilter, ablation: ablation\n"
+        "        )",
         "fe_load_pipelines",
     )
     fe = replace_exact(

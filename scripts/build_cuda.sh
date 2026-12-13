@@ -71,6 +71,14 @@ if [[ -n "${FCD_ST_ABLATE:-}" || -n "${FCD_ST_WING:-}" ]]; then
     fi
     OUT_DIR=".build/cuda-ablate-${ABLATE_TAG}"
 fi
+if [[ "${FCD_ST_WORLDS:-0}" == 1 ]]; then
+    if [[ "$OUT_DIR" != .build/cuda || -n "${FCD_ST_ABLATE:-}${FCD_ST_WING:-}" ]]; then
+        echo "FCD_ST_WORLDS requires the default K4 CUDA configuration" >&2
+        exit 2
+    fi
+    OUT_DIR=".build/cuda-st-worlds"
+    EXTRA_FLAGS+=(-DFCD_ENABLE_ST_WORLDS)
+fi
 mkdir -p "$OUT_DIR"
 
 # Detect local GPU architecture if FCD_CUDA_ARCH is not provided (e.g. FCD_CUDA_ARCH=sm_89)

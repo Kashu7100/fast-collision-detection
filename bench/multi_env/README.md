@@ -10,6 +10,9 @@ See [moving-world dispatch scaling](scale.md) for a separate controlled comparis
 
 See [lockstep ST-kNN worlds](worlds.md) for a benchmark of 2D CUDA grids against the same dispatch controls.
 
+See [independent ST-kNN worlds](world_steps.md) for the opt-in CUDA API,
+per-world reset mask, single-step graph replay, and scheduling ablation.
+
 ## Reproduce
 
 From the repository root on a dedicated GPU with the CUDA toolkit and Python 3.9+:
