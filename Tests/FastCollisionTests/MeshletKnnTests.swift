@@ -3,6 +3,32 @@ import Metal
 import XCTest
 
 final class MeshletKnnTests: XCTestCase {
+    func testCollapsedFaceRetainsNearbyVertex() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires a Metal device") }
+        // Collapse the last two corners of face 0 onto the diagonal (0,0,0)–(20,20,20) mm.
+        // Vertex 3 projects to its midpoint, sqrt(0.3² + 0.3²) mm away.
+        let rest: [Float] = [
+            0, 0, 0,  0.020, 0.020, 0.020,  0.020, 0.024, 0.020,
+            0.0103, 0.0097, 0.010,  0.014, 0.009, 0.010,  0.010, 0.009, 0.014,
+        ]
+        let mesh = CollisionMesh(restPositions: rest, faces: [0, 1, 2, 3, 4, 5])
+        var near = rest
+        near[7] = near[4]
+        var far = near
+        far[9] = 0.012
+        far[10] = 0.008
+        for k in [4, 8] {
+            let config = CollisionConfig(backend: .meshletKnn, queryRadius: 0.001, stTopK: k)
+            let engine = try FastCollisionEngine(device: device, mesh: mesh, config: config)
+            // Discovery, reuse, separation, and return.
+            for (pose, expected) in [(near, true), (near, true), (far, false), (near, true)] {
+                let result = engine.detect(positions: pose)
+                let found = zip(result.vtV, result.vtF).contains { $0 == 3 && $1 == 0 }
+                XCTAssertEqual(found, expected, "K=\(k), step \(engine.stepCounter)")
+            }
+        }
+    }
+
     func testNearParallelEdgeEdgeContactIsDetectedAccurately() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires a Metal device") }
         // Two almost-parallel unit-length edges separated by 2mm in Z, with a 1e-3 rad tilt.
