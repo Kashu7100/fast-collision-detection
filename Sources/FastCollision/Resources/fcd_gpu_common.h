@@ -394,9 +394,11 @@ FCD_GPU_FN float fcd_edge_dist_sq_bvh(
     const float b = fcd_dot(d1, d2);
     const float c = fcd_dot(d1, r);
     const float f = fcd_dot(d2, r);
-    const float denom = fcd_fma(a, e, -(b * b));
+    // Use the same cross products as ST-kNN to retain precision for nearly parallel edges.
+    const FcdF3 n = fcd_cross(d1, d2);
+    const float denom = fcd_dot(n, n);
     float s = (denom > 1.0e-12f * a * e)
-            ? fcd_clamp01(fcd_fma(b, f, -(c * e)) / denom)
+            ? fcd_clamp01(fcd_dot(fcd_cross(d2, r), n) / denom)
             : 0.0f;
     const float tNum = fcd_fma(b, s, f);
     float t;

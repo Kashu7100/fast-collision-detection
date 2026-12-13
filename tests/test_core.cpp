@@ -408,6 +408,14 @@ static void testGpuMathPrimitives() {
     // True closest distance is ~0.001 (d^2 ~= 1e-6), NOT endpoints (~5e-6) and unaffected by world shift.
     EXPECT_NEAR(d2St, 1.0e-6f, 2.0e-7f);
 
+    // Two 10 m edges cross at their midpoints in XY at 0.01 degrees, 1 mm apart in Z.
+    // The Gram determinant rounds to zero in FP32, which selects an endpoint instead.
+    const FcdF3 nearStart = fcd_f3(-5.0f, 0.0f, 0.0f);
+    const FcdF3 nearDir = fcd_f3(10.0f, 0.0f, 0.0f);
+    const FcdF3 nearA = fcd_f3(-5.0f, -0.000872665f, 0.001f);
+    const FcdF3 nearB = fcd_f3( 5.0f,  0.000872665f, 0.001f);
+    EXPECT_NEAR(fcd_edge_dist_sq_bvh(nearStart, nearDir, 100.0f, 0.01f, nearA, nearB), 1.0e-6f, 1.0e-9f);
+
     // Orthogonal crossing edges at z separation 0.003
     const FcdF3 q1a = fcd_f3(0.0f, 0.0f, 0.0f);
     const FcdF3 q1d = fcd_f3(1.0f, 0.0f, 0.0f);
