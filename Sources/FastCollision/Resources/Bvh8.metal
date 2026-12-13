@@ -589,6 +589,43 @@ inline void bvh8PopTrail(thread ulong& trail, thread uint& level, thread uint& i
     level = nextLevel;
 }
 
+// After visiting a leaf, bvh8PopTrail would take the highest pending sibling
+// from the low byte. Take just that sibling now, leaving all ancestors intact.
+inline bool bvh8TakeSibling(thread ulong& trail, uint leaf, thread uint& sibling) {
+    uint pending = uint(trail) & 0xffu;
+    if (pending == 0u) return false;
+    uint child = 31u - clz(pending);
+    trail ^= ulong(1u << child);
+    sibling = (leaf & ~7u) | child;
+    return true;
+}
+
+template<bool boxTest>
+inline uint bvh8VtLeafMask(device const Bvh8Node* node, half3 loH, half3 hiH, half r2H, thread uint& creaseFar) {
+    creaseFar = 0u;
+    if (boxTest) return bvh8BoxHitsStream(node, loH, hiH);
+    float cd2[8];
+    uint mask = bvh8CompactHitsStreamD2(node, loH, hiH, r2H, cd2);
+    // Box distance lower-bounds triangle distance. Allow 10% for FP16
+    // subnormal rounding near the crease radius.
+    for (uint c = 0u; c < 8u; c++) {
+        creaseFar |= (cd2[c] > BVH_CREASE_R2 * 1.1f) ? (1u << c) : 0u;
+    }
+    return mask;
+}
+
+template<bool boxTest>
+inline uint bvh8EeLeafMask(device const Bvh8Node* node, device const uint4* ids, uint origE,
+                           half3 loH, half3 hiH, half r2H) {
+    uint mask = boxTest ? bvh8BoxHitsStream(node, loH, hiH)
+                        : bvh8CompactHitsStream(node, loH, hiH, r2H);
+    // Leaf IDs are zero-padded. Strict ownership also rejects every slot
+    // before firstCandidate, including on the relative-coordinate path.
+    uint4 bits = select(uint4(0), uint4(1, 2, 4, 8), ids[0] > origE)
+               | select(uint4(0), uint4(16, 32, 64, 128), ids[1] > origE);
+    return mask & (bits.x | bits.y | bits.z | bits.w);
+}
+
 template<bool filterWide, bool localEdges = false, bool boxTest = false>
 inline void bvh8QueryBoth(
     constant Bvh8Params& faceU,
@@ -697,29 +734,63 @@ inline void bvh8QueryBoth(
             }
         }
 
-        float cd2[8] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
-        while (hasNode) {
-            uint mask = boxTest
-                ? bvh8BoxHitsStream(faceNodes + (faceU.levelOffset[curLvl] + curIdx), loH, hiH)
-                : bvh8CompactHitsStreamD2(faceNodes + (faceU.levelOffset[curLvl] + curIdx), loH, hiH, r2H, cd2);
-
-            if (curLvl == 0u) {
-                uint pBase = curIdx << 3u;
-                if (hasWarm && mask != 0u) bvh8ClearWarmSlots(mask, pBase, topSlot);
-                // Early AABB crease reject: the child box distance lower-bounds the triangle distance.
-                // 10% margin covers FP16 subnormal rounding of d2 near the crease radius.
-                uint creaseFar = 0u;
-                if (!boxTest) {
-                    for (uint c = 0u; c < 8u; c++) {
-                        creaseFar |= (cd2[c] > BVH_CREASE_R2 * 1.1f) ? (1u << c) : 0u;
+        // A query vertex has the same one-ring across all visited leaves.
+        bool adjLoaded = false;
+        uint4 adj0 = uint4(0xFFFFFFFFu), adj1 = uint4(0xFFFFFFFFu);
+        // As in EE, park lanes at leaves until the SIMD group finishes descent.
+        while (simd_any(hasNode)) {
+            while (simd_any(hasNode && curLvl != 0u)) {
+                if (hasNode && curLvl != 0u) {
+                    uint idx = faceU.levelOffset[curLvl] + curIdx;
+                    float cd2[8];
+                    uint mask = boxTest
+                        ? bvh8BoxHitsStream(faceNodes + idx, loH, hiH)
+                        : bvh8CompactHitsStreamD2(faceNodes + idx, loH, hiH, r2H, cd2);
+                    uint original = mask;
+                    if (filterWide) mask = bvh8FilterChildren(mask, wideQuery, faceNodes, faceU, curLvl, curIdx);
+                    if (mask != 0u) {
+                        uint nextLvl = curLvl - 1u;
+                        uint cBase = curIdx << 3u;
+                        uint firstC;
+                        if (!filterWide && !boxTest) {
+                            // Unfiltered distance test: descend into the nearest child first so the
+                            // Top-K radius shrinks early. Filtered/box paths keep the first-child rule.
+                            firstC = bvh8ArgMinChild(mask, cd2);
+                            mask &= ~(1u << firstC);
+                        } else {
+                            firstC = bvh8TakeFirstChild<filterWide>(mask, original);
+                        }
+                        if (mask != 0u) {
+                            trail |= ulong(mask) << (nextLvl * 8u);
+                        }
+                        curLvl = nextLvl;
+                        curIdx = cBase + firstC;
+                    } else if (trail != 0ul) {
+                        bvh8PopTrail(trail, curLvl, curIdx);
+                    } else {
+                        hasNode = false;
                     }
                 }
+            }
+            if (hasNode) {
+                // Pack two consecutive leaf masks in visit order. The second
+                // mask may be wider if the first shrinks r2. Each exact test
+                // below still uses the current cutoff and the original tie order.
+                uint sibling = 0u, far0, far1 = 0u;
+                uint mask = bvh8VtLeafMask<boxTest>(faceNodes + curIdx, loH, hiH, r2H, far0);
+                if (hasWarm && mask != 0u) bvh8ClearWarmSlots(mask, curIdx << 3u, topSlot);
+                if (bvh8TakeSibling(trail, curIdx, sibling)) {
+                    uint extra = bvh8VtLeafMask<boxTest>(faceNodes + sibling, loH, hiH, r2H, far1);
+                    if (hasWarm && extra != 0u) bvh8ClearWarmSlots(extra, sibling << 3u, topSlot);
+                    mask |= extra << 8u;
+                }
                 if (mask != 0u) {
-                    bool adjLoaded = false;
-                    uint4 adj0 = uint4(0xFFFFFFFFu), adj1 = uint4(0xFFFFFFFFu);
                     while (mask != 0u) {
-                        uint c = ctz(mask);
-                        mask &= (mask - 1u);
+                        uint bit = ctz(mask);
+                        mask &= mask - 1u;
+                        uint c = bit & 7u;
+                        uint pBase = (bit < 8u ? curIdx : sibling) << 3u;
+                        uint creaseFar = bit < 8u ? far0 : far1;
                         uint4 fv = faceVertsOrdered[pBase + c];
                         uint a = fv.x, b = fv.y, cc = fv.z;
                         if (v == a || v == b || v == cc) continue;
@@ -769,31 +840,6 @@ inline void bvh8QueryBoth(
                     }
                 }
                 if (trail != 0ul) {
-                    bvh8PopTrail(trail, curLvl, curIdx);
-                } else {
-                    hasNode = false;
-                }
-            } else {
-                uint original = mask;
-                if (filterWide) mask = bvh8FilterChildren(mask, wideQuery, faceNodes, faceU, curLvl, curIdx);
-                if (mask != 0u) {
-                    uint nextLvl = curLvl - 1u;
-                    uint cBase = curIdx << 3u;
-                    uint firstC;
-                    if (!filterWide && !boxTest) {
-                        // Unfiltered distance test: descend into the nearest child first so the
-                        // Top-K radius shrinks early. Filtered/box paths keep the first-child rule.
-                        firstC = bvh8ArgMinChild(mask, cd2);
-                        mask &= ~(1u << firstC);
-                    } else {
-                        firstC = bvh8TakeFirstChild<filterWide>(mask, original);
-                    }
-                    if (mask != 0u) {
-                        trail |= ulong(mask) << (nextLvl * 8u);
-                    }
-                    curLvl = nextLvl;
-                    curIdx = cBase + firstC;
-                } else if (trail != 0ul) {
                     bvh8PopTrail(trail, curLvl, curIdx);
                 } else {
                     hasNode = false;
@@ -970,29 +1016,22 @@ inline void bvh8QueryBoth(
                 }
             }
             if (hasNode) {
-                uint idx = edgeU.levelOffset[curLvl] + curIdx;
-                uint mask = boxTest
-                    ? bvh8BoxHitsStream(queryNodes + idx, loH, hiH)
-                    : bvh8CompactHitsStream(queryNodes + idx, loH, hiH, r2H);
-                uint pBase = curIdx << 3u;
-                if (localEdges && edgeU.primCount - pBase < 8u) {
-                    mask &= (1u << (edgeU.primCount - pBase)) - 1u;
+                // Batch siblings in the same order as the VT traversal.
+                device const uint4* leafIDs = edgeVertsOrdered + edgeU.primCount;
+                uint sibling = 0u;
+                uint mask = bvh8EeLeafMask<boxTest>(queryNodes + curIdx, leafIDs + curIdx * 2u, origE, loH, hiH, r2H);
+                if (hasWarm && mask != 0u) bvh8ClearWarmSlots(mask, curIdx << 3u, topSlot);
+                if (bvh8TakeSibling(trail, curIdx, sibling)) {
+                    uint extra = bvh8EeLeafMask<boxTest>(queryNodes + sibling, leafIDs + sibling * 2u, origE, loH, hiH, r2H);
+                    if (hasWarm && extra != 0u) bvh8ClearWarmSlots(extra, sibling << 3u, topSlot);
+                    mask |= extra << 8u;
                 }
-                if (firstCandidate > pBase) {
-                    uint skip = min(8u, firstCandidate - pBase);
-                    mask &= (0xFFu << skip);
-                }
-                // Reject backward and padded slots before loading candidate endpoints.
-                device const uint4* leafIDs = edgeVertsOrdered + edgeU.primCount + curIdx * 2u;
-                uint4 loIDs = leafIDs[0], hiIDs = leafIDs[1];
-                uint4 bits = select(uint4(0), uint4(1, 2, 4, 8), loIDs > origE)
-                           | select(uint4(0), uint4(16, 32, 64, 128), hiIDs > origE);
-                mask &= bits.x | bits.y | bits.z | bits.w;
-                if (hasWarm && mask != 0u) bvh8ClearWarmSlots(mask, pBase, topSlot);
                 if (mask != 0u) {
                     while (mask != 0u) {
-                        uint c = ctz(mask);
-                        mask &= (mask - 1u);
+                        uint bit = ctz(mask);
+                        mask &= mask - 1u;
+                        uint c = bit & 7u;
+                        uint pBase = (bit < 8u ? curIdx : sibling) << 3u;
                         uint4 ov = edgeVertsOrdered[pBase + c];
                         uint v0 = ov.x, v1 = ov.y;
                         if (u0 == v0 || u0 == v1 || u1 == v0 || u1 == v1) continue;
