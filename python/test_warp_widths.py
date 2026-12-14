@@ -186,6 +186,13 @@ def test_meshlet_direct_spatial_partial_block_refit(k):
         np.testing.assert_allclose(boxes.leaf_hi.numpy()[leaf], endpoints[selected].max(axis=(0, 1)))
         assert boxes.leaf_max.numpy()[leaf] == order[selected].max()
     assert boxes.block_max.numpy()[-1] == order[256:].max()
+    # K=8 refits four 64-edge subgroups per full block and one tail here.
+    assert detector.sub_count == (5 if k == 8 else 0)
+    if k == 8:
+        starts = np.arange(0, len(order), 64)
+        np.testing.assert_allclose(boxes.group_lo.numpy(), np.minimum.reduceat(endpoints.min(axis=1), starts))
+        np.testing.assert_allclose(boxes.group_hi.numpy(), np.maximum.reduceat(endpoints.max(axis=1), starts))
+        np.testing.assert_array_equal(boxes.group_max.numpy(), np.maximum.reduceat(order, starts))
 
 
 def test_meshlet_direct_spatial_relative_refresh():
@@ -329,6 +336,7 @@ def test_meshlet_direct_spatial_group_graph_reset(k, n, blocks, groups):
     detector = WarpMeshletCollisionDetector(rest, faces, top_k=k, stride=3, spatial_discovery=True)
     assert detector.spatial_block_count == blocks
     assert detector.spatial_group_count == groups
+    assert detector.sub_count == ((3 * n + 63) // 64 if k == 8 and not groups else 0)
     assert detector.spatial_leaf_width == (16 if groups else 8)
     boxes = detector.spatial_boxes
     order = boxes.order.numpy()

@@ -602,6 +602,24 @@ def ms_warp_fit_spatial_leaves_kernel(boxes: SpatialEdgeBoxes, state: wp.array[i
 
 
 @wp.kernel
+def ms_warp_fit_subgroups_kernel(boxes: SpatialEdgeBoxes, state: wp.array[int],
+                                     leaf_count: int, leaves_per_block: int):
+    if state[2] == 0:
+        return
+    block = wp.tid()
+    first = block * leaves_per_block
+    lo, hi = wp.vec3(boxes.leaf_lo[first]), wp.vec3(boxes.leaf_hi[first])
+    largest = int(boxes.leaf_max[first])
+    for i in range(first + 1, wp.min(first + leaves_per_block, leaf_count)):
+        lo = wp.min(lo, boxes.leaf_lo[i])
+        hi = wp.max(hi, boxes.leaf_hi[i])
+        largest = wp.max(largest, boxes.leaf_max[i])
+    boxes.group_lo[block] = lo
+    boxes.group_hi[block] = hi
+    boxes.group_max[block] = largest
+
+
+@wp.kernel
 def ms_warp_fit_spatial_blocks_kernel(boxes: SpatialEdgeBoxes, state: wp.array[int],
                                      leaf_count: int, leaves_per_block: int):
     if state[2] == 0:
@@ -1521,12 +1539,27 @@ def _make_spatial_ee_kernel(k, grouped):
                     # The bound only shrinks. A stale bit costs an extra leaf test, never a
                     # missed candidate. Pop the lowest bit first to preserve tie order.
                     mask = wp.uint32(0)
-                    for slot in range(wp.static(leaves_per_block)):
-                        leaf = first + slot
-                        if leaf < boxes.leaf_lo.shape[0]:
-                            hit = (boxes.leaf_max[leaf] > owner and
-                                   box_distance_squared(boxes.leaf_lo[leaf], boxes.leaf_hi[leaf], lo, hi) <= limit)
-                            mask |= wp.uint32(hit) << wp.uint32(slot)
+                    if wp.static(k == 8):
+                        # Keep both loop bounds dynamic to avoid expansion of 32 leaf tests.
+                        for group in range(block * 4, block * 4 + 4):
+                            part = group - block * 4
+                            if group < boxes.group_lo.shape[0]:
+                                if (boxes.group_max[group] > owner and
+                                        box_distance_squared(boxes.group_lo[group], boxes.group_hi[group], lo, hi) <= limit):
+                                    for leaf_idx in range(first + part * 8, first + part * 8 + 8):
+                                        slot = leaf_idx - first
+                                        leaf = first + slot
+                                        if leaf < boxes.leaf_lo.shape[0]:
+                                            hit = (boxes.leaf_max[leaf] > owner and
+                                                   box_distance_squared(boxes.leaf_lo[leaf], boxes.leaf_hi[leaf], lo, hi) <= limit)
+                                            mask |= wp.uint32(hit) << wp.uint32(slot)
+                    else:
+                        for slot in range(wp.static(leaves_per_block)):
+                            leaf = first + slot
+                            if leaf < boxes.leaf_lo.shape[0]:
+                                hit = (boxes.leaf_max[leaf] > owner and
+                                       box_distance_squared(boxes.leaf_lo[leaf], boxes.leaf_hi[leaf], lo, hi) <= limit)
+                                mask |= wp.uint32(hit) << wp.uint32(slot)
                     while mask != wp.uint32(0):
                         slot, mask = pop_first(mask)
                         ids, dists = visit_leaf(first + slot, leaf_width, owner, u0, u1, p, q, lo, hi, ring0, ring1,
@@ -1639,10 +1672,14 @@ class WarpMeshletCollisionDetector(CollisionMesh):
             self.spatial_boxes.block_hi = self.super_hi
             self.spatial_boxes.block_max = self.edge_order
 
-        if self.spatial_group_count:
-            self.spatial_boxes.group_lo = wp.empty(self.spatial_group_count, dtype=wp.vec3, device=self.device)
-            self.spatial_boxes.group_hi = wp.empty(self.spatial_group_count, dtype=wp.vec3, device=self.device)
-            self.spatial_boxes.group_max = wp.empty(self.spatial_group_count, dtype=int, device=self.device)
+        self.sub_count = 0
+        if self.spatial_discovery and self.top_k == 8 and not self.spatial_group_count:
+            self.sub_count = (self.spatial_leaf_count + 7) // 8
+        group_capacity = self.spatial_group_count or self.sub_count
+        if group_capacity:
+            self.spatial_boxes.group_lo = wp.empty(group_capacity, dtype=wp.vec3, device=self.device)
+            self.spatial_boxes.group_hi = wp.empty(group_capacity, dtype=wp.vec3, device=self.device)
+            self.spatial_boxes.group_max = wp.empty(group_capacity, dtype=int, device=self.device)
         else:
             self.spatial_boxes.group_lo = self.spatial_boxes.block_lo
             self.spatial_boxes.group_hi = self.spatial_boxes.block_hi
@@ -1737,6 +1774,10 @@ class WarpMeshletCollisionDetector(CollisionMesh):
             wp.launch(ms_warp_fit_spatial_leaves_kernel, self.spatial_leaf_count,
                       [self.spatial_boxes, self.state, self.edge_count, self.spatial_leaf_width],
                       block_dim=128, device=self.device)
+            if self.sub_count:
+                wp.launch(ms_warp_fit_subgroups_kernel, self.sub_count,
+                          [self.spatial_boxes, self.state, self.spatial_leaf_count, 8],
+                          block_dim=128, device=self.device)
             wp.launch(ms_warp_fit_spatial_blocks_kernel, self.spatial_block_count,
                       [self.spatial_boxes, self.state, self.spatial_leaf_count, 256 // self.spatial_leaf_width],
                       block_dim=128, device=self.device)
