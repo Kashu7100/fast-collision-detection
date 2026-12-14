@@ -37,7 +37,7 @@ for r in 0 1 2 3 4 5 6 7 8; do
 done
 $SIM --frames 3 --out "$OUT/rows128" --arm newton >/dev/null  # why the reference uses 512 rows
 
-# 3. Boundaries: starting height (phase), edge length, speed, and the fine-crumple mesh.
+# 3. Boundaries: starting height (phase), edge length, speed, sheet size, and the fine-crumple mesh.
 for g in 0.0116 0.0117 0.0118 0.0119 0.0120 0.0121 0.0122 0.0123 0.0124 0.0125 0.0126 0.0127 0.0128 0.0129; do
     $SIM --frames 1 --gap0 $g --record --tag "g$g-" --out "$OUT/phase" --arm bvh8:4 bvh8:8 >/dev/null
 done
@@ -50,6 +50,9 @@ for v in 1.0 1.2 1.4 1.6; do
     for g in 0.0100 0.0105 0.0110 0.0115 0.0120 0.0125; do
         $SIM --frames 3 --v0 $v --gap0 $g --out "$OUT/speed" --arm bvh8:4 >/dev/null
     done
+done
+for n in 8 9 10; do  # smallest sheets
+    $SIM --frames 3 --n $n --out "$OUT/size" --arm bvh8:4 bvh8:8 >/dev/null
 done
 for g in 0.0100 0.0104 0.0108 0.0112 0.0116 0.0120 0.0124 0.0128 0.0132; do
     $SIM --frames 2 --mesh right --h 0.0033519553 --gap0 $g --out "$OUT/right" --arm bvh8:4 bvh8:8 >/dev/null

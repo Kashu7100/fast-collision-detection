@@ -103,6 +103,12 @@ def main():
             shown = v * 1e3 if key == "h" else v
             print(f"| {shown:g} | {len(hit)} ({', '.join(hit) or 'none'}) | {len(rs)} |")
 
+    print("\n## Sheet size (exact BVH8, three frames)\n")
+    for r in load(out / "size/results.jsonl"):
+        k = int(r["arm"].split(":")[1])
+        print(f"- n {r['n']} ({r['capacity'][0] // (2 * k)} vertices per sheet), {r['arm']}: "
+              f"{'crossed' if crossed(r) else 'no crossing'}")
+
     print("\n## Fine-crumple spacing, right triangles (h = 3.352 mm)\n")
     agg = defaultdict(list)
     for r in load(out / "right/results.jsonl"):
