@@ -177,8 +177,11 @@ def test_meshlet_direct_spatial_partial_block_refit(k):
     endpoints = moved[detector.edges[order]]
     np.testing.assert_allclose(boxes.edge_lo.numpy(), endpoints.min(axis=1))
     np.testing.assert_allclose(boxes.edge_hi.numpy(), endpoints.max(axis=1))
+    width = 8 if k == 4 else 16
+    assert detector.spatial_leaf_width == width
+    assert detector.spatial_leaf_count == (len(order) + width - 1) // width
     for leaf in range(detector.spatial_leaf_count):
-        selected = slice(16 * leaf, min(16 * (leaf + 1), len(order)))
+        selected = slice(width * leaf, min(width * (leaf + 1), len(order)))
         np.testing.assert_allclose(boxes.leaf_lo.numpy()[leaf], endpoints[selected].min(axis=(0, 1)))
         np.testing.assert_allclose(boxes.leaf_hi.numpy()[leaf], endpoints[selected].max(axis=(0, 1)))
         assert boxes.leaf_max.numpy()[leaf] == order[selected].max()
@@ -326,6 +329,7 @@ def test_meshlet_direct_spatial_group_graph_reset(k, n, blocks, groups):
     detector = WarpMeshletCollisionDetector(rest, faces, top_k=k, stride=3, spatial_discovery=True)
     assert detector.spatial_block_count == blocks
     assert detector.spatial_group_count == groups
+    assert detector.spatial_leaf_width == (8 if k == 4 and not groups else 16)
     boxes = detector.spatial_boxes
     order = boxes.order.numpy()
     tail = 3 * (n - 1)
@@ -361,3 +365,23 @@ def test_meshlet_direct_spatial_group_graph_reset(k, n, blocks, groups):
                 np.testing.assert_allclose(boxes.group_lo.numpy(), lo)
                 np.testing.assert_allclose(boxes.group_hi.numpy(), hi)
                 np.testing.assert_array_equal(boxes.group_max.numpy(), np.maximum.reduceat(order, starts))
+
+
+@pytest.mark.parametrize("k", [4, 8])
+def test_meshlet_direct_spatial_last_leaf_bit(k):
+    # Pick the final Morton slot so the crossing requires the highest
+    # mask bit even though the block has only 255 edges.
+    rest, faces = layers(85)
+    rest[:, 2] = np.repeat(np.arange(85, dtype=np.float32) * .04, 3)
+    d = WarpMeshletCollisionDetector(rest, faces, top_k=k, spatial_discovery=True)
+    width = 8 if k == 4 else 16
+    assert d.spatial_leaf_count == 256 // width
+    tail = int(d.spatial_boxes.order.numpy()[-1])
+    a, b = d.edges[tail]
+    assert a // 3 == b // 3 and a // 3 != 0
+    crossed = rest.copy()
+    crossed[:3] = [[-.02, 0, 0], [.02, 0, 0], [-.02, -.003, 0]]
+    third = next(v for v in faces[a // 3] if v != a and v != b)
+    crossed[[a, b, third]] = [[0, -.02, .001], [0, .02, .001], [.003, -.02, .001]]
+    _, ee = d.detect(crossed)
+    assert np.count_nonzero((ee[:, 0] == 0) & (ee[:, 1] == tail)) == 1

@@ -584,14 +584,15 @@ def ms_warp_fit_spatial_edges_kernel(
 
 
 @wp.kernel
-def ms_warp_fit_spatial_leaves_kernel(boxes: SpatialEdgeBoxes, state: wp.array[int], edge_count: int):
+def ms_warp_fit_spatial_leaves_kernel(boxes: SpatialEdgeBoxes, state: wp.array[int],
+                                     edge_count: int, leaf_width: int):
     if state[2] == 0:
         return
     leaf = wp.tid()
-    first = leaf * 16
+    first = leaf * leaf_width
     lo, hi = wp.vec3(boxes.edge_lo[first]), wp.vec3(boxes.edge_hi[first])
     largest = int(boxes.order[first])
-    for i in range(first + 1, wp.min(first + 16, edge_count)):
+    for i in range(first + 1, wp.min(first + leaf_width, edge_count)):
         lo = wp.min(lo, boxes.edge_lo[i])
         hi = wp.max(hi, boxes.edge_hi[i])
         largest = wp.max(largest, boxes.order[i])
@@ -601,14 +602,15 @@ def ms_warp_fit_spatial_leaves_kernel(boxes: SpatialEdgeBoxes, state: wp.array[i
 
 
 @wp.kernel
-def ms_warp_fit_spatial_blocks_kernel(boxes: SpatialEdgeBoxes, state: wp.array[int], leaf_count: int):
+def ms_warp_fit_spatial_blocks_kernel(boxes: SpatialEdgeBoxes, state: wp.array[int],
+                                     leaf_count: int, leaves_per_block: int):
     if state[2] == 0:
         return
     block = wp.tid()
-    first = block * 16
+    first = block * leaves_per_block
     lo, hi = wp.vec3(boxes.leaf_lo[first]), wp.vec3(boxes.leaf_hi[first])
     largest = int(boxes.leaf_max[first])
-    for i in range(first + 1, wp.min(first + 16, leaf_count)):
+    for i in range(first + 1, wp.min(first + leaves_per_block, leaf_count)):
         lo = wp.min(lo, boxes.leaf_lo[i])
         hi = wp.max(hi, boxes.leaf_hi[i])
         largest = wp.max(largest, boxes.leaf_max[i])
@@ -1416,23 +1418,16 @@ def ms_warp_ee_k8_kernel(
         ee_target[start + k] = ms_select8(ids, k)
 
 
-@wp.func
-def ms_leaf_mask(boxes: SpatialEdgeBoxes, first: int, owner: int,
-                 lo: wp.vec3, hi: wp.vec3, limit: float):
-    # The bound only shrinks. A stale bit costs an extra leaf test, never a
-    # missed candidate. Pop the lowest bit first to preserve tie order.
-    mask = wp.uint32(0)
-    for slot in range(16):
-        leaf = first + slot
-        if leaf < boxes.leaf_lo.shape[0]:
-            hit = (boxes.leaf_max[leaf] > owner and
-                   box_distance_squared(boxes.leaf_lo[leaf], boxes.leaf_hi[leaf], lo, hi) <= limit)
-            mask |= wp.uint32(hit) << wp.uint32(slot)
-    return mask
+def _spatial_leaf_width(k, grouped):
+    # Smaller leaves prune more edge tests at K=4. Keep the shorter leaf
+    # walk for larger hierarchies and K=8 queries with more surviving candidates.
+    return 8 if k == 4 and not grouped else 16
 
 
 def _make_spatial_ee_kernel(k, grouped):
     """Keep spatial discovery independent of the much larger propagation path."""
+    leaf_width = _spatial_leaf_width(k, grouped)
+    leaves_per_block = 256 // leaf_width
     id_type = wp.vec4i if k == 4 else vec8i
     dist_type = wp.vec4 if k == 4 else vec8f
     seed = ms_seed_ee4 if k == 4 else ms_seed_ee8
@@ -1441,11 +1436,11 @@ def _make_spatial_ee_kernel(k, grouped):
 
     @wp.func
     def visit_leaf(
-        leaf: int, owner: int, u0: int, u1: int, p: wp.vec3, q: wp.vec3, lo: wp.vec3, hi: wp.vec3,
+        leaf: int, width: int, owner: int, u0: int, u1: int, p: wp.vec3, q: wp.vec3, lo: wp.vec3, hi: wp.vec3,
         ring0: Ring, ring1: Ring, positions: wp.array[wp.vec3], edges: wp.array[wp.vec2i],
         boxes: SpatialEdgeBoxes, rev: wp.array2d[int], ids: id_type, dists: dist_type,
     ):
-        for i in range(leaf * 16, wp.min((leaf + 1) * 16, boxes.order.shape[0])):
+        for i in range(leaf * width, wp.min((leaf + 1) * width, boxes.order.shape[0])):
             cand = boxes.order[i]
             if (cand <= owner or
                     box_distance_squared(boxes.edge_lo[i], boxes.edge_hi[i], lo, hi) >= dists[k - 1]):
@@ -1454,7 +1449,11 @@ def _make_spatial_ee_kernel(k, grouped):
                                   positions, edges, ids, dists, rev, 0, False, True, True)
         return ids, dists
 
-    @wp.kernel(module="unique", module_options=MS_MODULE_OPTIONS)
+    # The near-edge correction increases register pressure even for ordinary
+    # queries. Limit it only on the grouped K=8 walk, where the extra resident
+    # warps outweighed spilling on T4. Keep the precision fallback intact.
+    @wp.kernel(module="unique", module_options=MS_MODULE_OPTIONS,
+               cuda_max_registers=128 if k == 8 and grouped else None)
     def discover(
         positions: wp.array[wp.vec3], edges: wp.array[wp.vec2i], rings: Rings,
         boxes: SpatialEdgeBoxes, prev: wp.array2d[id_type], rev: wp.array2d[int],
@@ -1491,12 +1490,13 @@ def _make_spatial_ee_kernel(k, grouped):
                         if (boxes.block_max[block] <= owner or
                                 box_distance_squared(boxes.block_lo[block], boxes.block_hi[block], lo, hi) > limit):
                             continue
-                        for leaf in range(block * 16, wp.min((block + 1) * 16, boxes.leaf_lo.shape[0])):
+                        first = block * leaves_per_block
+                        for leaf in range(first, wp.min(first + leaves_per_block, boxes.leaf_lo.shape[0])):
                             limit = dists[k - 1] * 1.005 + 1.0e-6
                             if (boxes.leaf_max[leaf] <= owner or
                                     box_distance_squared(boxes.leaf_lo[leaf], boxes.leaf_hi[leaf], lo, hi) > limit):
                                 continue
-                            ids, dists = visit_leaf(leaf, owner, u0, u1, p, q, lo, hi, ring0, ring1,
+                            ids, dists = visit_leaf(leaf, leaf_width, owner, u0, u1, p, q, lo, hi, ring0, ring1,
                                                     positions, edges, boxes, rev, ids, dists)
             else:
                 for block in range(blocks):
@@ -1504,10 +1504,19 @@ def _make_spatial_ee_kernel(k, grouped):
                     if (boxes.block_max[block] <= owner or
                             box_distance_squared(boxes.block_lo[block], boxes.block_hi[block], lo, hi) > limit):
                         continue
-                    mask = ms_leaf_mask(boxes, block * 16, owner, lo, hi, limit)
+                    first = block * leaves_per_block
+                    # The bound only shrinks. A stale bit costs an extra leaf test, never a
+                    # missed candidate. Pop the lowest bit first to preserve tie order.
+                    mask = wp.uint32(0)
+                    for slot in range(wp.static(leaves_per_block)):
+                        leaf = first + slot
+                        if leaf < boxes.leaf_lo.shape[0]:
+                            hit = (boxes.leaf_max[leaf] > owner and
+                                   box_distance_squared(boxes.leaf_lo[leaf], boxes.leaf_hi[leaf], lo, hi) <= limit)
+                            mask |= wp.uint32(hit) << wp.uint32(slot)
                     while mask != wp.uint32(0):
                         slot, mask = pop_first(mask)
-                        ids, dists = visit_leaf(block * 16 + slot, owner, u0, u1, p, q, lo, hi, ring0, ring1,
+                        ids, dists = visit_leaf(first + slot, leaf_width, owner, u0, u1, p, q, lo, hi, ring0, ring1,
                                                 positions, edges, boxes, rev, ids, dists)
             prev[phase, owner] = ids
             for j in range(wp.static(k)):
@@ -1575,19 +1584,21 @@ class WarpMeshletCollisionDetector(CollisionMesh):
         self.super_lo = wp.empty(self.super_count, dtype=wp.vec3, device=self.device)
         self.super_hi = wp.empty(self.super_count, dtype=wp.vec3, device=self.device)
 
-        # Only the opt-in path owns the additional edge hierarchy. Its 16-edge
+        # Only the opt-in path owns the additional edge hierarchy. Its edge
         # leaves and 256-edge blocks reuse CollisionMesh's rest-midpoint
         # spatial order; output IDs and ownership remain in original order.
         self.spatial_group_count = 0
         self.spatial_boxes = SpatialEdgeBoxes()
         self.spatial_boxes.order = self.edge_order
         if self.spatial_discovery:
-            self.spatial_leaf_count = (self.edge_count + 15) // 16
             self.spatial_block_count = (self.edge_count + 255) // 256
             # The extra refit pays for itself on larger grids. Keep smaller
             # meshes and both non-spatial presets free of parent allocations.
             if self.spatial_block_count >= 128:
                 self.spatial_group_count = (self.spatial_block_count + 7) // 8
+            width = _spatial_leaf_width(self.top_k, bool(self.spatial_group_count))
+            self.spatial_leaf_width = width
+            self.spatial_leaf_count = (self.edge_count + width - 1) // width
             for name, count, dtype in (
                 ("edge_lo", self.edge_count, wp.vec3), ("edge_hi", self.edge_count, wp.vec3),
                 ("leaf_lo", self.spatial_leaf_count, wp.vec3), ("leaf_hi", self.spatial_leaf_count, wp.vec3),
@@ -1702,10 +1713,10 @@ class WarpMeshletCollisionDetector(CollisionMesh):
                       [positions, self.edge_vertices, self.spatial_boxes, self.state],
                       block_dim=128, device=self.device)
             wp.launch(ms_warp_fit_spatial_leaves_kernel, self.spatial_leaf_count,
-                      [self.spatial_boxes, self.state, self.edge_count],
+                      [self.spatial_boxes, self.state, self.edge_count, self.spatial_leaf_width],
                       block_dim=128, device=self.device)
             wp.launch(ms_warp_fit_spatial_blocks_kernel, self.spatial_block_count,
-                      [self.spatial_boxes, self.state, self.spatial_leaf_count],
+                      [self.spatial_boxes, self.state, self.spatial_leaf_count, 256 // self.spatial_leaf_width],
                       block_dim=128, device=self.device)
             if self.spatial_group_count:
                 wp.launch(ms_warp_fit_spatial_groups_kernel, self.spatial_group_count,
