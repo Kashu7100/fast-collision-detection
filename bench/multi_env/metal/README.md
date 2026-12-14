@@ -68,7 +68,9 @@ Cells are world-steps/s (ms/world = 1 / throughput). Memory is peak sampled MiB 
 The same harness, machine and protocol on both revisions. Ratios are world-steps/s on `349383f`
 over `fff2efb`, medians over rounds. `main`'s Metal changes in between include STNC-Meshlet
 (#183, #231, #249), BVH8 (#240) and ST-kNN (#253) work; this table gives their combined effect on
-this workload, not each change's.
+this workload, not each change's. Grid hash runs the same code on both revisions (`GridHash.metal`,
+the shared distance helper it calls and its Swift path are unchanged), so its rows show the drift
+between the two sessions.
 
 | Vertices | Mode | 1 queue at 256 | 1 | 4 | 16 | 64 | 256 | World steps/s at 256 here / `fff2efb` | MiB/world at 256 here / `fff2efb` |
 |---:|:---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -93,9 +95,10 @@ World-count columns use min(worlds, 8) queues. Each side is its results.csv (med
   8 queues it reaches 43.3k world-steps/s with 2,048 vertices (next: BVH8 amortized and
   STNC-Hash fast, both 32–33k) and 16.9k with 8,192 vertices (next: fast, 10.2k). That is
   1.28× and 1.36× its `fff2efb` rate, with 0.11 and 0.45 MiB less per world. BVH8 exact and
-  amortized gained 1.10–1.11×, STNC-Hash and fast 1.01–1.05×. Grid hash is the one mode that
-  lost throughput, at 256 × 8,192 only (0.93× with 8 queues, 0.86× with one); this run does not
-  isolate why.
+  amortized gained 1.10–1.11×. Grid hash, whose code did not change, measures the drift between
+  the two sessions: 0.99–1.05× at every point except 256 × 8,192 (0.93× with 8 queues, 0.86×
+  with one), which this run does not explain. STNC-Hash and fast (1.01–1.05× at 256 worlds) are
+  within that drift.
 - **Throughput still levels off by 64 worlds.** From 64 to 256 worlds no mode gains more than 6%
   (BVH8 at 2,048 vertices), and grid hash at 8,192 vertices loses 6%.
 - **Packing many encoders into one command buffer costs more than the queue count.** Eight
@@ -270,7 +273,8 @@ runner waits while other GPU benchmarks run and until `ioreg` reports the GPU be
 - **Rounds and environment.** Points ran in a fresh process each, gated with `MEV_GATE_SECS=4`
   and the default 25% threshold; the gate list also held other local benchmark binaries.
   `349383f` run: the median `util_before` was 3%. 25 of 444 rows started at 25–41% because
-  desktop load rose after the gate passed; the per-point medians absorb them. Nine points (eight
+  desktop load rose after the gate passed; 4 of them are a point's published median row, each
+  within 1.6% of another round of that point. Nine points (eight
   8,192-vertex points of round 1, one of round 2) overlapped another project's GPU job, caught by
   the per-point process watch; they were dropped and rerun after it finished, and the runner
   waited for that job from then on. For about ten minutes desktop load kept the GPU above the 25%
