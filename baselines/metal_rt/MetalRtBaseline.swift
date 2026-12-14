@@ -314,6 +314,9 @@ struct MetalRtBaseline {
         let psoEe = try device.makeComputePipelineState(function: lib.makeFunction(name: "rt_query_ee")!)
 
         let scenarios = makeScenarios()
+        let includeWarmup = CommandLine.arguments.contains("--include-warmup")
+        let warmupSteps = includeWarmup ? 0 : 5
+        let jsonPath = interchangeOption("--json")
         // EE pairs need no remapping: extractEdges and CollisionMesh both number edges in order of first appearance.
         let pairStream = interchangeOption("--pairs-out").map { path -> InterchangeWriter in
             guard let out = InterchangeWriter(path: path, magic: "FCD-PR01") else {
@@ -324,168 +327,203 @@ struct MetalRtBaseline {
         }
 
         print("# Apple Metal Hardware RT BVH Reference Baseline (`\(device.name)`)")
-        print("Method: Native `MTLAccelerationStructure` refit + `intersection_query<>` | Suite v3 (\(scenarios.count) scenes)\n")
+        print("Method: Native `MTLAccelerationStructure` refit + `intersection_query<>` | Suite v3 (\(scenarios.count) scenes, warmup skipped: \(warmupSteps) steps)\n")
         print("| Scene | V / F / E | Refit ms | Query ms | Total ms/step | Emitted VT / EE |")
         print("|---|---:|---:|---:|---:|---:|")
 
         var sumRefit = 0.0, sumQuery = 0.0, sumTotal = 0.0
+        var jsonScenes = [[String: Any]]()
 
         for sc in scenarios {
-            let vCount = sc.restPos.count / 3
-            let fCount = sc.faces.count / 3
-            let edges = extractEdges(sc.faces)
-            let eCount = edges.count / 2
-            let maxVt = vCount * 4
-            let maxEe = eCount * 4
+            autoreleasepool {
+                let vCount = sc.restPos.count / 3
+                let fCount = sc.faces.count / 3
+                let edges = extractEdges(sc.faces)
+                let eCount = edges.count / 2
+                let maxVt = vCount * 4
+                let maxEe = eCount * 4
 
-            let bufPos = device.makeBuffer(length: vCount * 12, options: .storageModeShared)!
-            let bufFaces = device.makeBuffer(bytes: sc.faces, length: sc.faces.count * 4, options: .storageModeShared)!
-            let bufEdges = device.makeBuffer(bytes: edges, length: edges.count * 4, options: .storageModeShared)!
-            let bufFaceAABBs = device.makeBuffer(length: fCount * 24, options: .storageModePrivate)!
-            let bufEdgeAABBs = device.makeBuffer(length: eCount * 24, options: .storageModePrivate)!
-            let bufCounters = device.makeBuffer(length: 16, options: .storageModeShared)!
-            let bufVtV = device.makeBuffer(length: maxVt * 4, options: .storageModePrivate)!
-            let bufVtF = device.makeBuffer(length: maxVt * 4, options: .storageModePrivate)!
-            let bufEe0 = device.makeBuffer(length: maxEe * 4, options: .storageModePrivate)!
-            let bufEe1 = device.makeBuffer(length: maxEe * 4, options: .storageModePrivate)!
+                let bufPos = device.makeBuffer(length: vCount * 12, options: .storageModeShared)!
+                let bufFaces = device.makeBuffer(bytes: sc.faces, length: sc.faces.count * 4, options: .storageModeShared)!
+                let bufEdges = device.makeBuffer(bytes: edges, length: edges.count * 4, options: .storageModeShared)!
+                let bufFaceAABBs = device.makeBuffer(length: fCount * 24, options: .storageModePrivate)!
+                let bufEdgeAABBs = device.makeBuffer(length: eCount * 24, options: .storageModePrivate)!
+                let bufCounters = device.makeBuffer(length: 16, options: .storageModeShared)!
+                let bufVtV = device.makeBuffer(length: maxVt * 4, options: .storageModePrivate)!
+                let bufVtF = device.makeBuffer(length: maxVt * 4, options: .storageModePrivate)!
+                let bufEe0 = device.makeBuffer(length: maxEe * 4, options: .storageModePrivate)!
+                let bufEe1 = device.makeBuffer(length: maxEe * 4, options: .storageModePrivate)!
 
-            let fGeom = MTLAccelerationStructureBoundingBoxGeometryDescriptor()
-            fGeom.boundingBoxBuffer = bufFaceAABBs
-            fGeom.boundingBoxCount = fCount
-            fGeom.boundingBoxStride = 24
-            let fDesc = MTLPrimitiveAccelerationStructureDescriptor()
-            fDesc.geometryDescriptors = [fGeom]
-            fDesc.usage = [.refit, .preferFastBuild]
+                let fGeom = MTLAccelerationStructureBoundingBoxGeometryDescriptor()
+                fGeom.boundingBoxBuffer = bufFaceAABBs
+                fGeom.boundingBoxCount = fCount
+                fGeom.boundingBoxStride = 24
+                let fDesc = MTLPrimitiveAccelerationStructureDescriptor()
+                fDesc.geometryDescriptors = [fGeom]
+                fDesc.usage = [.refit, .preferFastBuild]
 
-            let eGeom = MTLAccelerationStructureBoundingBoxGeometryDescriptor()
-            eGeom.boundingBoxBuffer = bufEdgeAABBs
-            eGeom.boundingBoxCount = eCount
-            eGeom.boundingBoxStride = 24
-            let eDesc = MTLPrimitiveAccelerationStructureDescriptor()
-            eDesc.geometryDescriptors = [eGeom]
-            eDesc.usage = [.refit, .preferFastBuild]
+                let eGeom = MTLAccelerationStructureBoundingBoxGeometryDescriptor()
+                eGeom.boundingBoxBuffer = bufEdgeAABBs
+                eGeom.boundingBoxCount = eCount
+                eGeom.boundingBoxStride = 24
+                let eDesc = MTLPrimitiveAccelerationStructureDescriptor()
+                eDesc.geometryDescriptors = [eGeom]
+                eDesc.usage = [.refit, .preferFastBuild]
 
-            let fSizes = device.accelerationStructureSizes(descriptor: fDesc)
-            let eSizes = device.accelerationStructureSizes(descriptor: eDesc)
-            let fAccel = device.makeAccelerationStructure(size: fSizes.accelerationStructureSize)!
-            let eAccel = device.makeAccelerationStructure(size: eSizes.accelerationStructureSize)!
-            let buildScratch = device.makeBuffer(length: max(fSizes.buildScratchBufferSize, eSizes.buildScratchBufferSize), options: .storageModePrivate)!
-            let refitScratch = device.makeBuffer(length: max(16, max(fSizes.refitScratchBufferSize, eSizes.refitScratchBufferSize)), options: .storageModePrivate)!
+                let fSizes = device.accelerationStructureSizes(descriptor: fDesc)
+                let eSizes = device.accelerationStructureSizes(descriptor: eDesc)
+                let fAccel = device.makeAccelerationStructure(size: fSizes.accelerationStructureSize)!
+                let eAccel = device.makeAccelerationStructure(size: eSizes.accelerationStructureSize)!
+                let buildScratch = device.makeBuffer(length: max(fSizes.buildScratchBufferSize, eSizes.buildScratchBufferSize), options: .storageModePrivate)!
+                let refitScratch = device.makeBuffer(length: max(16, max(fSizes.refitScratchBufferSize, eSizes.refitScratchBufferSize)), options: .storageModePrivate)!
 
-            var params = RtParamsHost(
-                vertexCount: UInt32(vCount), faceCount: UInt32(fCount), edgeCount: UInt32(eCount),
-                maxVtPairs: UInt32(maxVt), maxEePairs: UInt32(maxEe),
-                queryRadius: sc.queryRadius, queryRadiusSq: sc.queryRadius * sc.queryRadius
-            )
+                var params = RtParamsHost(
+                    vertexCount: UInt32(vCount), faceCount: UInt32(fCount), edgeCount: UInt32(eCount),
+                    maxVtPairs: UInt32(maxVt), maxEePairs: UInt32(maxEe),
+                    queryRadius: sc.queryRadius, queryRadiusSq: sc.queryRadius * sc.queryRadius
+                )
 
-            // Precompute frames
-            let frames = (0..<sc.steps).map { sc.makeFrame($0) }
+                // Precompute frames
+                let frames = (0..<sc.steps).map { sc.makeFrame($0) }
 
-            // Initial build on frame 0
-            frames[0].withUnsafeBytes { bufPos.contents().copyMemory(from: $0.baseAddress!, byteCount: vCount * 12) }
-            do {
-                let cmd = queue.makeCommandBuffer()!
-                let enc = cmd.makeComputeCommandEncoder()!
-                enc.setComputePipelineState(psoAabb)
-                enc.setBytes(&params, length: MemoryLayout<RtParamsHost>.stride, index: 0)
-                enc.setBuffer(bufPos, offset: 0, index: 1)
-                enc.setBuffer(bufFaces, offset: 0, index: 2)
-                enc.setBuffer(bufEdges, offset: 0, index: 3)
-                enc.setBuffer(bufFaceAABBs, offset: 0, index: 4)
-                enc.setBuffer(bufEdgeAABBs, offset: 0, index: 5)
-                enc.setBuffer(bufCounters, offset: 0, index: 6)
-                let maxN = max(fCount, eCount)
-                enc.dispatchThreadgroups(MTLSize(width: (maxN + 255) / 256, height: 1, depth: 1),
-                                         threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
-                enc.endEncoding()
-                let aEnc = cmd.makeAccelerationStructureCommandEncoder()!
-                aEnc.build(accelerationStructure: fAccel, descriptor: fDesc, scratchBuffer: buildScratch, scratchBufferOffset: 0)
-                aEnc.build(accelerationStructure: eAccel, descriptor: eDesc, scratchBuffer: buildScratch, scratchBufferOffset: 0)
-                aEnc.endEncoding()
-                cmd.commit(); cmd.waitUntilCompleted()
-            }
-
-            // Median of 3 runs
-            var medR = [Double](), medQ = [Double](), medT = [Double]()
-            var lastVt: UInt32 = 0, lastEe: UInt32 = 0
-            for run in 0..<3 {
-                var rSum = 0.0, qSum = 0.0
-                for s in 0..<sc.steps {
-                    frames[s].withUnsafeBytes { bufPos.contents().copyMemory(from: $0.baseAddress!, byteCount: vCount * 12) }
-
-                    let cmdR = queue.makeCommandBuffer()!
-                    let encA = cmdR.makeComputeCommandEncoder()!
-                    encA.setComputePipelineState(psoAabb)
-                    encA.setBytes(&params, length: MemoryLayout<RtParamsHost>.stride, index: 0)
-                    encA.setBuffer(bufPos, offset: 0, index: 1)
-                    encA.setBuffer(bufFaces, offset: 0, index: 2)
-                    encA.setBuffer(bufEdges, offset: 0, index: 3)
-                    encA.setBuffer(bufFaceAABBs, offset: 0, index: 4)
-                    encA.setBuffer(bufEdgeAABBs, offset: 0, index: 5)
-                    encA.setBuffer(bufCounters, offset: 0, index: 6)
+                // Initial build on frame 0
+                frames[0].withUnsafeBytes { bufPos.contents().copyMemory(from: $0.baseAddress!, byteCount: vCount * 12) }
+                do {
+                    let cmd = queue.makeCommandBuffer()!
+                    let enc = cmd.makeComputeCommandEncoder()!
+                    enc.setComputePipelineState(psoAabb)
+                    enc.setBytes(&params, length: MemoryLayout<RtParamsHost>.stride, index: 0)
+                    enc.setBuffer(bufPos, offset: 0, index: 1)
+                    enc.setBuffer(bufFaces, offset: 0, index: 2)
+                    enc.setBuffer(bufEdges, offset: 0, index: 3)
+                    enc.setBuffer(bufFaceAABBs, offset: 0, index: 4)
+                    enc.setBuffer(bufEdgeAABBs, offset: 0, index: 5)
+                    enc.setBuffer(bufCounters, offset: 0, index: 6)
                     let maxN = max(fCount, eCount)
-                    encA.dispatchThreadgroups(MTLSize(width: (maxN + 255) / 256, height: 1, depth: 1),
-                                              threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
-                    encA.endEncoding()
-                    let aEnc = cmdR.makeAccelerationStructureCommandEncoder()!
-                    aEnc.refit(sourceAccelerationStructure: fAccel, descriptor: fDesc, destinationAccelerationStructure: fAccel, scratchBuffer: refitScratch, scratchBufferOffset: 0)
-                    aEnc.refit(sourceAccelerationStructure: eAccel, descriptor: eDesc, destinationAccelerationStructure: eAccel, scratchBuffer: refitScratch, scratchBufferOffset: 0)
+                    enc.dispatchThreadgroups(MTLSize(width: (maxN + 255) / 256, height: 1, depth: 1),
+                                             threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+                    enc.endEncoding()
+                    let aEnc = cmd.makeAccelerationStructureCommandEncoder()!
+                    aEnc.build(accelerationStructure: fAccel, descriptor: fDesc, scratchBuffer: buildScratch, scratchBufferOffset: 0)
+                    aEnc.build(accelerationStructure: eAccel, descriptor: eDesc, scratchBuffer: buildScratch, scratchBufferOffset: 0)
                     aEnc.endEncoding()
-                    cmdR.commit(); cmdR.waitUntilCompleted()
-                    rSum += (cmdR.gpuEndTime - cmdR.gpuStartTime) * 1000.0
-
-                    let cmdQ = queue.makeCommandBuffer()!
-                    let encQ = cmdQ.makeComputeCommandEncoder(dispatchType: .concurrent)!
-                    encQ.setComputePipelineState(psoVt)
-                    encQ.setBytes(&params, length: MemoryLayout<RtParamsHost>.stride, index: 0)
-                    encQ.setBuffer(bufPos, offset: 0, index: 1)
-                    encQ.setBuffer(bufFaces, offset: 0, index: 2)
-                    encQ.setAccelerationStructure(fAccel, bufferIndex: 3)
-                    encQ.setBuffer(bufCounters, offset: 0, index: 4)
-                    encQ.setBuffer(bufVtV, offset: 0, index: 5)
-                    encQ.setBuffer(bufVtF, offset: 0, index: 6)
-                    encQ.dispatchThreadgroups(MTLSize(width: (vCount + 127) / 128, height: 1, depth: 1),
-                                              threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
-
-                    encQ.setComputePipelineState(psoEe)
-                    encQ.setBytes(&params, length: MemoryLayout<RtParamsHost>.stride, index: 0)
-                    encQ.setBuffer(bufPos, offset: 0, index: 1)
-                    encQ.setBuffer(bufEdges, offset: 0, index: 2)
-                    encQ.setAccelerationStructure(eAccel, bufferIndex: 3)
-                    encQ.setBuffer(bufCounters, offset: 0, index: 4)
-                    encQ.setBuffer(bufEe0, offset: 0, index: 5)
-                    encQ.setBuffer(bufEe1, offset: 0, index: 6)
-                    encQ.dispatchThreadgroups(MTLSize(width: (eCount + 127) / 128, height: 1, depth: 1),
-                                              threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
-                    encQ.endEncoding()
-                    cmdQ.commit(); cmdQ.waitUntilCompleted()
-                    qSum += (cmdQ.gpuEndTime - cmdQ.gpuStartTime) * 1000.0
-
-                    if run == 0, let out = pairStream {
-                        let cnt = bufCounters.contents().bindMemory(to: UInt32.self, capacity: 2)
-                        let nVt = min(Int(cnt[0]), maxVt), nEe = min(Int(cnt[1]), maxEe)
-                        out.appendPairs(readBack(queue, bufVtV, count: nVt), readBack(queue, bufVtF, count: nVt))
-                        out.appendPairs(readBack(queue, bufEe0, count: nEe), readBack(queue, bufEe1, count: nEe))
-                    }
-
-                    if run == 2 && s == sc.steps - 1 {
-                        let ptr = bufCounters.contents().bindMemory(to: UInt32.self, capacity: 2)
-                        lastVt = ptr[0]; lastEe = ptr[1]
-                    }
+                    cmd.commit(); cmd.waitUntilCompleted()
                 }
-                medR.append(rSum / Double(sc.steps))
-                medQ.append(qSum / Double(sc.steps))
-                medT.append((rSum + qSum) / Double(sc.steps))
+
+                // Median of 3 runs (skipping first warmupSteps substeps, matching fcd-bench / score.sh)
+                let timedSteps = max(1, sc.steps - warmupSteps)
+                var medR = [Double](), medQ = [Double](), medT = [Double]()
+                var lastVt: UInt32 = 0, lastEe: UInt32 = 0
+                for run in 0..<3 {
+                    var rSum = 0.0, qSum = 0.0
+                    for s in 0..<sc.steps {
+                        frames[s].withUnsafeBytes { bufPos.contents().copyMemory(from: $0.baseAddress!, byteCount: vCount * 12) }
+
+                        let cmdR = queue.makeCommandBuffer()!
+                        let encA = cmdR.makeComputeCommandEncoder()!
+                        encA.setComputePipelineState(psoAabb)
+                        encA.setBytes(&params, length: MemoryLayout<RtParamsHost>.stride, index: 0)
+                        encA.setBuffer(bufPos, offset: 0, index: 1)
+                        encA.setBuffer(bufFaces, offset: 0, index: 2)
+                        encA.setBuffer(bufEdges, offset: 0, index: 3)
+                        encA.setBuffer(bufFaceAABBs, offset: 0, index: 4)
+                        encA.setBuffer(bufEdgeAABBs, offset: 0, index: 5)
+                        encA.setBuffer(bufCounters, offset: 0, index: 6)
+                        let maxN = max(fCount, eCount)
+                        encA.dispatchThreadgroups(MTLSize(width: (maxN + 255) / 256, height: 1, depth: 1),
+                                                  threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+                        encA.endEncoding()
+                        let aEnc = cmdR.makeAccelerationStructureCommandEncoder()!
+                        aEnc.refit(sourceAccelerationStructure: fAccel, descriptor: fDesc, destinationAccelerationStructure: fAccel, scratchBuffer: refitScratch, scratchBufferOffset: 0)
+                        aEnc.refit(sourceAccelerationStructure: eAccel, descriptor: eDesc, destinationAccelerationStructure: eAccel, scratchBuffer: refitScratch, scratchBufferOffset: 0)
+                        aEnc.endEncoding()
+                        cmdR.commit(); cmdR.waitUntilCompleted()
+                        if s >= warmupSteps {
+                            rSum += (cmdR.gpuEndTime - cmdR.gpuStartTime) * 1000.0
+                        }
+
+                        let cmdQ = queue.makeCommandBuffer()!
+                        let encQ = cmdQ.makeComputeCommandEncoder(dispatchType: .concurrent)!
+                        encQ.setComputePipelineState(psoVt)
+                        encQ.setBytes(&params, length: MemoryLayout<RtParamsHost>.stride, index: 0)
+                        encQ.setBuffer(bufPos, offset: 0, index: 1)
+                        encQ.setBuffer(bufFaces, offset: 0, index: 2)
+                        encQ.setAccelerationStructure(fAccel, bufferIndex: 3)
+                        encQ.setBuffer(bufCounters, offset: 0, index: 4)
+                        encQ.setBuffer(bufVtV, offset: 0, index: 5)
+                        encQ.setBuffer(bufVtF, offset: 0, index: 6)
+                        encQ.dispatchThreadgroups(MTLSize(width: (vCount + 127) / 128, height: 1, depth: 1),
+                                                  threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+
+                        encQ.setComputePipelineState(psoEe)
+                        encQ.setBytes(&params, length: MemoryLayout<RtParamsHost>.stride, index: 0)
+                        encQ.setBuffer(bufPos, offset: 0, index: 1)
+                        encQ.setBuffer(bufEdges, offset: 0, index: 2)
+                        encQ.setAccelerationStructure(eAccel, bufferIndex: 3)
+                        encQ.setBuffer(bufCounters, offset: 0, index: 4)
+                        encQ.setBuffer(bufEe0, offset: 0, index: 5)
+                        encQ.setBuffer(bufEe1, offset: 0, index: 6)
+                        encQ.dispatchThreadgroups(MTLSize(width: (eCount + 127) / 128, height: 1, depth: 1),
+                                                  threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+                        encQ.endEncoding()
+                        cmdQ.commit(); cmdQ.waitUntilCompleted()
+                        if s >= warmupSteps {
+                            qSum += (cmdQ.gpuEndTime - cmdQ.gpuStartTime) * 1000.0
+                        }
+
+                        if run == 0, let out = pairStream {
+                            let cnt = bufCounters.contents().bindMemory(to: UInt32.self, capacity: 2)
+                            let nVt = min(Int(cnt[0]), maxVt), nEe = min(Int(cnt[1]), maxEe)
+                            out.appendPairs(readBack(queue, bufVtV, count: nVt), readBack(queue, bufVtF, count: nVt))
+                            out.appendPairs(readBack(queue, bufEe0, count: nEe), readBack(queue, bufEe1, count: nEe))
+                        }
+
+                        if run == 2 && s == sc.steps - 1 {
+                            let ptr = bufCounters.contents().bindMemory(to: UInt32.self, capacity: 2)
+                            lastVt = ptr[0]; lastEe = ptr[1]
+                        }
+                    }
+                    medR.append(rSum / Double(timedSteps))
+                    medQ.append(qSum / Double(timedSteps))
+                    medT.append((rSum + qSum) / Double(timedSteps))
+                }
+                medR.sort(); medQ.sort(); medT.sort()
+                sumRefit += medR[1]; sumQuery += medQ[1]; sumTotal += medT[1]
+                pairStream?.append(medT[1])
+                print(String(format: "| %-21s | %dV / %dF / %dE | %8.3f | %8.3f | **%8.3f** | %u / %u |",
+                             (sc.name as NSString).utf8String!, vCount, fCount, eCount,
+                             medR[1], medQ[1], medT[1], lastVt, lastEe))
+                jsonScenes.append([
+                    "name": sc.name,
+                    "vertices": vCount,
+                    "faces": fCount,
+                    "edges": eCount,
+                    "steps": sc.steps,
+                    "timed_steps": timedSteps,
+                    "refit_ms": medR[1],
+                    "query_ms": medQ[1],
+                    "total_ms": medT[1],
+                    "last_vt": lastVt,
+                    "last_ee": lastEe,
+                ])
             }
-            medR.sort(); medQ.sort(); medT.sort()
-            sumRefit += medR[1]; sumQuery += medQ[1]; sumTotal += medT[1]
-            pairStream?.append(medT[1])
-            print(String(format: "| %-21s | %dV / %dF / %dE | %8.3f | %8.3f | **%8.3f** | %u / %u |",
-                         (sc.name as NSString).utf8String!, vCount, fCount, eCount,
-                         medR[1], medQ[1], medT[1], lastVt, lastEe))
         }
         print(String(format: "\n**Sum GPU ms (%d scenes):** Refit = `%.3f ms`, Query = `%.3f ms`, **Total = `%.3f ms`**",
                      scenarios.count, sumRefit, sumQuery, sumTotal))
+        if let path = jsonPath {
+            let payload: [String: Any] = [
+                "baseline": "metal_rt",
+                "device": device.name,
+                "scene_count": scenarios.count,
+                "warmup_skipped": warmupSteps,
+                "sum_refit_ms": sumRefit,
+                "sum_query_ms": sumQuery,
+                "sum_total_ms": sumTotal,
+                "scenes": jsonScenes,
+            ]
+            let data = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: URL(fileURLWithPath: path))
+        }
         if let out = pairStream, !out.close() {
             fputs("Error: writing the pair stream failed.\n", stderr)
             exit(2)
