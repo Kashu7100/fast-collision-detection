@@ -496,6 +496,39 @@ BenchResult runDirectedArm(
     return res;
 }
 
+struct MegaChunk {
+    uint32_t first, count;
+    FcdDetector* detector = nullptr;
+};
+
+std::vector<MegaChunk> partitionWorlds(uint32_t worlds, uint32_t width) {
+    const uint32_t limit = std::max(1u, 262144u / width);
+    std::vector<MegaChunk> chunks;
+    for (uint32_t first = 0; first < worlds; ) {
+        const uint32_t count = std::min(limit, worlds - first);
+        chunks.push_back({first, count});
+        first += count;
+    }
+    return chunks;
+}
+
+int testChunkPartition() {
+    const uint32_t width = GRID_N * GRID_N + PROBE_N * PROBE_N;
+    for (uint32_t worlds : {1u, 30u, 31u, 32u, 62u, 63u, 128u, 1024u}) {
+        uint32_t next = 0;
+        for (const auto& chunk : partitionWorlds(worlds, width)) {
+            if (chunk.first != next || chunk.count != std::min(31u, worlds - next)) {
+                std::fprintf(stderr, "Invalid chunk [%u, +%u) at W=%u\n", chunk.first, chunk.count, worlds);
+                return 1;
+            }
+            next += chunk.count;
+        }
+        if (next != worlds) return 1;
+    }
+    std::fprintf(stderr, "Mega-mesh chunk partition passed.\n");
+    return 0;
+}
+
 // Legacy workaround baseline: pack unreferenced probes + target into a mega-mesh via fcd_create
 // (chunked to <= 31 worlds per instance to bound memory and tree depth, matching cuda/bench/directed_vt.cpp).
 BenchResult runGeneralMegaMeshArm(
@@ -511,8 +544,10 @@ BenchResult runGeneralMegaMeshArm(
     const uint32_t fCount = static_cast<uint32_t>(faces.size() / 3u);
     const uint32_t qCount = static_cast<uint32_t>(queryRest.size() / 3u);
     const uint32_t width = qCount + vCount;
-    const uint32_t chunk = std::min<uint32_t>(worlds, std::max<uint32_t>(1u, 262144u / width));
-    const uint32_t numChunks = (worlds + chunk - 1u) / chunk;
+    auto chunks = partitionWorlds(worlds, width);
+    const size_t numChunks = chunks.size();
+    // Each detector uses a prefix of the same packed rest geometry.
+    const uint32_t chunk = chunks.front().count;
     const uint32_t side = static_cast<uint32_t>(std::ceil(std::cbrt(static_cast<double>(chunk))));
     const float packSpacing = 0.60f;
 
@@ -547,35 +582,41 @@ BenchResult runGeneralMegaMeshArm(
 
     FcdConfig cfg{};
     fcd_default_config(backend, QUERY_RADIUS, &cfg);
-    FcdDetector* det = fcd_create(megaRest.data(), chunk * width, megaFaces.data(), chunk * fCount, &cfg);
-    if (!det) {
-        std::fprintf(stderr, "general fcd_create failed (backend=%d, chunk=%u)\n", static_cast<int>(backend), chunk);
-        std::exit(1);
+    // Keep each world's history in the same detector slot for all steps of a trajectory.
+    // Only scratch outputs can be shared across sequential dispatches.
+    uint32_t maxVt = 0u, maxEe = 0u;
+    uint64_t standaloneBytes = 0;
+    for (auto& part : chunks) {
+        part.detector = fcd_create(megaRest.data(), part.count * width, megaFaces.data(), part.count * fCount, &cfg);
+        if (!part.detector) {
+            std::fprintf(stderr, "general fcd_create failed (backend=%d, first=%u, count=%u)\n",
+                         static_cast<int>(backend), part.first, part.count);
+            std::exit(1);
+        }
+        uint32_t vt = 0u, ee = 0u;
+        fcd_get_pair_capacity(part.detector, &vt, &ee);
+        maxVt = std::max(maxVt, vt);
+        maxEe = std::max(maxEe, ee);
+        // Subtract the preallocated standalone buffers from every resident detector.
+        fcd_get_result_capacity(part.detector, &vt, &ee);
+        standaloneBytes += static_cast<uint64_t>(part.count) * width * 12ULL +
+                           (static_cast<uint64_t>(vt) + ee) * 8ULL + 64ULL;
     }
 
+    FcdDetector* det = chunks.front().detector;  // Device and command queue for shared scratch.
     const uint64_t memAfter = fcd_metal_allocated_bytes(det);
-    // Note: FastCollisionEngine pre-allocates standalone output buffers inside fcd_create; subtract
-    // them so detector Mem (MiB) reports internal detector state on the same footing as CUDA.
-    uint32_t resVt = 0u, resEe = 0u;
-    fcd_get_result_capacity(det, &resVt, &resEe);
-    const uint64_t standaloneBytes =
-        static_cast<uint64_t>(chunk) * width * 12ULL +
-        (static_cast<uint64_t>(resVt) + resEe) * 8ULL + 64ULL;
     const uint64_t rawDelta = (memAfter > memBefore) ? (memAfter - memBefore) : 0ULL;
     const double detectorMemMiB = (rawDelta > standaloneBytes)
         ? static_cast<double>(rawDelta - standaloneBytes) / (1024.0 * 1024.0)
         : static_cast<double>(rawDelta) / (1024.0 * 1024.0);
 
-    uint32_t maxVt = 0u, maxEe = 0u;
-    fcd_get_pair_capacity(det, &maxVt, &maxEe);
-
     std::vector<std::vector<void*>> bPacked(NUM_STEPS, std::vector<void*>(numChunks, nullptr));
     std::vector<float> hPack(static_cast<size_t>(chunk) * width * 3u);
     for (uint32_t s = 0u; s < NUM_STEPS; ++s) {
         for (uint32_t ch = 0u; ch < numChunks; ++ch) {
-            const uint32_t wStart = std::min(ch * chunk, worlds - chunk);
-            for (uint32_t c = 0u; c < chunk; ++c) {
-                const uint32_t w = wStart + c;
+            const auto& part = chunks[ch];
+            for (uint32_t c = 0u; c < part.count; ++c) {
+                const uint32_t w = part.first + c;
                 const float gx = static_cast<float>(c % side) * packSpacing;
                 const float gy = static_cast<float>((c / side) % side) * packSpacing;
                 const float gz = static_cast<float>(c / (side * side)) * packSpacing;
@@ -596,7 +637,8 @@ BenchResult runGeneralMegaMeshArm(
                     hPack[dst + 2u] = stepTargets[s][src + 2u] + gz;
                 }
             }
-            bPacked[s][ch] = fcd_metal_buffer_create(det, hPack.data(), hPack.size() * sizeof(float));
+            const size_t bytes = static_cast<size_t>(part.count) * width * 3u * sizeof(float);
+            bPacked[s][ch] = fcd_metal_buffer_create(part.detector, hPack.data(), bytes);
         }
     }
 
@@ -611,15 +653,15 @@ BenchResult runGeneralMegaMeshArm(
     const uint32_t stepsPerCmd = (numChunks >= 16u) ? 6u : NUM_STEPS;
 
     auto runTrajectory = [&]() -> double {
-        fcd_reset(det);
+        for (const auto& part : chunks) fcd_reset(part.detector);
         double totalMs = 0.0;
         for (uint32_t sBase = 0u; sBase < NUM_STEPS; sBase += stepsPerCmd) {
             void* cmd = fcd_metal_command_buffer_create(det);
             const uint32_t sEnd = std::min(NUM_STEPS, sBase + stepsPerCmd);
             for (uint32_t s = sBase; s < sEnd; ++s) {
                 for (uint32_t ch = 0u; ch < numChunks; ++ch) {
-                    if (fcd_metal_encode_detect(det, cmd, bPacked[s][ch], QUERY_RADIUS,
-                                                bVtV, bVtF, bEe0, bEe1, bCounts, 0u, 0u) < 0) {
+                    if (fcd_metal_encode_detect(chunks[ch].detector, cmd, bPacked[s][ch], QUERY_RADIUS,
+                                                bVtV, bVtF, bEe0, bEe1, bCounts, 0u, 0u) != 1) {
                         std::fprintf(stderr, "fcd_metal_encode_detect failed\n");
                         std::exit(1);
                     }
@@ -660,7 +702,7 @@ BenchResult runGeneralMegaMeshArm(
     fcd_metal_buffer_destroy(bEe0);
     fcd_metal_buffer_destroy(bEe1);
     fcd_metal_buffer_destroy(bCounts);
-    fcd_destroy(det);
+    for (const auto& part : chunks) fcd_destroy(part.detector);
     return res;
 }
 
@@ -892,6 +934,7 @@ static int runNearestRegressionTest() {
 
 int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--test-chunks") == 0) return testChunkPartition();
         if (std::strcmp(argv[i], "--test-nearest") == 0) {
             return runNearestRegressionTest();
         }

@@ -803,8 +803,9 @@ struct DvtWorldState {
     uint originXBits;
     uint originYBits;
     uint originZBits;
+    uint historyVersion;
 };
-static_assert(sizeof(DvtWorldState) == 32, "DvtWorldState must be 32 bytes");
+static_assert(sizeof(DvtWorldState) == 36, "DvtWorldState must be 36 bytes");
 
 struct DvtMeshletParams {
     uint  targetVertexCount;
@@ -822,7 +823,7 @@ struct DvtMeshletParams {
     uint  hasActiveMask;
     uint  hasNearestDist2;
     uint  curRadiusSqBits;
-    uint  _pad0;
+    uint  historyVersion;
     float queryRadiusSq;
     float discRadiusSq;
     float cflStepSq;
@@ -1026,8 +1027,10 @@ kernel void dvt_ms_gather_cfl(
     }
 
     device DvtWorldState* ws = worldStates + w;
-    const uint curStep = ws->step;
-    const uint flagSlot = curStep & 1u;
+    // Each encode carries its own version. Reset on the GPU in dispatch order,
+    // even if the application changed filters before committing this buffer.
+    const bool reset = ws->step == 0u || ws->historyVersion != u.historyVersion;
+    const uint flagSlot = ws->step & 1u;
 
     device const float* targetWorld = targetXyz + size_t(w) * size_t(u.targetVertexCount) * 3ul;
     device const float* queryWorld = queryXyz + size_t(w) * size_t(u.queryCount) * 3ul;
@@ -1044,7 +1047,7 @@ kernel void dvt_ms_gather_cfl(
         ws->originZBits = as_type<uint>(origin.z);
 
         const float prevR2 = as_type<float>(ws->lastRadiusSqBits);
-        if (curStep == 0u || (ws->sinceDisc + 1u) >= u.stride || u.queryRadiusSq > prevR2) {
+        if (reset || (ws->sinceDisc + 1u) >= u.stride || u.queryRadiusSq > prevR2) {
             atomic_store_explicit(&ws->doDisc[flagSlot], 1u, memory_order_relaxed);
         }
     }
@@ -1055,7 +1058,7 @@ kernel void dvt_ms_gather_cfl(
     if (idx < u.targetVertexCount) {
         const uint origV = reordToOrigV[idx];
         const float3 p = dvtReadV3(targetWorld, origV);
-        if (curStep != 0u) {
+        if (!reset) {
             const float3 prevStep = targetPos4[idx].xyz;
             const float3 prevDisc = targetPrevDisc4[idx].xyz;
             const float3 dpStep = p - prevStep;
@@ -1069,7 +1072,7 @@ kernel void dvt_ms_gather_cfl(
         targetPos4[idx] = float4(p, 0.0f);
     }
 
-    if (curStep != 0u && idx < u.queryCount) {
+    if (!reset && idx < u.queryCount) {
         const uint origQ = reordToOrigQ[idx];
         const uint globalQ = w * u.queryCount + origQ;
         const bool isAct = (u.hasActiveMask == 0u) || (activeQueries[globalQ] != 0u);
@@ -1375,7 +1378,7 @@ kernel void dvt_ms_query_vt(
 
     // Warm-start from prior cached witnesses & SIMD neighbors before scanning boxes.
     uint prevX = DVT_INVALID_ID;
-    if (active) {
+    if (active && ws.step != 0u && ws.historyVersion == u.historyVersion) {
         const uint4 prev0 = vtTopK[myRq * DVT_MS_STRIDE4];
         prevX = prev0.x;
         if (prevX < maxSlot) {
@@ -1661,6 +1664,7 @@ kernel void dvt_ms_advance_state(
     device DvtWorldState& ws = worldStates[gid];
     const uint didDisc = atomic_load_explicit(&ws.doDisc[ws.step & 1u], memory_order_relaxed);
     ws.step = ws.step + 1u;
+    ws.historyVersion = u.historyVersion;
     ws.lastRadiusSqBits = u.curRadiusSqBits;
     if (didDisc != 0u) {
         ws.sinceDisc = 0u;

@@ -347,6 +347,71 @@ final class DirectedVtTests: XCTestCase {
         }
     }
 
+    private let islands: [Float] = [
+        0, 0, 0,    1, 0, 0,    0, 1, 0,
+        0, 0, 0.05, 1, 0, 0.05, 0, 1, 0.05,
+    ]
+    private let point: [Float] = [0.2, 0.2, 0.01]
+
+    func testConcurrentFirstGroupSpecialization() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires a Metal device") }
+        // Reserve a distinct cache key for this test so other group tests cannot prewarm it.
+        let config = CollisionConfig(backend: .meshletKnn, queryRadius: 0.1, bvhTopK: 16, stTopK: 8)
+        let detectors = try (0..<24).map { _ in
+            try DirectedVtCollisionEngine(
+                device: device, restTargetPositions: islands, faces: [0, 1, 2, 3, 4, 5],
+                restQueryPositions: point, worldCount: 1, config: config
+            )
+        }
+        DispatchQueue.concurrentPerform(iterations: detectors.count) { i in
+            let detector = detectors[i]
+            do {
+                try detector.setGroups(queryGroupIds: [0], faceGroupIds: [0, 1])
+                let result = detector.detectNearest(targetPositions: islands, queryPositions: point)
+                XCTAssertEqual(result.nearestFace, [1], "detector \(i)")
+            } catch {
+                XCTFail("detector \(i) failed to specialize group pipelines: \(error)")
+            }
+        }
+    }
+
+    func testEncodedQueriesKeepTheirGroupConfiguration() throws {
+        guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires a Metal device") }
+        let targets = try XCTUnwrap(device.makeBuffer(bytes: islands, length: islands.count * 4, options: .storageModeShared))
+        let queries = try XCTUnwrap(device.makeBuffer(bytes: point, length: point.count * 4, options: .storageModeShared))
+        for backend: CollisionBackend in [.bvh8, .meshletKnn] {
+            let detector = try DirectedVtCollisionEngine(
+                device: device, restTargetPositions: islands, faces: [0, 1, 2, 3, 4, 5],
+                restQueryPositions: point, worldCount: 1,
+                config: CollisionConfig(backend: backend, queryRadius: 0.1)
+            )
+            let cmd = try XCTUnwrap(detector.queue.makeCommandBuffer())
+            let enc = try XCTUnwrap(cmd.makeComputeCommandEncoder())
+            let outputs = try (0..<4).map { _ in
+                try XCTUnwrap(device.makeBuffer(length: 4, options: .storageModeShared))
+            }
+            // Disconnected triangles make stale reuse visible when a face becomes eligible.
+            let filters: [UInt32?] = [0, 1, 0, nil]
+            for (i, group) in filters.enumerated() {
+                if let group {
+                    try detector.setGroups(queryGroupIds: [group], faceGroupIds: [0, 1])
+                } else {
+                    try detector.setGroups(queryGroupIds: nil, faceGroupIds: nil)
+                }
+                XCTAssertTrue(detector.encodeDirectedVtNearest(
+                    encoder: enc, targetPositions: targets, queryPositions: queries, nearestFace: outputs[i]
+                ))
+                enc.memoryBarrier(scope: .buffers)
+            }
+            enc.endEncoding()
+            cmd.commit()
+            cmd.waitUntilCompleted()
+            XCTAssertEqual(cmd.status, .completed, "\(String(describing: cmd.error))")
+            let ids = outputs.map { $0.contents().load(as: Int32.self) }
+            XCTAssertEqual(ids, [1, 0, 1, 0], "\(backend)")
+        }
+    }
+
     func testGroupExclusionAcrossBackendsAndUpdates() throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires a Metal device") }
 

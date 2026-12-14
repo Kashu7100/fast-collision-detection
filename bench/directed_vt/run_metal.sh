@@ -17,6 +17,7 @@ clang++ -std=c++17 -O3 -Wall -Wextra -Werror \
   -Wl,-rpath,"${ROOT_DIR}/.build/release" \
   -o "${BUILD_DIR}/metal_bench"
 
-echo "[3/3] Running --test-nearest check & multi-world scaling benchmark..." >&2
+echo "[3/3] Running chunk and nearest checks & multi-world scaling benchmark..." >&2
+"${BUILD_DIR}/metal_bench" --test-chunks >&2
 "${BUILD_DIR}/metal_bench" --test-nearest >&2
 "${BUILD_DIR}/metal_bench" "$@"

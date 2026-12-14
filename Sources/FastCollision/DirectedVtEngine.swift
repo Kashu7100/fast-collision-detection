@@ -72,7 +72,7 @@ private struct DvtMeshletParams {
     var hasActiveMask: UInt32 = 0
     var hasNearestDist2: UInt32 = 0
     var curRadiusSqBits: UInt32 = 0
-    var _pad0: UInt32 = 0
+    var historyVersion: UInt32 = 0
     var queryRadiusSq: Float = 0
     var discRadiusSq: Float = 0
     var cflStepSq: Float = 0
@@ -107,20 +107,37 @@ private final class DirectedVtPipelines {
 
     let bvhRefitBottom: MTLComputePipelineState
     let bvhRefitUpper: MTLComputePipelineState
-    // Indexed by boxTest ? 1 : 0
-    private let bvhQueryNoGrp: [MTLComputePipelineState]
-    private let bvhNearestNoGrp: [MTLComputePipelineState]
-    private var bvhQueryGrp: [MTLComputePipelineState]?
-    private var bvhNearestGrp: [MTLComputePipelineState]?
-
     let msGatherCfl: MTLComputePipelineState
     let msBuildBoxes: MTLComputePipelineState
     let msAdvanceState: MTLComputePipelineState
-    // Indexed by nearestOnly ? 1 : 0
-    private let msQueryNoGrp: [MTLComputePipelineState]
-    private let msReuseNoGrp: [MTLComputePipelineState]
-    private var msQueryGrp: [MTLComputePipelineState]?
-    private var msReuseGrp: [MTLComputePipelineState]?
+    struct Queries {
+        // BVH arrays are indexed by boxTest, Meshlet arrays by nearestOnly.
+        let bvhQuery: [MTLComputePipelineState]
+        let bvhNearest: [MTLComputePipelineState]
+        let msQuery: [MTLComputePipelineState]
+        let msReuse: [MTLComputePipelineState]
+
+        init(device: MTLDevice, lib: MTLLibrary, useGroups: Bool) throws {
+            func make(_ name: String, boxTest: Bool = false, nearestOnly: Bool = false) throws -> MTLComputePipelineState {
+                let fcv = MTLFunctionConstantValues()
+                var bt = boxTest
+                var no = nearestOnly
+                var ug = useGroups
+                fcv.setConstantValue(&bt, type: .bool, index: 0)
+                fcv.setConstantValue(&no, type: .bool, index: 1)
+                fcv.setConstantValue(&ug, type: .bool, index: 2)
+                let fn = try lib.makeFunction(name: name, constantValues: fcv)
+                return try device.makeComputePipelineState(function: fn)
+            }
+            bvhQuery = try [false, true].map { try make("dvt_bvh8_query", boxTest: $0) }
+            bvhNearest = try [false, true].map { try make("dvt_bvh8_query_nearest", boxTest: $0, nearestOnly: true) }
+            msQuery = try [false, true].map { try make("dvt_ms_query_vt", nearestOnly: $0) }
+            msReuse = try [false, true].map { try make("dvt_ms_reuse_vt", nearestOnly: $0) }
+        }
+    }
+
+    let plainQueries: Queries
+    private var cachedGroupQueries: Queries?
 
     private init(device: MTLDevice, bvhTopK: Int, msTopK: Int) throws {
         self.device = device
@@ -164,88 +181,17 @@ private final class DirectedVtPipelines {
         msBuildBoxes   = try plainPso("dvt_ms_build_boxes")
         msAdvanceState = try plainPso("dvt_ms_advance_state")
 
-        bvhQueryNoGrp = [
-            try Self.makeSpecialisedPso(device: device, lib: lib, name: "dvt_bvh8_query", boxTest: false, nearestOnly: false, useGroups: false),
-            try Self.makeSpecialisedPso(device: device, lib: lib, name: "dvt_bvh8_query", boxTest: true,  nearestOnly: false, useGroups: false),
-        ]
-        bvhNearestNoGrp = [
-            try Self.makeSpecialisedPso(device: device, lib: lib, name: "dvt_bvh8_query_nearest", boxTest: false, nearestOnly: true, useGroups: false),
-            try Self.makeSpecialisedPso(device: device, lib: lib, name: "dvt_bvh8_query_nearest", boxTest: true,  nearestOnly: true, useGroups: false),
-        ]
-        msQueryNoGrp = [
-            try Self.makeSpecialisedPso(device: device, lib: lib, name: "dvt_ms_query_vt", boxTest: false, nearestOnly: false, useGroups: false),
-            try Self.makeSpecialisedPso(device: device, lib: lib, name: "dvt_ms_query_vt", boxTest: false, nearestOnly: true,  useGroups: false),
-        ]
-        msReuseNoGrp = [
-            try Self.makeSpecialisedPso(device: device, lib: lib, name: "dvt_ms_reuse_vt", boxTest: false, nearestOnly: false, useGroups: false),
-            try Self.makeSpecialisedPso(device: device, lib: lib, name: "dvt_ms_reuse_vt", boxTest: false, nearestOnly: true,  useGroups: false),
-        ]
+        plainQueries = try Queries(device: device, lib: lib, useGroups: false)
     }
 
-    private static func makeSpecialisedPso(
-        device: MTLDevice, lib: MTLLibrary, name: String,
-        boxTest: Bool, nearestOnly: Bool, useGroups: Bool
-    ) throws -> MTLComputePipelineState {
-        let fcv = MTLFunctionConstantValues()
-        var bt = boxTest
-        var no = nearestOnly
-        var ug = useGroups
-        fcv.setConstantValue(&bt, type: .bool, index: 0)
-        fcv.setConstantValue(&no, type: .bool, index: 1)
-        fcv.setConstantValue(&ug, type: .bool, index: 2)
-        let fn = try lib.makeFunction(name: name, constantValues: fcv)
-        return try device.makeComputePipelineState(function: fn)
-    }
-
-    private func ensureGroupPsos() throws {
-        if bvhQueryGrp != nil { return }
+    // Detectors share the cache. Publish all specializations together, only on success.
+    func groupQueries() throws -> Queries {
         groupLock.lock()
         defer { groupLock.unlock() }
-        if bvhQueryGrp != nil { return }
-        bvhQueryGrp = [
-            try Self.makeSpecialisedPso(device: device, lib: lib, name: "dvt_bvh8_query", boxTest: false, nearestOnly: false, useGroups: true),
-            try Self.makeSpecialisedPso(device: device, lib: lib, name: "dvt_bvh8_query", boxTest: true,  nearestOnly: false, useGroups: true),
-        ]
-        bvhNearestGrp = [
-            try Self.makeSpecialisedPso(device: device, lib: lib, name: "dvt_bvh8_query_nearest", boxTest: false, nearestOnly: true, useGroups: true),
-            try Self.makeSpecialisedPso(device: device, lib: lib, name: "dvt_bvh8_query_nearest", boxTest: true,  nearestOnly: true, useGroups: true),
-        ]
-        msQueryGrp = [
-            try Self.makeSpecialisedPso(device: device, lib: lib, name: "dvt_ms_query_vt", boxTest: false, nearestOnly: false, useGroups: true),
-            try Self.makeSpecialisedPso(device: device, lib: lib, name: "dvt_ms_query_vt", boxTest: false, nearestOnly: true,  useGroups: true),
-        ]
-        msReuseGrp = [
-            try Self.makeSpecialisedPso(device: device, lib: lib, name: "dvt_ms_reuse_vt", boxTest: false, nearestOnly: false, useGroups: true),
-            try Self.makeSpecialisedPso(device: device, lib: lib, name: "dvt_ms_reuse_vt", boxTest: false, nearestOnly: true,  useGroups: true),
-        ]
-    }
-
-    func psoBvhQuery(boxTest: Bool, useGroups: Bool) -> MTLComputePipelineState {
-        let idx = boxTest ? 1 : 0
-        if !useGroups { return bvhQueryNoGrp[idx] }
-        try! ensureGroupPsos()
-        return bvhQueryGrp![idx]
-    }
-
-    func psoBvhNearest(boxTest: Bool, useGroups: Bool) -> MTLComputePipelineState {
-        let idx = boxTest ? 1 : 0
-        if !useGroups { return bvhNearestNoGrp[idx] }
-        try! ensureGroupPsos()
-        return bvhNearestGrp![idx]
-    }
-
-    func psoMsQuery(nearestOnly: Bool, useGroups: Bool) -> MTLComputePipelineState {
-        let idx = nearestOnly ? 1 : 0
-        if !useGroups { return msQueryNoGrp[idx] }
-        try! ensureGroupPsos()
-        return msQueryGrp![idx]
-    }
-
-    func psoMsReuse(nearestOnly: Bool, useGroups: Bool) -> MTLComputePipelineState {
-        let idx = nearestOnly ? 1 : 0
-        if !useGroups { return msReuseNoGrp[idx] }
-        try! ensureGroupPsos()
-        return msReuseGrp![idx]
+        if let cachedGroupQueries { return cachedGroupQueries }
+        let queries = try Queries(device: device, lib: lib, useGroups: true)
+        cachedGroupQueries = queries
+        return queries
     }
 }
 
@@ -265,7 +211,7 @@ public final class DirectedVtCollisionEngine {
     public private(set) var config: CollisionConfig
     public let maxVtPairs: Int
     public private(set) var lastFoundVtCount: Int = 0
-    public private(set) var groupsEnabled: Bool = false
+    public var groupsEnabled: Bool { groups != nil }
 
     private let pipelines: DirectedVtPipelines
     private let restTargetPositions: [Float]
@@ -275,9 +221,13 @@ public final class DirectedVtCollisionEngine {
     private let bufQueryOrder: MTLBuffer
     private let bufDummy: MTLBuffer
 
-    // Optional group exclusion buffers (kept alive at stable addresses once allocated)
-    private var bufQueryGroupIds: MTLBuffer?
-    private var bufFaceGroupIds: MTLBuffer?
+    private struct Groups {
+        let query: MTLBuffer
+        let face: MTLBuffer
+        let pipelines: DirectedVtPipelines.Queries
+    }
+    private var groups: Groups?
+    private var historyVersion: UInt32 = 1
 
     // Lazy BVH8 state
     private struct Bvh8State {
@@ -310,14 +260,6 @@ public final class DirectedVtCollisionEngine {
         let superBoxes: MTLBuffer
         let vtTopK: MTLBuffer
         let worldStates: MTLBuffer
-
-        func reset() {
-            memset(worldStates.contents(), 0, worldStates.length)
-            memset(vtTopK.contents(), 0xFF, vtTopK.length)
-            memset(queryPrevDisc4.contents(), 0, queryPrevDisc4.length)
-            memset(targetPos4.contents(), 0, targetPos4.length)
-            memset(targetPrevDisc4.contents(), 0, targetPrevDisc4.length)
-        }
     }
     private var msState: MeshletState?
 
@@ -688,7 +630,7 @@ public final class DirectedVtCollisionEngine {
               let mbBytes = Int(exactly: UInt64(w) * UInt64(numBlk) * 384),
               let sbBytes = Int(exactly: UInt64(w) * UInt64(numSuperBlk) * 384),
               let topKBytes = Int(exactly: UInt64(w) * UInt64(queryCount) * UInt64(candBytesPerQuery)),
-              let wsBytes = Int(exactly: UInt64(w) * 32),
+              let wsBytes = Int(exactly: UInt64(w) * 36), // sizeof(DvtWorldState)
               let bufR2O = Self.uploadPtr(device, view.reord_to_orig_v, byteCount: targetVertexCount * 4),
               let bufMVerts = Self.uploadPtr(device, view.meshlet_reord_verts, byteCount: slotCount * 4),
               let bufMFCnt = Self.uploadPtr(device, view.meshlet_face_count, byteCount: mCount * 4),
@@ -726,7 +668,6 @@ public final class DirectedVtCollisionEngine {
             vtTopK: bufVtTopK,
             worldStates: bufWS
         )
-        built.reset()
         msState = built
         return built
     }
@@ -740,9 +681,9 @@ public final class DirectedVtCollisionEngine {
             guard ensureBvh8() != nil else { return }
             config.backend = .bvh8
         } else {
-            guard let ms = ensureMeshlet(highRecall: config.meshletHighRecall) else { return }
+            guard ensureMeshlet(highRecall: config.meshletHighRecall) != nil else { return }
             config.backend = .meshletKnn
-            ms.reset()
+            invalidateHistory()
         }
     }
 
@@ -759,11 +700,23 @@ public final class DirectedVtCollisionEngine {
     /// Reset temporal candidate caches and clear last found count (call on simulation reset / teleport).
     public func reset() {
         lastFoundVtCount = 0
-        msState?.reset()
+        invalidateHistory()
+    }
+
+    private func invalidateHistory() {
+        if historyVersion == .max {
+            // Don't reuse a version that queued work may have written. Retained
+            // command buffers keep the old state alive until their work finishes.
+            msState = nil
+            historyVersion = 1
+        } else {
+            historyVersion += 1
+        }
     }
 
     /// Configure or clear optional per-query / per-face self-group exclusion IDs (shared across worlds).
-    /// Pass `(nil, nil)` to disable group exclusion with zero runtime overhead.
+    /// Pass `(nil, nil)` to disable exclusion. Each encode captures its current group IDs.
+    /// Serialize calls on each detector and use command buffers that retain referenced resources.
     public func setGroups(queryGroupIds: [UInt32]?, faceGroupIds: [UInt32]?) throws {
         if (queryGroupIds == nil) != (faceGroupIds == nil) {
             throw NSError(domain: "FastCollision", code: 40,
@@ -774,17 +727,13 @@ public final class DirectedVtCollisionEngine {
                 throw NSError(domain: "FastCollision", code: 41,
                               userInfo: [NSLocalizedDescriptionKey: "Group ID lengths must match queryCount (\(queryCount)) and faceCount (\(faceCount))"])
             }
-            let rc = qIds.withUnsafeBufferPointer { qBuf in
-                fIds.withUnsafeBufferPointer { fBuf in
-                    setGroupsRaw(queryGroupIds: qBuf.baseAddress, faceGroupIds: fBuf.baseAddress)
+            try qIds.withUnsafeBufferPointer { qBuf in
+                try fIds.withUnsafeBufferPointer { fBuf in
+                    try updateGroups(query: qBuf.baseAddress, face: fBuf.baseAddress)
                 }
             }
-            if rc != 0 {
-                throw NSError(domain: "FastCollision", code: 42,
-                              userInfo: [NSLocalizedDescriptionKey: "Failed to upload group exclusion buffers"])
-            }
         } else {
-            _ = setGroupsRaw(queryGroupIds: nil, faceGroupIds: nil)
+            try updateGroups(query: nil, face: nil)
         }
     }
 
@@ -795,27 +744,27 @@ public final class DirectedVtCollisionEngine {
         faceGroupIds: UnsafePointer<UInt32>?
     ) -> Int32 {
         if (queryGroupIds == nil) != (faceGroupIds == nil) { return -1 }
-        guard let qPtr = queryGroupIds, let fPtr = faceGroupIds else {
-            groupsEnabled = false
-            lastFoundVtCount = 0
-            msState?.reset()
+        do {
+            try updateGroups(query: queryGroupIds, face: faceGroupIds)
             return 0
+        } catch {
+            return -1
         }
+    }
 
-        if bufQueryGroupIds == nil || bufFaceGroupIds == nil {
-            guard let newQ = Self.allocShared(device, bytes: queryCount * 4),
-                  let newF = Self.allocShared(device, bytes: faceCount * 4) else {
-                return -1
+    private func updateGroups(query: UnsafePointer<UInt32>?, face: UnsafePointer<UInt32>?) throws {
+        if let query, let face {
+            // A previously encoded dispatch may still reference the old buffers.
+            guard let q = Self.uploadPtr(device, query, byteCount: queryCount * 4),
+                  let f = Self.uploadPtr(device, face, byteCount: faceCount * 4) else {
+                throw NSError(domain: "FastCollision", code: 42,
+                              userInfo: [NSLocalizedDescriptionKey: "Failed to upload group exclusion buffers"])
             }
-            bufQueryGroupIds = newQ
-            bufFaceGroupIds = newF
+            groups = Groups(query: q, face: f, pipelines: try pipelines.groupQueries())
+        } else {
+            groups = nil
         }
-        bufQueryGroupIds!.contents().copyMemory(from: qPtr, byteCount: queryCount * 4)
-        bufFaceGroupIds!.contents().copyMemory(from: fPtr, byteCount: faceCount * 4)
-        groupsEnabled = true
-        lastFoundVtCount = 0
-        msState?.reset()
-        return 0
+        reset()
     }
 
     private func resolveRadius(_ queryRadius: Float?) -> Float? {
@@ -842,9 +791,9 @@ public final class DirectedVtCollisionEngine {
     ) -> Bool {
         guard let qR = resolveRadius(queryRadius) else { return false }
         let vtCap = UInt32((overrideMaxVt ?? 0) > 0 ? overrideMaxVt! : maxVtPairs)
-        let useGrp = groupsEnabled && bufQueryGroupIds != nil && bufFaceGroupIds != nil
-        let qGrpBuf = useGrp ? bufQueryGroupIds! : bufDummy
-        let fGrpBuf = useGrp ? bufFaceGroupIds! : bufDummy
+        let queries = groups?.pipelines ?? pipelines.plainQueries
+        let qGrpBuf = groups?.query ?? bufDummy
+        let fGrpBuf = groups?.face ?? bufDummy
         let maskBuf = activeQueries ?? bufDummy
 
         if config.backend == .bvh8 {
@@ -875,7 +824,7 @@ public final class DirectedVtCollisionEngine {
             encodeBvhUpperPasses(encoder: enc, bvh: bvh, params: &p)
 
             let boxTest = qR < FCD_BVH8_BOX_TEST_RADIUS
-            let pso = pipelines.psoBvhQuery(boxTest: boxTest, useGroups: useGrp)
+            let pso = queries.bvhQuery[boxTest ? 1 : 0]
             let qGroups = max(1, (queryCount + DirectedVtConstants.bvhQueryTgSize - 1) / DirectedVtConstants.bvhQueryTgSize)
             enc.setComputePipelineState(pso)
             enc.setBytes(&p, length: MemoryLayout<DvtBvh8Params>.stride, index: 0)
@@ -934,7 +883,7 @@ public final class DirectedVtCollisionEngine {
                                  threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
 
         let reuseGroups = max(1, (queryCount + DirectedVtConstants.msReuseTgSize - 1) / DirectedVtConstants.msReuseTgSize)
-        enc.setComputePipelineState(pipelines.psoMsReuse(nearestOnly: false, useGroups: useGrp))
+        enc.setComputePipelineState(queries.msReuse[0])
         enc.setBytes(&u, length: MemoryLayout<DvtMeshletParams>.stride, index: 0)
         enc.setBuffer(ms.targetPos4, offset: 0, index: 1)
         enc.setBuffer(queryPositions, offset: 0, index: 2)
@@ -956,7 +905,7 @@ public final class DirectedVtCollisionEngine {
         enc.memoryBarrier(scope: .buffers)
 
         let discGroups = max(1, (Int(u.queryClusterCount) + DirectedVtConstants.msVtSimdGroupsPerTg - 1) / DirectedVtConstants.msVtSimdGroupsPerTg)
-        enc.setComputePipelineState(pipelines.psoMsQuery(nearestOnly: false, useGroups: useGrp))
+        enc.setComputePipelineState(queries.msQuery[0])
         enc.setBytes(&u, length: MemoryLayout<DvtMeshletParams>.stride, index: 0)
         enc.setBuffer(ms.targetPos4, offset: 0, index: 1)
         enc.setBuffer(queryPositions, offset: 0, index: 2)
@@ -1004,9 +953,9 @@ public final class DirectedVtCollisionEngine {
         nearestDist2: MTLBuffer? = nil
     ) -> Bool {
         guard let qR = resolveRadius(queryRadius) else { return false }
-        let useGrp = groupsEnabled && bufQueryGroupIds != nil && bufFaceGroupIds != nil
-        let qGrpBuf = useGrp ? bufQueryGroupIds! : bufDummy
-        let fGrpBuf = useGrp ? bufFaceGroupIds! : bufDummy
+        let queries = groups?.pipelines ?? pipelines.plainQueries
+        let qGrpBuf = groups?.query ?? bufDummy
+        let fGrpBuf = groups?.face ?? bufDummy
         let maskBuf = activeQueries ?? bufDummy
         let dist2Buf = nearestDist2 ?? bufDummy
 
@@ -1038,7 +987,7 @@ public final class DirectedVtCollisionEngine {
             encodeBvhUpperPasses(encoder: enc, bvh: bvh, params: &p)
 
             let boxTest = qR < FCD_BVH8_BOX_TEST_RADIUS
-            let pso = pipelines.psoBvhNearest(boxTest: boxTest, useGroups: useGrp)
+            let pso = queries.bvhNearest[boxTest ? 1 : 0]
             let qGroups = max(1, (queryCount + DirectedVtConstants.bvhQueryTgSize - 1) / DirectedVtConstants.bvhQueryTgSize)
             enc.setComputePipelineState(pso)
             enc.setBytes(&p, length: MemoryLayout<DvtBvh8Params>.stride, index: 0)
@@ -1096,7 +1045,7 @@ public final class DirectedVtCollisionEngine {
                                  threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
 
         let reuseGroups = max(1, (queryCount + DirectedVtConstants.msReuseTgSize - 1) / DirectedVtConstants.msReuseTgSize)
-        enc.setComputePipelineState(pipelines.psoMsReuse(nearestOnly: true, useGroups: useGrp))
+        enc.setComputePipelineState(queries.msReuse[1])
         enc.setBytes(&u, length: MemoryLayout<DvtMeshletParams>.stride, index: 0)
         enc.setBuffer(ms.targetPos4, offset: 0, index: 1)
         enc.setBuffer(queryPositions, offset: 0, index: 2)
@@ -1118,7 +1067,7 @@ public final class DirectedVtCollisionEngine {
         enc.memoryBarrier(scope: .buffers)
 
         let discGroups = max(1, (Int(u.queryClusterCount) + DirectedVtConstants.msVtSimdGroupsPerTg - 1) / DirectedVtConstants.msVtSimdGroupsPerTg)
-        enc.setComputePipelineState(pipelines.psoMsQuery(nearestOnly: true, useGroups: useGrp))
+        enc.setComputePipelineState(queries.msQuery[1])
         enc.setBytes(&u, length: MemoryLayout<DvtMeshletParams>.stride, index: 0)
         enc.setBuffer(ms.targetPos4, offset: 0, index: 1)
         enc.setBuffer(queryPositions, offset: 0, index: 2)
@@ -1202,6 +1151,7 @@ public final class DirectedVtCollisionEngine {
         hasNearestDist2: Bool
     ) -> DvtMeshletParams {
         var u = ms.params
+        u.historyVersion = historyVersion
         u.maxVtPairs = maxVt
         u.clearCounters = clearCounters ? 1 : 0
         u.hasActiveMask = hasMask ? 1 : 0
