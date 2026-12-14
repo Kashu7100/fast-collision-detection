@@ -31,6 +31,11 @@ FcdDetector* fcd_cuda_clone(const FcdDetector* source);
 // `override_max_vt` / `override_max_ee` == 0 uses the detector's configured capacities.
 // `query_radius` <= 0 uses the detector's configured query_radius.
 //
+// CUDA Graph capture note: host-side temporal scheduling (ping-pong buffers and stride phase)
+// is frozen at capture time. For multi-step amortized BVH8 replay (including
+// `fcd_set_bvh_high_recall`), warm step 0 outside capture and record a full `2 * bvh_stride`
+// step cycle so ping-pong history buffers alternate across replays.
+//
 // Returns:
 //   1  if GPU kernels were enqueued into `stream`
 //   0  if this step was skipped (amortized BVH8 stride; pair buffers & counters stay valid)

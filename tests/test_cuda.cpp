@@ -2008,6 +2008,148 @@ void testGridHashAllocationRetry() {
     fcd_destroy(det);
 }
 
+void testBvhHighRecallAndCudaGraph() {
+    std::printf("[test] bvh8 Tier-2 high-recall CFL refresh, stop-after-jump, buffer swap & CUDA Graph\n");
+    std::vector<float> farPos, closePos, midPos;
+    std::vector<uint32_t> faces;
+    makeTwoSheets(12, 0.01f, 0.05f, farPos, faces);
+    makeTwoSheets(12, 0.01f, 0.002f, closePos, faces);
+    makeTwoSheets(12, 0.01f, 0.003f, midPos, faces);
+    const uint32_t nv = static_cast<uint32_t>(farPos.size() / 3);
+    const uint32_t nf = static_cast<uint32_t>(faces.size() / 3);
+    const float qR = 0.0075f;
+
+    // Fresh stride-2 cold step-0 detector provides the exact Top-8 reference on closePos & midPos.
+    FcdConfig amortCfg{};
+    fcd_default_config(FCD_BACKEND_BVH8, qR, &amortCfg);
+    amortCfg.bvh_stride = 2u;
+    FcdDetector* refTop8Close = fcd_create(farPos.data(), nv, faces.data(), nf, &amortCfg);
+    FcdDetector* refTop8Mid = fcd_create(farPos.data(), nv, faces.data(), nf, &amortCfg);
+    CHECK(refTop8Close != nullptr && refTop8Mid != nullptr, "refTop8 bvh8 create failed");
+    if (!refTop8Close || !refTop8Mid) {
+        if (refTop8Close) fcd_destroy(refTop8Close);
+        if (refTop8Mid) fcd_destroy(refTop8Mid);
+        return;
+    }
+    FcdDetectStats exactCloseStats{}, exactMidStats{};
+    CHECK(fcd_detect(refTop8Close, closePos.data(), qR, nullptr, nullptr, nullptr, nullptr, &exactCloseStats) == 0,
+          "refTop8Close detect failed");
+    CHECK(fcd_detect(refTop8Mid, midPos.data(), qR, nullptr, nullptr, nullptr, nullptr, &exactMidStats) == 0,
+          "refTop8Mid detect failed");
+    CHECK(exactCloseStats.vt_count > 0u && exactCloseStats.ee_count > 0u, "refTop8Close found no contacts");
+
+    FcdDetector* amortDet = fcd_create(farPos.data(), nv, faces.data(), nf, &amortCfg);
+    FcdDetector* highDet = fcd_create(farPos.data(), nv, faces.data(), nf, &amortCfg);
+    CHECK(amortDet != nullptr && highDet != nullptr, "amortized/high bvh8 create failed");
+    if (!amortDet || !highDet) {
+        fcd_destroy(refTop8Close);
+        fcd_destroy(refTop8Mid);
+        if (amortDet) fcd_destroy(amortDet);
+        if (highDet) fcd_destroy(highDet);
+        return;
+    }
+    fcd_set_bvh_high_recall(highDet, 1);
+
+    // Step 0 (even): sheets 5 cm apart (0 contacts).
+    FcdDetectStats s0Amort{}, s0High{};
+    CHECK(fcd_detect(amortDet, farPos.data(), qR, nullptr, nullptr, nullptr, nullptr, &s0Amort) == 0, "s0 amort");
+    CHECK(fcd_detect(highDet, farPos.data(), qR, nullptr, nullptr, nullptr, nullptr, &s0High) == 0, "s0 high");
+    CHECK(s0Amort.vt_count == 0u && s0High.vt_count == 0u, "s0 unexpected contacts");
+
+    // Step 1 (odd): sudden jump to 2 mm separation (> 0.25r prediction error).
+    // Default Tier-3 amortized BVH8 skips odd steps; Tier-2 high-recall refreshes on device.
+    FcdDetectStats s1Amort{}, s1High{};
+    CHECK(fcd_detect(amortDet, closePos.data(), qR, nullptr, nullptr, nullptr, nullptr, &s1Amort) == 0, "s1 amort");
+    CHECK(fcd_detect(highDet, closePos.data(), qR, nullptr, nullptr, nullptr, nullptr, &s1High) == 0, "s1 high");
+    CHECK(s1Amort.vt_count == 0u && s1Amort.ee_count == 0u, "Tier-3 amort should skip odd step 1");
+    CHECKF(s1High.vt_count == exactCloseStats.vt_count && s1High.ee_count == exactCloseStats.ee_count,
+           "Tier-2 odd-step refresh mismatch: got (%u, %u), expected (%u, %u)",
+           s1High.vt_count, s1High.ee_count, exactCloseStats.vt_count, exactCloseStats.ee_count);
+
+    // Step 2 (even): resting at 2 mm after 50 mm -> 2 mm jump (lookahead predicts -22 mm, so Pass 2
+    // current-pose union must preserve all 2 mm contacts!).
+    FcdDetectStats s2High{};
+    CHECK(fcd_detect(highDet, closePos.data(), qR, nullptr, nullptr, nullptr, nullptr, &s2High) == 0, "s2 high");
+    CHECKF(s2High.vt_count >= exactCloseStats.vt_count && s2High.ee_count >= exactCloseStats.ee_count,
+           "Tier-2 stop-after-jump step 2 lost contacts: got (%u, %u), expected >= (%u, %u)",
+           s2High.vt_count, s2High.ee_count, exactCloseStats.vt_count, exactCloseStats.ee_count);
+
+    uint32_t maxVt = 0u, maxEe = 0u;
+    fcd_get_pair_capacity(highDet, &maxVt, &maxEe);
+    DeviceDetectBuffers dbuf, dbufReplacement;
+    CHECK(dbuf.alloc(closePos, maxVt, maxEe), "dbuf alloc failed");
+    CHECK(dbufReplacement.alloc(closePos, maxVt, maxEe), "dbufReplacement alloc failed");
+    cudaStream_t stream = nullptr;
+    CHECK(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking) == cudaSuccess, "stream create failed");
+    if (dbuf.d_pos && dbufReplacement.d_pos && stream) {
+        // Zero-copy replacement output buffer on a stationary odd step must force a refresh into the new buffer.
+        fcd_reset(highDet);
+        CHECK(fcd_cuda_encode_detect(highDet, dbuf.d_pos, qR, dbuf.d_vtV, dbuf.d_vtF,
+                                     dbuf.d_ee0, dbuf.d_ee1, dbuf.d_counters, 0, 0, stream) == 1,
+              "step 0 into dbuf failed");
+        CHECK(fcd_cuda_encode_detect(highDet, dbuf.d_pos, qR, dbufReplacement.d_vtV, dbufReplacement.d_vtF,
+                                     dbufReplacement.d_ee0, dbufReplacement.d_ee1, dbufReplacement.d_counters,
+                                     0, 0, stream) == 1,
+              "step 1 replacement output buffer encode failed");
+        uint32_t repCounts[2]{};
+        CHECK(cudaMemcpyAsync(repCounts, dbufReplacement.d_counters, sizeof(repCounts),
+                              cudaMemcpyDeviceToHost, stream) == cudaSuccess, "repCounts memcpy");
+        CHECK(cudaStreamSynchronize(stream) == cudaSuccess, "repCounts sync");
+        CHECKF(repCounts[0] == exactCloseStats.vt_count && repCounts[1] == exactCloseStats.ee_count,
+               "replacement output buffer not populated on odd step: (%u, %u) vs (%u, %u)",
+               repCounts[0], repCounts[1], exactCloseStats.vt_count, exactCloseStats.ee_count);
+
+        // Full 4-step (`2 * bvh_stride`) CUDA Graph cycle after step-0 warm-up, replayed across moving frames.
+        fcd_reset(highDet);
+        CHECK(cudaMemcpyAsync(dbuf.d_pos, farPos.data(), farPos.size() * sizeof(float),
+                              cudaMemcpyHostToDevice, stream) == cudaSuccess, "warm farPos copy");
+        CHECK(fcd_cuda_encode_detect(highDet, dbuf.d_pos, qR, dbuf.d_vtV, dbuf.d_vtF,
+                                     dbuf.d_ee0, dbuf.d_ee1, dbuf.d_counters, 0, 0, stream) == 1,
+              "warm step 0 encode failed");
+        CHECK(cudaStreamSynchronize(stream) == cudaSuccess, "warm step 0 sync");
+
+        cudaGraph_t cycleGraph = nullptr;
+        cudaGraphExec_t cycleExec = nullptr;
+        CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal) == cudaSuccess, "begin capture 4-step cycle");
+        for (int s = 0; s < 4; ++s) {
+            CHECK(fcd_cuda_encode_detect(highDet, dbuf.d_pos, qR, dbuf.d_vtV, dbuf.d_vtF,
+                                         dbuf.d_ee0, dbuf.d_ee1, dbuf.d_counters, 0, 0, stream) == 1,
+                  "4-step cycle encode failed");
+        }
+        CHECK(cudaStreamEndCapture(stream, &cycleGraph) == cudaSuccess && cycleGraph != nullptr,
+              "end capture 4-step cycle");
+        if (cycleGraph) {
+            CHECK(instantiateGraph(&cycleExec, cycleGraph) == cudaSuccess && cycleExec != nullptr,
+                  "instantiate 4-step cycle");
+            if (cycleExec) {
+                const std::vector<float>* replayFrames[3] = { &closePos, &farPos, &midPos };
+                const FcdDetectStats expected[3] = { exactCloseStats, FcdDetectStats{0u, 0u, 0.0}, exactMidStats };
+                for (int r = 0; r < 3; ++r) {
+                    CHECK(cudaMemcpyAsync(dbuf.d_pos, replayFrames[r]->data(),
+                                          replayFrames[r]->size() * sizeof(float),
+                                          cudaMemcpyHostToDevice, stream) == cudaSuccess, "replay frame copy");
+                    CHECK(cudaGraphLaunch(cycleExec, stream) == cudaSuccess, "launch 4-step cycle");
+                    uint32_t counts[2]{};
+                    CHECK(cudaMemcpyAsync(counts, dbuf.d_counters, sizeof(counts),
+                                          cudaMemcpyDeviceToHost, stream) == cudaSuccess, "replay counts copy");
+                    CHECK(cudaStreamSynchronize(stream) == cudaSuccess, "replay sync");
+                    CHECKF(counts[0] == expected[r].vt_count && counts[1] == expected[r].ee_count,
+                           "4-step CUDA Graph replay %d mismatch: (%u, %u) vs (%u, %u)",
+                           r, counts[0], counts[1], expected[r].vt_count, expected[r].ee_count);
+                }
+                cudaGraphExecDestroy(cycleExec);
+            }
+            cudaGraphDestroy(cycleGraph);
+        }
+    }
+    if (stream) cudaStreamDestroy(stream);
+
+    fcd_destroy(highDet);
+    fcd_destroy(amortDet);
+    fcd_destroy(refTop8Mid);
+    fcd_destroy(refTop8Close);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2041,6 +2183,7 @@ int main(int argc, char** argv) {
     testDirectedVtRadiusShrinkAndGrow();
     testDirectedVtGroupExclusion();
     testGridHashAllocationRetry();
+    testBvhHighRecallAndCudaGraph();
 
     if (g_failures == 0) {
         std::printf("ALL CUDA REGRESSION TESTS PASSED\n");

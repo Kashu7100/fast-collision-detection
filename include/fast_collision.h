@@ -82,6 +82,10 @@ void fcd_set_backend(FcdDetector* det, FcdBackend backend);
 // Toggle ST-kNN Tier-3 fast propagation budget (0 = standard Tier-2 budget, non-zero = fast Tier-3 budget).
 void fcd_set_fast_budget(FcdDetector* det, int enabled);
 
+// Toggle BVH8 Tier-2 high-recall amortized mode for bvh_stride > 1 (0 = default Tier-3 midpoint
+// amortization; non-zero = full-window lookahead extrapolation + GPU 0.25r prediction-error CFL refresh).
+void fcd_set_bvh_high_recall(FcdDetector* det, int enabled);
+
 // Reset temporal candidate caches (call on simulation reset / teleport).
 void fcd_reset(FcdDetector* det);
 

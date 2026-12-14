@@ -182,11 +182,14 @@ kernel void bvh8_refit_both_bottom(
     device const float4* prevPos4 [[buffer(11)]],
     device float4* predPos4Out [[buffer(12)]],
     device atomic_uint* fastFlag [[buffer(13)]],
+    constant uint& refitFlags [[buffer(14)]],
     uint tgId [[threadgroup_position_in_grid]],
     uint lid [[thread_index_in_threadgroup]]
 ) {
     bool isSecondPass = (faceU.predictScale < 0.0f);
-    if (!isSecondPass && tgId == 0u && lid == 0u) {
+    bool skipPos4 = isSecondPass || ((refitFlags & FCD_BVH8_REFIT_SKIP_POS4) != 0u);
+    bool preserveCnt = (refitFlags & FCD_BVH8_REFIT_PRESERVE_COUNTERS) != 0u;
+    if (!isSecondPass && !preserveCnt && tgId == 0u && lid == 0u) {
         atomic_store_explicit(&pairCounts[0], 0u, memory_order_relaxed);
         atomic_store_explicit(&pairCounts[1], 0u, memory_order_relaxed);
     }
@@ -199,21 +202,23 @@ kernel void bvh8_refit_both_bottom(
         if (v < faceU.vertexCount) {
             uint o = v * 3u;
             float3 p = float3(pos[o], pos[o + 1u], pos[o + 2u]);
-            if (!isSecondPass) {
+            if (!skipPos4) {
                 pos4Out[v] = float4(p, 0.0f);
             }
 #if BVH8_SWEPT
-            float pScale = abs(faceU.predictScale);
+            bool currentPoseSecondPass = isSecondPass && (abs(faceU.predictScale) < 1.0e-20f);
+            float pScale = currentPoseSecondPass ? 0.0f : abs(faceU.predictScale);
             if (pScale > 0.0f) {
                 float3 dv = p - prevPos4[v].xyz;
                 predPos4Out[v] = float4(p + dv * pScale, 0.0f);
                 if (!isSecondPass) {
-                    float3 dpFull = dv * (2.0f * pScale);
+                    float fullMul = ((refitFlags & FCD_BVH8_REFIT_FULL_LOOKAHEAD) != 0u) ? pScale : (2.0f * pScale);
+                    float3 dpFull = dv * fullMul;
                     if (dot(dpFull, dpFull) > 0.25f * faceU.queryRadiusSq) {
                         atomic_store_explicit(&fastFlag[0], 1u, memory_order_relaxed);
                     }
                 }
-            } else {
+            } else if (!currentPoseSecondPass) {
                 predPos4Out[v] = float4(p, 0.0f);
             }
 #endif
@@ -249,7 +254,7 @@ kernel void bvh8_refit_both_bottom(
             float3 b = bvhReadV3(pos, fv.y);
             float3 c = bvhReadV3(pos, fv.z);
 #if BVH8_SWEPT
-            float pScale = abs(u.predictScale);
+            float pScale = (isSecondPass && abs(u.predictScale) < 1.0e-20f) ? 0.0f : abs(u.predictScale);
             if (pScale > 0.0f) {
                 a += (a - prevPos4[fv.x].xyz) * pScale;
                 b += (b - prevPos4[fv.y].xyz) * pScale;
@@ -265,7 +270,7 @@ kernel void bvh8_refit_both_bottom(
             float3 a = bvhReadV3(pos, ev.x);
             float3 b = bvhReadV3(pos, ev.y);
 #if BVH8_SWEPT
-            float pScale = abs(u.predictScale);
+            float pScale = (isSecondPass && abs(u.predictScale) < 1.0e-20f) ? 0.0f : abs(u.predictScale);
             if (pScale > 0.0f) {
                 a += (a - prevPos4[ev.x].xyz) * pScale;
                 b += (b - prevPos4[ev.y].xyz) * pScale;
@@ -394,6 +399,23 @@ kernel void bvh8_refit_both_upper(
             scratchOut[localTg].loX = rLo.x; scratchOut[localTg].loY = rLo.y; scratchOut[localTg].loZ = rLo.z;
             scratchOut[localTg].hiX = rHi.x; scratchOut[localTg].hiY = rHi.y; scratchOut[localTg].hiZ = rHi.z;
         }
+    }
+}
+
+kernel void bvh8_check_pred_cfl(
+    constant Bvh8Params& faceU [[buffer(0)]],
+    device const float* pos [[buffer(1)]],
+    device const float4* predPos4 [[buffer(2)]],
+    device atomic_uint* fastFlag [[buffer(3)]],
+    uint tid [[thread_position_in_grid]]
+) {
+    if (tid >= faceU.vertexCount) return;
+    float3 p = bvhReadV3(pos, tid);
+    float3 pred = predPos4[tid].xyz;
+    float3 err = p - pred;
+    if (bvh8NonFinite3(p) || bvh8NonFinite3(pred) ||
+        dot(err, err) > FCD_BVH8_PRED_CFL_R2_SCALE * faceU.queryRadiusSq) {
+        atomic_store_explicit(&fastFlag[0], 1u, memory_order_relaxed);
     }
 }
 

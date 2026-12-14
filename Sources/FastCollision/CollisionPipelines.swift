@@ -132,6 +132,7 @@ final class CollisionPipelines {
     let psoBvh8RefitBothUpper: MTLComputePipelineState
     let psoBvh8QueryBoth: MTLComputePipelineState
     let psoBvh8QueryBothBox: MTLComputePipelineState
+    let psoBvh8CheckPredCfl: MTLComputePipelineState
     let psoBvh8PrepareCflIndirect: MTLComputePipelineState
     let psoGridClear: MTLComputePipelineState
     let psoGridCountPrims: MTLComputePipelineState
@@ -232,6 +233,7 @@ final class CollisionPipelines {
         psoBvh8RefitBothUpper    = try device.makeComputePipelineState(function: bvhLib.makeFunction(name: "bvh8_refit_both_upper")!)
         psoBvh8QueryBoth         = try makeBvh8QueryPso(boxTest: false)
         psoBvh8QueryBothBox      = try makeBvh8QueryPso(boxTest: true)
+        psoBvh8CheckPredCfl      = try device.makeComputePipelineState(function: bvhLib.makeFunction(name: "bvh8_check_pred_cfl")!)
         psoBvh8PrepareCflIndirect = try device.makeComputePipelineState(function: bvhLib.makeFunction(name: "bvh8_prepare_cfl_indirect")!)
 
         psoGridClear         = try device.makeComputePipelineState(function: gridLib.makeFunction(name: "grid_clear")!)

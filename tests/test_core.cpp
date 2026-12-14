@@ -26,6 +26,11 @@ static constexpr float    CORE_ST_HASH_CELL_R_SCALE    = FCD_ST_HASH_CELL_R_SCAL
 static constexpr float    CORE_ST_HASH_CELL_EDGE_SCALE = FCD_ST_HASH_CELL_EDGE_SCALE;
 static constexpr float    CORE_BVH8_R2H_SCALE          = FCD_BVH8_R2H_SCALE;
 static constexpr float    CORE_BVH8_R2H_EPS            = FCD_BVH8_R2H_EPS;
+static constexpr float    CORE_BVH8_PRED_CFL_R2_SCALE  = FCD_BVH8_PRED_CFL_R2_SCALE;
+static constexpr float    CORE_BVH8_SECOND_PASS_CUR    = FCD_BVH8_SECOND_PASS_CURRENT_POSE;
+static constexpr uint32_t CORE_BVH8_REFIT_SKIP_POS4    = FCD_BVH8_REFIT_SKIP_POS4;
+static constexpr uint32_t CORE_BVH8_REFIT_PRESERVE_CNT = FCD_BVH8_REFIT_PRESERVE_COUNTERS;
+static constexpr uint32_t CORE_BVH8_REFIT_FULL_LA      = FCD_BVH8_REFIT_FULL_LOOKAHEAD;
 
 // Include `fcd_gpu_common.h` with `FCD_PARAMS_H` intentionally undefined inside a dedicated
 // namespace so every struct field offset, struct size, and constant in the standalone Metal
@@ -42,6 +47,11 @@ namespace metal_mirror {
 #undef FCD_ST_HASH_CELL_EDGE_SCALE
 #undef FCD_BVH8_R2H_SCALE
 #undef FCD_BVH8_R2H_EPS
+#undef FCD_BVH8_PRED_CFL_R2_SCALE
+#undef FCD_BVH8_SECOND_PASS_CURRENT_POSE
+#undef FCD_BVH8_REFIT_SKIP_POS4
+#undef FCD_BVH8_REFIT_PRESERVE_COUNTERS
+#undef FCD_BVH8_REFIT_FULL_LOOKAHEAD
 #define FCD_GPU_COMMON_NO_STD_INCLUDES
 #include "fcd_gpu_common.h"
 #undef FCD_GPU_COMMON_NO_STD_INCLUDES
@@ -56,6 +66,11 @@ static_assert(FCD_ST_HASH_CELL_R_SCALE == CORE_ST_HASH_CELL_R_SCALE, "FCD_ST_HAS
 static_assert(FCD_ST_HASH_CELL_EDGE_SCALE == CORE_ST_HASH_CELL_EDGE_SCALE, "FCD_ST_HASH_CELL_EDGE_SCALE drift");
 static_assert(FCD_BVH8_R2H_SCALE == CORE_BVH8_R2H_SCALE, "FCD_BVH8_R2H_SCALE drift");
 static_assert(FCD_BVH8_R2H_EPS == CORE_BVH8_R2H_EPS, "FCD_BVH8_R2H_EPS drift");
+static_assert(FCD_BVH8_PRED_CFL_R2_SCALE == CORE_BVH8_PRED_CFL_R2_SCALE, "FCD_BVH8_PRED_CFL_R2_SCALE drift");
+static_assert(FCD_BVH8_SECOND_PASS_CURRENT_POSE == CORE_BVH8_SECOND_PASS_CUR, "FCD_BVH8_SECOND_PASS_CURRENT_POSE drift");
+static_assert(FCD_BVH8_REFIT_SKIP_POS4 == CORE_BVH8_REFIT_SKIP_POS4, "FCD_BVH8_REFIT_SKIP_POS4 drift");
+static_assert(FCD_BVH8_REFIT_PRESERVE_COUNTERS == CORE_BVH8_REFIT_PRESERVE_CNT, "FCD_BVH8_REFIT_PRESERVE_COUNTERS drift");
+static_assert(FCD_BVH8_REFIT_FULL_LOOKAHEAD == CORE_BVH8_REFIT_FULL_LA, "FCD_BVH8_REFIT_FULL_LOOKAHEAD drift");
 
 #define CHECK_LAYOUT(StructName) \
     static_assert(sizeof(::StructName) == sizeof(metal_mirror::StructName), #StructName " size drift"); \
@@ -799,6 +814,73 @@ static void testDirectedVtOracleTieGroupScoring() {
     EXPECT_TRUE(dup.totalCrit == 4u && dup.hitCrit == 3u);
 }
 
+static void testBvh8HighRecallScheduling() {
+    uint32_t step = 0u, detectCount = 0u, lastEven = 0u, lastEval = 0u, ping = 9u;
+    float lastRadius = 0.0f;
+    int32_t runCfl = -1, isOddCfl = -1;
+    FcdBvh8Params faceU{}, edgeU{};
+
+    // Step 0 (stride 2): cold start (predictScale == 0, ping == 0, runCfl == 0, isOddCfl == 0).
+    EXPECT_TRUE(fcd_core_prepare_bvh8_high_step(
+        &step, &detectCount, &lastEven, &lastEval, &lastRadius,
+        2u, 0.0075f, 1024u, 2048u, &faceU, &edgeU, &ping, &runCfl, &isOddCfl) == 1);
+    EXPECT_TRUE(step == 1u && detectCount == 1u && lastEven == 0u && lastEval == 0u);
+    EXPECT_TRUE(ping == 0u && runCfl == 0 && isOddCfl == 0);
+    EXPECT_TRUE(faceU.predictScale == 0.0f && edgeU.predictScale == 0.0f);
+    EXPECT_TRUE(faceU.maxPairs == 1024u && edgeU.maxPairs == 2048u);
+
+    // Step 1 (stride 2): intermediate odd CFL check step (detectCount stays 1, runCfl == 0, isOddCfl == 1).
+    EXPECT_TRUE(fcd_core_prepare_bvh8_high_step(
+        &step, &detectCount, &lastEven, &lastEval, &lastRadius,
+        2u, 0.0075f, 1024u, 2048u, &faceU, &edgeU, &ping, &runCfl, &isOddCfl) == 1);
+    EXPECT_TRUE(step == 2u && detectCount == 1u && lastEven == 0u && lastEval == 1u);
+    EXPECT_TRUE(runCfl == 0 && isOddCfl == 1 && faceU.predictScale == 0.0f);
+
+    // Step 2 (stride 2): scheduled full-window lookahead (predictScale == 0.5, ping == 1, runCfl == 1, isOddCfl == 0).
+    EXPECT_TRUE(fcd_core_prepare_bvh8_high_step(
+        &step, &detectCount, &lastEven, &lastEval, &lastRadius,
+        2u, 0.0075f, 1024u, 2048u, &faceU, &edgeU, &ping, &runCfl, &isOddCfl) == 1);
+    EXPECT_TRUE(step == 3u && detectCount == 2u && lastEven == 2u && lastEval == 2u);
+    EXPECT_TRUE(ping == 1u && runCfl == 1 && isOddCfl == 0);
+    EXPECT_TRUE(std::fabs(faceU.predictScale - 0.5f) < 1.0e-6f);
+    EXPECT_TRUE(std::fabs(edgeU.predictScale - 0.5f) < 1.0e-6f);
+
+    // Query-radius growth on an odd step forces an immediate cold reset and re-anchors phase at step 3.
+    EXPECT_TRUE(fcd_core_prepare_bvh8_high_step(
+        &step, &detectCount, &lastEven, &lastEval, &lastRadius,
+        2u, 0.010f, 1024u, 2048u, &faceU, &edgeU, &ping, &runCfl, &isOddCfl) == 1);
+    EXPECT_TRUE(step == 4u && detectCount == 1u && lastEven == 3u && lastEval == 3u);
+    EXPECT_TRUE(ping == 0u && runCfl == 0 && isOddCfl == 0 && faceU.predictScale == 0.0f);
+
+    // Step 4 is now 1 step after the re-anchored step 3, so it runs as an intermediate CFL step.
+    EXPECT_TRUE(fcd_core_prepare_bvh8_high_step(
+        &step, &detectCount, &lastEven, &lastEval, &lastRadius,
+        2u, 0.010f, 1024u, 2048u, &faceU, &edgeU, &ping, &runCfl, &isOddCfl) == 1);
+    EXPECT_TRUE(runCfl == 0 && isOddCfl == 1 && detectCount == 1u);
+
+    // Simulate a 3-step detour through another backend (`step` jumps from 5 to 8): cold restart at step 8.
+    step = 8u;
+    EXPECT_TRUE(fcd_core_prepare_bvh8_high_step(
+        &step, &detectCount, &lastEven, &lastEval, &lastRadius,
+        3u, 0.010f, 1024u, 2048u, &faceU, &edgeU, &ping, &runCfl, &isOddCfl) == 1);
+    EXPECT_TRUE(detectCount == 1u && lastEven == 8u && runCfl == 0 && isOddCfl == 0 && faceU.predictScale == 0.0f);
+
+    // Stride 3: steps 9 and 10 are CFL reuse steps; step 11 extrapolates with predictScale = 2/3 and runCfl == 1.
+    EXPECT_TRUE(fcd_core_prepare_bvh8_high_step(
+        &step, &detectCount, &lastEven, &lastEval, &lastRadius,
+        3u, 0.010f, 1024u, 2048u, &faceU, &edgeU, &ping, &runCfl, &isOddCfl) == 1);
+    EXPECT_TRUE(runCfl == 0 && isOddCfl == 1);
+    EXPECT_TRUE(fcd_core_prepare_bvh8_high_step(
+        &step, &detectCount, &lastEven, &lastEval, &lastRadius,
+        3u, 0.010f, 1024u, 2048u, &faceU, &edgeU, &ping, &runCfl, &isOddCfl) == 1);
+    EXPECT_TRUE(runCfl == 0 && isOddCfl == 1);
+    EXPECT_TRUE(fcd_core_prepare_bvh8_high_step(
+        &step, &detectCount, &lastEven, &lastEval, &lastRadius,
+        3u, 0.010f, 1024u, 2048u, &faceU, &edgeU, &ping, &runCfl, &isOddCfl) == 1);
+    EXPECT_TRUE(runCfl == 1 && isOddCfl == 0 && detectCount == 2u && ping == 1u);
+    EXPECT_TRUE(std::fabs(faceU.predictScale - (2.0f / 3.0f)) < 1.0e-6f);
+}
+
 int main() {
     testConfigAndScheduling();
     testMeshAndBvh8Geometry();
@@ -808,6 +890,7 @@ int main() {
     testMeshletHintPriorities();
     testStRemap();
     testDirectedVtOracleTieGroupScoring();
+    testBvh8HighRecallScheduling();
     if (g_failures > 0) {
         std::fprintf(stderr, "FAILED with %d errors\n", g_failures);
         return 1;

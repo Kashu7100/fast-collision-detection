@@ -55,21 +55,23 @@ print("# FastCollision Benchmark Scoreboard (`\(deviceName)`)")
 print("Independent frozen CPU spatial-hash oracle | \(external ? "External" : "Median-of-3 GPU") timing | 3-substep temporal recall | VT + EE\n")
 
 let scenarios = makeScenarios()
-var algoSpecs: [(label: String, backend: CollisionBackend, hashStride: Int, bvhStride: Int, meshletHighRecall: Bool, fastBudget: Bool)] = [
-    ("bvh8 (exact, s=1)",       .bvh8,       2, 1, false, false),
-    ("bvh8 (amort, s=2)",       .bvh8,       2, 2, false, false),
-    ("st-knn (hash s=2)",       .stKnn,      2, 1, false, false),
-    ("st-knn (fast, s=6)",      .stKnn,      6, 1, false, true),
-    ("st-knn (hash s=1)",       .stKnn,      1, 1, false, false),
-    ("grid-hash (exact)",       .gridHash,   1, 1, false, false),
-    ("meshlet-knn (s=6)",       .meshletKnn, 1, 1, false, false),
-    ("meshlet-knn (s=6, high)", .meshletKnn, 1, 1, true,  false),
+var algoSpecs: [(label: String, backend: CollisionBackend, hashStride: Int, bvhStride: Int, bvhHighRecall: Bool, meshletHighRecall: Bool, meshletSpatial: Bool, fastBudget: Bool)] = [
+    ("bvh8 (exact, s=1)",       .bvh8,       2, 1, false, false, false, false),
+    ("bvh8 (amort, s=2)",       .bvh8,       2, 2, false, false, false, false),
+    ("st-knn (hash s=2)",       .stKnn,      2, 1, false, false, false, false),
+    ("st-knn (fast, s=6)",      .stKnn,      6, 1, false, false, false, true),
+    ("st-knn (hash s=1)",       .stKnn,      1, 1, false, false, false, false),
+    ("grid-hash (exact)",       .gridHash,   1, 1, false, false, false, false),
+    ("meshlet-knn (s=6)",       .meshletKnn, 1, 1, false, false, false, false),
+    ("meshlet-knn (s=6, high)", .meshletKnn, 1, 1, false, true,  false, false),
 ]
-if external { algoSpecs = [(externalLabel, .stKnn, 1, 1, false, false)] }
+if external { algoSpecs = [(externalLabel, .stKnn, 1, 1, false, false, false, false)] }
 // Keep every standard row and the default scoreboard unchanged.
-let spatialIndex = algoSpecs.count
+if !external && benchTopK == 4 && args.contains("--bvh8-high") {
+    algoSpecs.insert(("bvh8 (s=2, high)", .bvh8, 2, 2, true, false, false, false), at: 2)
+}
 if !external && benchTopK == 4 && args.contains("--meshlet-spatial") {
-    algoSpecs.append(("meshlet-knn (s=6, spatial)", .meshletKnn, 1, 1, true, false))
+    algoSpecs.append(("meshlet-knn (s=6, spatial)", .meshletKnn, 1, 1, false, true, true, false))
 }
 var totals = algoSpecs.map { AlgoScore(label: $0.label) }
 var jsonScenes = [[String: Any]]()
@@ -96,8 +98,9 @@ for sc in scenarios {
             hashStride: spec.hashStride,
             bvhStride: spec.bvhStride,
             bvhTopK: benchTopK > 4 ? benchTopK : 0,
+            bvhHighRecall: spec.bvhHighRecall,
             meshletHighRecall: spec.meshletHighRecall,
-            meshletSpatialDiscovery: aIdx == spatialIndex,
+            meshletSpatialDiscovery: spec.meshletSpatial,
             fastBudget: spec.fastBudget,
             stTopK: benchTopK
         )
