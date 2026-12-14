@@ -233,8 +233,8 @@ current-frame search on discovery steps, with temporal reuse on other steps.
 
 The spatial path uses separate EE discovery and reuse kernels. Both read the
 same device flag, so a captured graph can switch paths without a host read.
-Below 128 blocks, K=4 uses 32 leaves of eight edges per block, while K=8
-uses 16 leaves of 16 edges. A single 32-bit mask records surviving leaves
+Below 128 blocks, each 256-edge block has 32 leaves of eight edges for
+both K=4 and K=8. A single 32-bit mask records surviving leaves
 in each block. Discovery visits the set bits in ascending order and checks
 each edge against the latest Top-K bound. At 128 blocks or more, both widths
 use 16-edge leaves. Discovery first tests a parent box for every eight blocks,
@@ -248,10 +248,13 @@ box distance. Deferring the check avoids rereading boxes for candidates
 already rejected by distance or topology. History and adjacent faces
 still use the early check.
 
-Only the grouped K=8 EE discovery kernel limits CUDA registers to 128 per
-thread. This increased the number of blocks that can reside on a Tesla T4
-SM while preserving the near-edge distance correction. The trade-off with
-register spills can vary by GPU and compiler.
+Both K=8 EE discovery kernels limit CUDA registers to 128 per thread.
+On a Tesla T4 this lets more blocks reside on each SM while preserving the
+near-edge distance correction. The trade-off with register spills can vary
+by GPU and compiler. For the masked K=8 walk, each nonempty query reserves
+one contiguous output range with an atomic add. Candidate order within
+a query is preserved. Consumers should not rely on the order of queries
+in the compact pair array.
 
 ```bash
 bash scripts/score_warp.sh --backends meshlet-warp warp-bvh8 \

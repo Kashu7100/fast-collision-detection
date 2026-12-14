@@ -1432,15 +1432,15 @@ def ms_warp_ee_k8_kernel(
         ee_target[start + k] = ms_select8(ids, k)
 
 
-def _spatial_leaf_width(k, grouped):
-    # Smaller leaves prune more edge tests at K=4. Keep the shorter leaf
-    # walk for larger hierarchies and K=8 queries with more surviving candidates.
-    return 8 if k == 4 and not grouped else 16
+def _spatial_leaf_width(grouped):
+    # A mask holds all 32 leaves of a small block. The grouped walk visits
+    # leaves directly, so use wider leaves there to keep that loop short.
+    return 16 if grouped else 8
 
 
 def _make_spatial_ee_kernel(k, grouped):
     """Keep spatial discovery independent of the much larger propagation path."""
-    leaf_width = _spatial_leaf_width(k, grouped)
+    leaf_width = _spatial_leaf_width(grouped)
     leaves_per_block = 256 // leaf_width
     id_type = wp.vec4i if k == 4 else vec8i
     dist_type = wp.vec4 if k == 4 else vec8f
@@ -1463,11 +1463,10 @@ def _make_spatial_ee_kernel(k, grouped):
                                   positions, edges, ids, dists, rev, 0, False, True, True)
         return ids, dists
 
-    # The near-edge correction increases register pressure even for ordinary
-    # queries. Limit it only on the grouped K=8 walk, where the extra resident
-    # warps outweighed spilling on T4. Keep the precision fallback intact.
+    # Keep the near-edge correction. On T4, the K=8 register cap pays off
+    # on both the grouped walk and the 32-leaf masked walk.
     @wp.kernel(module="unique", module_options=MS_MODULE_OPTIONS,
-               cuda_max_registers=128 if k == 8 and grouped else None)
+               cuda_max_registers=128 if k == 8 else None)
     def discover(
         positions: wp.array[wp.vec3], edges: wp.array[wp.vec2i], rings: Rings,
         boxes: SpatialEdgeBoxes, prev: wp.array2d[id_type], rev: wp.array2d[int],
@@ -1536,11 +1535,18 @@ def _make_spatial_ee_kernel(k, grouped):
             for j in range(wp.static(k)):
                 count += int(ids[j] >= 0)
 
-        # Padded lanes participate in the scan with zero results.
-        sizes = wp.tile(count)
-        offsets = wp.tile_scan_inclusive(sizes)
-        base = wp.tile_atomic_add(counts, wp.tile_sum(sizes), offset=1)
-        out = wp.tile_extract(base, 0) + wp.tile_extract(offsets, tid & 31) - count
+        if wp.static(k == 8 and not grouped):
+            # Reserve one contiguous range per nonempty query. The masked
+            # K=8 walk can skip the tile scan and its shared storage.
+            out = int(0)
+            if count > 0:
+                out = wp.atomic_add(counts, 1, count)
+        else:
+            # Padded lanes participate in the scan with zero results.
+            sizes = wp.tile(count)
+            offsets = wp.tile_scan_inclusive(sizes)
+            base = wp.tile_atomic_add(counts, wp.tile_sum(sizes), offset=1)
+            out = wp.tile_extract(base, 0) + wp.tile_extract(offsets, tid & 31) - count
         for j in range(count):
             queries[out + j] = owner
             targets[out + j] = select(ids, j)
@@ -1610,7 +1616,7 @@ class WarpMeshletCollisionDetector(CollisionMesh):
             # meshes and both non-spatial presets free of parent allocations.
             if self.spatial_block_count >= 128:
                 self.spatial_group_count = (self.spatial_block_count + 7) // 8
-            width = _spatial_leaf_width(self.top_k, bool(self.spatial_group_count))
+            width = _spatial_leaf_width(bool(self.spatial_group_count))
             self.spatial_leaf_width = width
             self.spatial_leaf_count = (self.edge_count + width - 1) // width
             for name, count, dtype in (

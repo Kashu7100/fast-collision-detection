@@ -177,7 +177,7 @@ def test_meshlet_direct_spatial_partial_block_refit(k):
     endpoints = moved[detector.edges[order]]
     np.testing.assert_allclose(boxes.edge_lo.numpy(), endpoints.min(axis=1))
     np.testing.assert_allclose(boxes.edge_hi.numpy(), endpoints.max(axis=1))
-    width = 8 if k == 4 else 16
+    width = 8
     assert detector.spatial_leaf_width == width
     assert detector.spatial_leaf_count == (len(order) + width - 1) // width
     for leaf in range(detector.spatial_leaf_count):
@@ -329,7 +329,7 @@ def test_meshlet_direct_spatial_group_graph_reset(k, n, blocks, groups):
     detector = WarpMeshletCollisionDetector(rest, faces, top_k=k, stride=3, spatial_discovery=True)
     assert detector.spatial_block_count == blocks
     assert detector.spatial_group_count == groups
-    assert detector.spatial_leaf_width == (8 if k == 4 and not groups else 16)
+    assert detector.spatial_leaf_width == (16 if groups else 8)
     boxes = detector.spatial_boxes
     order = boxes.order.numpy()
     tail = 3 * (n - 1)
@@ -374,8 +374,7 @@ def test_meshlet_direct_spatial_last_leaf_bit(k):
     rest, faces = layers(85)
     rest[:, 2] = np.repeat(np.arange(85, dtype=np.float32) * .04, 3)
     d = WarpMeshletCollisionDetector(rest, faces, top_k=k, spatial_discovery=True)
-    width = 8 if k == 4 else 16
-    assert d.spatial_leaf_count == 256 // width
+    assert d.spatial_leaf_count == 32
     tail = int(d.spatial_boxes.order.numpy()[-1])
     a, b = d.edges[tail]
     assert a // 3 == b // 3 and a // 3 != 0
@@ -385,6 +384,21 @@ def test_meshlet_direct_spatial_last_leaf_bit(k):
     crossed[[a, b, third]] = [[0, -.02, .001], [0, .02, .001], [.003, -.02, .001]]
     _, ee = d.detect(crossed)
     assert np.count_nonzero((ee[:, 0] == 0) & (ee[:, 1] == tail)) == 1
+
+
+def test_spatial_k8_compact_ee_rows():
+    # 39 edges leave a partial warp. Empty and full queries share the
+    # output buffer, and the reservation order between queries can vary.
+    points, faces = layers(13)
+    d = WarpMeshletCollisionDetector(points, faces, top_k=8, stride=1, spatial_discovery=True)
+    for phase in (0, 1):
+        _, ee = d.detect(points)
+        history = d.ee_prev.numpy()[phase]
+        owners, slots = np.nonzero(history >= 0)
+        sizes = np.bincount(owners, minlength=d.edge_count)
+        assert sizes.min() == 0 and sizes.max() == 8
+        expected = np.column_stack((owners, history[owners, slots]))
+        np.testing.assert_array_equal(ee[np.argsort(ee[:, 0], kind="stable")], expected)
 
 
 def test_spatial_k8_mask_rechecks_tightened_cutoff():
