@@ -5,6 +5,7 @@ import pytest
 import warp as wp
 
 from warp_geometry import edge_distance_squared, triangle_distance_squared
+from meshlet_knn_warp import ms_near_edge_distance
 
 
 @wp.kernel
@@ -13,6 +14,48 @@ def distance_kernel(points: wp.array2d[wp.vec3], triangle: wp.array[float], edge
     p, q, a, b = points[index, 0], points[index, 1], points[index, 2], points[index, 3]
     triangle[index] = triangle_distance_squared(p, q, a, b)
     edge[index] = edge_distance_squared(p, q, a, b)
+
+
+@wp.kernel
+def near_edge_kernel(points: wp.array2d[wp.vec3], distances: wp.array[float]):
+    index = wp.tid()
+    distances[index] = ms_near_edge_distance(
+        points[index, 0], points[index, 1], points[index, 2], points[index, 3]
+    )
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_tight_edge_ranking(device):
+    # Interior crossing, opposing overlapping edges, endpoint contact, and a
+    # degenerate candidate. The first two pairs must retain their gap order.
+    pairs = np.array([
+        [[-.01, 0, 0], [.01, 0, 0], [0, -.01, .00002], [0, .01, .00002]],
+        [[-.01, 0, 0], [.01, 0, 0], [0, -.01, .00003], [0, .01, .00003]],
+        [[-.01, 0, 0], [.01, .001, 0], [.01, .001, .00002], [-.01, 0, .00002]],
+        [[-.01, 0, 0], [.01, .001, 0], [.01, .001, .00003], [-.01, 0, .00003]],
+        [[0, 0, 0], [.01, 0, 0], [.0101, 0, .00002], [.02, 0, .00002]],
+        [[0, 0, 0], [.01, 0, 0], [0, 0, .00002], [0, 0, .00002]],
+    ], dtype=np.float32)
+    distances = wp.empty(len(pairs), dtype=float, device=device)
+    wp.launch(near_edge_kernel, len(pairs),
+              [wp.array(pairs, dtype=wp.vec3, device=device), distances], device=device)
+    actual = distances.numpy()
+    expected = np.array([edge_reference(*pair) for pair in pairs.astype(np.float64)])
+    np.testing.assert_allclose(actual, expected, rtol=1e-3, atol=2e-11)
+    assert actual[0] < actual[1]
+    assert actual[2] < actual[3]
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_spatial_gap_near_second_endpoint(device):
+    # Subtracting the far endpoint in the cross product loses the tiny
+    # perpendicular separation that determines the last Top-K slot.
+    pair = np.array([[1, 1, 0], [0, 0, 0], [1e-5, 1.01e-5, 1e-8], [1e-5, 1.01e-5, 1]], np.float32)
+    variants = np.stack([pair, pair[[1, 0, 2, 3]], pair[[0, 1, 3, 2]]])
+    distances = wp.empty(len(variants), dtype=float, device=device)
+    wp.launch(near_edge_kernel, len(variants),
+              [wp.array(variants, dtype=wp.vec3, device=device), distances], device=device)
+    np.testing.assert_allclose(distances.numpy(), edge_reference(*pair.astype(np.float64)), rtol=1e-5, atol=0)
 
 
 def point_segment(point, start, end):

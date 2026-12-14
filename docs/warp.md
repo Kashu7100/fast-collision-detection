@@ -217,6 +217,48 @@ with `None` for a disabled search. No native shared library is needed.
   more expensive Warp policy differs from the native CUDA high preset.
   Compare `meshlet-warp-high` and `meshlet-high` in the runner.
 
+### Direct spatial Meshlet discovery (opt in)
+
+`WarpMeshletCollisionDetector(..., spatial_discovery=True)` enables the Warp
+port of the direct edge spatial search from Metal #233 at K=4 and K=8. It
+implies `high_recall=True` for VT discovery. On EE discovery steps, it refits
+current-frame edge bounds over the rest-midpoint order: 16-edge leaves and
+256-edge blocks. Each original edge owner then searches only boxes that can
+improve its current Top-K list, respecting canonical IDs, incidence, and the
+crease rule. Reuse steps consume minimum-original-ID reverse hints and refresh
+EE discovery when displacement relative to vertex zero reaches `r / 8`;
+existing absolute motion checks still apply. The extra edge buffers and refit
+launches are allocated only when this option is enabled. This is a discrete
+current-frame search on discovery steps, with temporal reuse on other steps.
+
+The spatial path uses separate EE discovery and reuse kernels. Both read the
+same device flag, so a captured graph can switch paths without a host read.
+Below 128 blocks, discovery tests up to 16 leaves at once and visits the
+surviving bits in ascending order. Each edge is checked against the latest
+Top-K bound. At 128 blocks or more, discovery first tests a parent box for
+every eight blocks, then checks leaves against the tightening bound. The
+threshold uses the number of unique edges (256 per block), independent of
+the scene name and K. Spatial mode skips the unused VT reuse launch.
+
+```bash
+bash scripts/score_warp.sh --backends meshlet-warp warp-bvh8 \
+    --meshlet-spatial --current-frame --json .build/warp-spatial-k4.json
+bash scripts/score_warp.sh --top-k 8 --backends meshlet-warp warp-bvh8 \
+    --meshlet-spatial --current-frame --json .build/warp-spatial-k8.json
+```
+
+`--meshlet-spatial` labels the enabled detector `meshlet-warp-spatial` in the
+report and includes `warp-bvh8` for comparison. The usual quality columns and
+JSON fields retain the frozen three-frame Suite v3 scoring. `--current-frame`
+prints the already computed single-frame VT/EE critical and Top-K recall as
+separate `CURRENT` lines; it does not alter the oracle or the main scores.
+
+When ranking nearly touching edges, the spatial path measures point-to-line
+distance from the nearer endpoint. This avoids cancellation when a closest
+point is near the second endpoint, as in Suite v3's 8K Rotated Crossing.
+The geometry tests check both edge orientations against a double-precision
+reference.
+
 ## Refitted BVH8
 
 ```python

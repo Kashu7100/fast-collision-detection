@@ -115,6 +115,92 @@ def test_meshlet_spatial_recovery(k):
         assert len(np.unique(ee, axis=0)) == len(ee)
 
 
+@pytest.mark.parametrize("k", [4, 8])
+def test_meshlet_direct_spatial_graph_reset(k):
+    # Cold mid-edge crossing has no endpoint VT seed. Replaying the same
+    # captured graph must retain canonical ownership after a reset.
+    current = np.array([[-1, 0, 0], [1, 0, 0], [-1, -.1, 0],
+                        [0, -1, .001], [0, 1, .001], [.1, -1, .001]], np.float32)
+    faces = np.arange(6, dtype=np.int32).reshape(-1, 3)
+    detector = WarpMeshletCollisionDetector(current * .001, faces, top_k=k,
+                                            stride=3, spatial_discovery=True)
+    assert detector.spatial_discovery and detector.high_recall
+    frame = wp.array(current, dtype=wp.vec3, device=detector.device)
+    detector.encode(frame)
+    wp.synchronize()
+    detector.reset()
+    with wp.ScopedCapture() as capture:
+        detector.encode(frame)
+    for _ in range(2):
+        detector.reset()
+        for step in range(4):
+            wp.capture_launch(capture.graph)
+            _, ee = detector.pairs()
+            assert detector.state.numpy()[2] == (1 if step in (0, 3) else 0)
+            assert np.any((ee[:, 0] == 0) & (ee[:, 1] == 3))
+            assert np.all(ee[:, 0] < ee[:, 1])
+            assert len(np.unique(ee, axis=0)) == len(ee)
+
+
+@pytest.mark.parametrize("k", [4, 8])
+def test_meshlet_direct_spatial_closing_fold(k):
+    # No endpoint VT seed. Each increment is below r/8 and the entire
+    # approach finishes before the next scheduled discovery.
+    points = np.array([[-1, 0, 0], [1, 0, 0], [-1, -.1, 0],
+                       [0, -1, .013], [0, 1, .013], [.1, -1, .013]], np.float32)
+    faces = np.arange(6, dtype=np.int32).reshape(-1, 3)
+    detector = WarpMeshletCollisionDetector(points * .001, faces, top_k=k,
+                                            stride=64, spatial_discovery=True)
+    for step in range(31):
+        points[3:, 2] = .013 - .0004 * step
+        detector.detect(points)
+        _, ee = detector.pairs()
+        if step == 0:
+            assert len(ee) == 0
+        if step == 1:
+            assert detector.state.numpy()[2] == 0
+        if step == 3:
+            assert detector.state.numpy()[2] == 1
+        if step == 30:
+            assert np.any((ee[:, 0] == 0) & (ee[:, 1] == 3))
+
+
+@pytest.mark.parametrize("k", [4, 8])
+def test_meshlet_direct_spatial_partial_block_refit(k):
+    points, faces = layers(90)  # 270 edges: complete + partial 256-edge blocks.
+    detector = WarpMeshletCollisionDetector(points, faces, top_k=k, spatial_discovery=True)
+    moved = points.copy()
+    moved[-3:, 0] += .04
+    detector.detect(moved)
+    boxes = detector.spatial_boxes
+    order = boxes.order.numpy()
+    endpoints = moved[detector.edges[order]]
+    np.testing.assert_allclose(boxes.edge_lo.numpy(), endpoints.min(axis=1))
+    np.testing.assert_allclose(boxes.edge_hi.numpy(), endpoints.max(axis=1))
+    for leaf in range(detector.spatial_leaf_count):
+        selected = slice(16 * leaf, min(16 * (leaf + 1), len(order)))
+        np.testing.assert_allclose(boxes.leaf_lo.numpy()[leaf], endpoints[selected].min(axis=(0, 1)))
+        np.testing.assert_allclose(boxes.leaf_hi.numpy()[leaf], endpoints[selected].max(axis=(0, 1)))
+        assert boxes.leaf_max.numpy()[leaf] == order[selected].max()
+    assert boxes.block_max.numpy()[-1] == order[256:].max()
+
+
+def test_meshlet_direct_spatial_relative_refresh():
+    points, faces = layers(2)
+    spatial = WarpMeshletCollisionDetector(points, faces, spatial_discovery=True)
+    standard = WarpMeshletCollisionDetector(points, faces)
+    spatial.detect(points)
+    standard.detect(points)
+    moved = points.copy()
+    moved[3:, 2] += .001  # Above r/8, below the existing absolute CFL threshold.
+    spatial.detect(moved)
+    standard.detect(moved)
+    assert spatial.state.numpy()[2] == 1
+    assert standard.state.numpy()[2] == 0
+    spatial.detect(moved)
+    assert spatial.state.numpy()[2] == 0
+
+
 @pytest.mark.parametrize("blockers", [4, 7])
 def test_meshlet_upper_vt_seeds_ee(blockers):
     # As in #211, the closer faces all have edge IDs below the query.
@@ -221,3 +307,57 @@ def test_meshlet_mask_boundaries(k):
     for vertex in faces[query]:
         assert set(vt[vt[:, 0] == vertex, 1]) == {last, tail}
     assert len(np.unique(ee, axis=0)) == len(ee)
+
+
+@pytest.mark.parametrize("k", [4, 8])
+@pytest.mark.parametrize("n, blocks, groups", [
+    (10837, 127, 0),   # 32511 edges, just below the group threshold.
+    (10838, 128, 16),
+    (10926, 129, 17),  # Only ten edges in the last group.
+])
+def test_meshlet_direct_spatial_group_graph_reset(k, n, blocks, groups):
+    # Keep the grid sparse and put the last triangle at the end of Morton order.
+    grid = np.arange(n)
+    rest = np.tile(np.array([[0, 0, 0], [.003, 0, 0], [0, .003, 0]], np.float32), (n, 1))
+    rest[:, 0] += np.repeat(grid % 128, 3) * .05
+    rest[:, 1] += np.repeat(grid // 128, 3) * .05
+    rest[-3:, 2] = 1.
+    faces = np.arange(3 * n, dtype=np.int32).reshape(-1, 3)
+    detector = WarpMeshletCollisionDetector(rest, faces, top_k=k, stride=3, spatial_discovery=True)
+    assert detector.spatial_block_count == blocks
+    assert detector.spatial_group_count == groups
+    boxes = detector.spatial_boxes
+    order = boxes.order.numpy()
+    tail = 3 * (n - 1)
+    assert tail in order[-3:]
+
+    # Cross the first and last triangles away from all other edges and VT seeds.
+    crossed = rest.copy()
+    crossed[:3] = [[-.12, 0, 0], [-.08, 0, 0], [-.12, -.003, 0]]
+    crossed[-3:] = [[-.1, -.02, .001], [-.1, .02, .001], [-.097, -.02, .001]]
+    frame = wp.array(rest, dtype=wp.vec3, device=detector.device)
+    detector.encode(frame)
+    wp.synchronize()
+    detector.reset()
+    with wp.ScopedCapture() as capture:
+        detector.encode(frame)
+
+    for points, hit in ((crossed, True), (rest, False), (crossed, True)):
+        detector.reset()
+        frame.assign(points)
+        for step in range(4):
+            wp.capture_launch(capture.graph)
+            _, ee = detector.pairs()
+            assert detector.state.numpy()[2] == (1 if step in (0, 3) else 0)
+            assert np.count_nonzero((ee[:, 0] == 0) & (ee[:, 1] == tail)) == int(hit)
+            assert np.all(ee[:, 0] < ee[:, 1])
+            assert len(np.unique(ee, axis=0)) == len(ee)
+
+            if groups and step == 0:
+                starts = np.arange(0, len(order), 8 * 256)
+                endpoints = points[detector.edges[order]]
+                lo = np.minimum.reduceat(endpoints.min(axis=1), starts, axis=0)
+                hi = np.maximum.reduceat(endpoints.max(axis=1), starts, axis=0)
+                np.testing.assert_allclose(boxes.group_lo.numpy(), lo)
+                np.testing.assert_allclose(boxes.group_hi.numpy(), hi)
+                np.testing.assert_array_equal(boxes.group_max.numpy(), np.maximum.reduceat(order, starts))

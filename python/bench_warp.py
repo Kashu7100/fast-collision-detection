@@ -105,8 +105,20 @@ def main():
     parser.add_argument("--skip-quality", action="store_true")
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--top-k", type=int, choices=(4, 8), default=4)
+    parser.add_argument("--meshlet-spatial", action="store_true",
+                        help="enable direct spatial EE discovery for meshlet-warp")
+    parser.add_argument("--current-frame", action="store_true",
+                        help="also print single-frame recall; frozen three-frame scoring is unchanged")
     parser.add_argument("--json", type=Path)
     arguments = parser.parse_args()
+    if arguments.meshlet_spatial:
+        if "meshlet-warp" in arguments.backends:
+            arguments.backends = ["meshlet-warp-spatial" if backend == "meshlet-warp" else backend
+                                  for backend in arguments.backends]
+        else:
+            arguments.backends.append("meshlet-warp-spatial")
+        if "warp-bvh8" not in arguments.backends:
+            arguments.backends.append("warp-bvh8")
     if "warp-retained" in arguments.backends and arguments.top_k != 8:
         parser.error("warp-retained requires --top-k 8")
     if arguments.repeats < 1:
@@ -119,7 +131,8 @@ def main():
     sources = ["python/bvh8_warp.py", "python/fast_collision_warp.py", "python/warp_collision_base.py", "python/warp_geometry.py", "python/warp_rest_topology.py",
                "python/meshlet_knn_warp.py", "cuda/bench/warp_oracle.cpp", "cuda/bench/main.cpp", "cuda/bench/oracle.hpp", "bench/scenes.hpp", str(BUILD.resolve().relative_to(root) / "libFastCollisionCUDA.so")]
     k = arguments.top_k
-    report = {"top_k": k, "device": wp.get_device("cuda").name, "warp": wp.__version__, "cpu_before": cpu_state(),
+    report = {"top_k": k, "meshlet_spatial": arguments.meshlet_spatial,
+              "device": wp.get_device("cuda").name, "warp": wp.__version__, "cpu_before": cpu_state(),
               "python": platform.python_version(), "measured_at": datetime.now(timezone.utc).isoformat(),
               "sha256": {name: hashlib.sha256((root / name).read_bytes()).hexdigest() for name in sources},
               "timing": "median of 3, GPU graphs, steps >= 5, identical full trajectory per backend",
@@ -144,9 +157,10 @@ def main():
                 detectors[backend] = WarpCollisionDetector(rest, faces, radius, frontier=True, top_k=k)
             elif backend == "warp-fast":
                 detectors[backend] = WarpCollisionDetector(rest, faces, radius, merged_expansion=False, top_k=arguments.top_k)
-            elif backend in ("meshlet-warp", "meshlet-warp-high"):
+            elif backend in ("meshlet-warp", "meshlet-warp-high", "meshlet-warp-spatial"):
                 detectors[backend] = WarpMeshletCollisionDetector(
-                    rest, faces, radius, top_k=k, high_recall=backend.endswith("-high"))
+                    rest, faces, radius, top_k=k, high_recall=backend.endswith("-high"),
+                    spatial_discovery=backend.endswith("-spatial"))
             else:
                 detectors[backend] = CudaBaseline(rest, faces, radius, backend=backend, top_k=k)
             np.testing.assert_array_equal(detectors[backend].edges, checker.edges)
@@ -180,6 +194,9 @@ def main():
                 means = np.mean(quality[backend], axis=0)
                 row.update(dict(zip(("vt_crit", "ee_crit", f"vt_top{k}", f"ee_top{k}", "bloat", "vt_crit_1step", "ee_crit_1step", f"vt_top{k}_1step", f"ee_top{k}_1step"), means.tolist())))
                 print(f"| {name} | {backend} | {milliseconds:.4f} | {means[0]:.4%} | {means[1]:.4%} | {means[2]:.4%} | {means[3]:.4%} | {means[4]:.3f} | {invalid[backend]} |", flush=True)
+                if arguments.current_frame:
+                    print(f"CURRENT {name} / {backend}: VT crit {means[5]:.4%}, EE crit {means[6]:.4%}, "
+                          f"VT top{k} {means[7]:.4%}, EE top{k} {means[8]:.4%}", flush=True)
             else:
                 print(f"| {name} | {backend} | {milliseconds:.4f} |", flush=True)
             report["scenes"].append(row)
