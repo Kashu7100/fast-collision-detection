@@ -150,9 +150,9 @@ def timing(rows, k):
 
 if __name__ == "__main__":
     controls()
-    rows = [
-        json.loads(line) for line in (ROOT / "timing.jsonl").read_text().splitlines()
-    ]
-    require(len(rows) == 520, "unexpected timing coverage")
-    for k in (4, 8):
-        timing(rows, k)
+    for filename in ("timing.jsonl", "repeat.jsonl"):
+        print(filename)
+        rows = [json.loads(line) for line in (ROOT / filename).read_text().splitlines()]
+        require(len(rows) == 520, "unexpected timing coverage")
+        for k in (4, 8):
+            timing(rows, k)

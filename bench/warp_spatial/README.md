@@ -58,6 +58,13 @@ sample counts and order reversal, then prints each scene and its omission test.
 | 4 | 13.237 | 13.347 | 0.82% [0.69, 0.96] | 5/13 | −0.91% without 32K Two-Layer Shear |
 | 8 | 14.067 | 15.724 | 10.54% [10.45, 10.64] | 13/13 | 9.46% without 10K Unstructured Fold |
 
+A [repeat](repeat.jsonl) using the packaged replay script on the same GPU
+gave 13.217 vs 13.324 ms at K=4 (0.80%, 5/13) and 14.054 vs 15.688 ms at
+K=8 (10.42%, 13/13). Omitting 32K Two-Layer Shear again reverses K=4 to
+a 0.99% slowdown. The smallest K=8 reduction after one omission was 9.34%.
+We report these runs separately. The paper uses the original run and both
+use the same separate oracle scores.
+
 [timing.jsonl](timing.jsonl) preserves the original execution order within
 each samples object. L is the earlier spatial revision bb46453, final is
 7e39d8e and V is Warp BVH8. Only final and V enter the table. Before timing,

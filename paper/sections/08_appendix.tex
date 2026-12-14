@@ -75,11 +75,12 @@ Tables~\ref{tab:wing_ablation}, \ref{tab:operator-ablation}, \ref{tab:operator-a
   \label{fig:contact-audit}
 \end{figure}
 
-\begin{table}[tbp]
+\begin{table*}[tbp]
   \centering
   \caption{\textbf{Wing-Lemma ablation (\STNCHash{} \code{s=2}, 12-scene Suite~v3, RTX~5080).} Three expansions reduce misses on young EE targets (age 1--3 substeps) by 74\% ($31{,}801 \to 8{,}335$) relative to rotating probes.}
   \label{tab:wing_ablation}
   \small
+  \setlength{\tabcolsep}{10pt}
   \begin{tabular}{@{}lrrrr@{}}
     \toprule
     \textbf{EE Step-4 Operator} & \textbf{Exp.} & \textbf{ms} & \textbf{EE Crit} & \textbf{EE Top-4} \\
@@ -91,7 +92,7 @@ Tables~\ref{tab:wing_ablation}, \ref{tab:operator-ablation}, \ref{tab:operator-a
     Wing frontier (4 expansions) & 4 & 0.887 & 99.90\% & 99.53\% \\
     \bottomrule
   \end{tabular}
-\end{table}
+\end{table*}
 
 \begin{table*}[tbp]
   \centering
