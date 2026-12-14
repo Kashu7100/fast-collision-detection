@@ -1,5 +1,5 @@
 """Pure-Warp meshlet-kNN proximity detector (2-level SuperBox/MeshletBox broadphase,
-CFL-gated temporal reuse, virtual interior edge samples, and VT-derived EE discovery).
+CFL-gated temporal reuse, virtual interior edge samples, and opt-in direct EE discovery).
 
 Shares the CollisionMesh interface with fast_collision_warp.py so it runs under
 identical CUDA graph capture in bench_warp.py without host readbacks in encode().
@@ -26,7 +26,8 @@ from warp_geometry import (
     vec8i,
 )
 
-wp.set_module_options({"enable_backward": False, "fast_math": True, "default_grid_stride": False})
+MS_MODULE_OPTIONS = {"enable_backward": False, "fast_math": True, "default_grid_stride": False}
+wp.set_module_options(MS_MODULE_OPTIONS)
 
 MS_CFL_STEP_SQ = wp.constant(0.45 * 0.45)
 MS_CFL_CUM_SQ = wp.constant(0.45 * 0.45)
@@ -124,6 +125,42 @@ def ms_eval_tri(
 
 
 @wp.func
+def ms_point_segment_sq(point: wp.vec3, a: wp.vec3, b: wp.vec3):
+    direction = b - a
+    if wp.dot(direction, point - a) <= 0.0:
+        return wp.length_sq(point - a)
+    if wp.dot(direction, point - b) >= 0.0:
+        return wp.length_sq(point - b)
+    # Use the nearer endpoint to preserve small gaps in either orientation.
+    delta = wp.where(wp.length_sq(point - a) < wp.length_sq(point - b), point - a, point - b)
+    return wp.length_sq(wp.cross(direction, delta)) / wp.length_sq(direction)
+
+
+@wp.func
+def ms_near_edge_distance(p: wp.vec3, q: wp.vec3, a: wp.vec3, b: wp.vec3):
+    u, v = q - p, b - a
+    # Match the Metal near-edge ranking. Re-anchor the line projections
+    # before computing the tiny separation, without forming world-space points.
+    n = wp.cross(u, v)
+    half = 0.5 * wp.length_sq(n)
+    flip_u = wp.dot(wp.cross(a - p, v), n) > half
+    flip_v = wp.dot(wp.cross(a - p, u), n) > half
+    gap = wp.where(flip_v, b, a) - wp.where(flip_u, q, p)
+    du = wp.where(flip_u, -u, u)
+    dv = wp.where(flip_v, -v, v)
+    normal = wp.cross(du, dv)
+    denom = wp.length_sq(normal)
+    s = wp.dot(wp.cross(gap, dv), normal)
+    t = wp.dot(wp.cross(gap, du), normal)
+    if (denom > 1.0e-12 * wp.length_sq(du) * wp.length_sq(dv)
+            and s >= 0.0 and s <= denom and t >= 0.0 and t <= denom):
+        height = wp.dot(gap, normal)
+        return height * height / denom
+    return wp.min(wp.min(ms_point_segment_sq(p, a, b), ms_point_segment_sq(q, a, b)),
+                  wp.min(ms_point_segment_sq(a, p, q), ms_point_segment_sq(b, p, q)))
+
+
+@wp.func
 def ms_eval_edge(
     edge_id: int,
     u0: int,
@@ -142,12 +179,23 @@ def ms_eval_edge(
     rev: wp.array2d[int],
     rev_col: int,
     scatter: bool,
+    spatial: bool,
+    box_checked: bool,
 ):
     if cand < 0 or cand == edge_id:
         return ids, dists
     if cand < edge_id:
         if scatter:
-            wp.atomic_exch(rev, cand, rev_col, edge_id)
+            if spatial:
+                # Larger key means smaller original query ID. Zero is empty.
+                hint_other = edges[cand]
+                hint_v0, hint_v1 = hint_other[0], hint_other[1]
+                if u0 != hint_v0 and u0 != hint_v1 and u1 != hint_v0 and u1 != hint_v1:
+                    hint_a, hint_b = positions[hint_v0], positions[hint_v1]
+                    if box_distance_squared(e_lo, e_hi, wp.min(hint_a, hint_b), wp.max(hint_a, hint_b)) < dists[3]:
+                        wp.atomic_max(rev, cand, rev_col, 2147483647 - edge_id)
+            else:
+                wp.atomic_exch(rev, cand, rev_col, edge_id)
         return ids, dists
     if dists[3] <= 0.0 or cand == ids[0] or cand == ids[1] or cand == ids[2] or cand == ids[3]:
         return ids, dists
@@ -156,9 +204,19 @@ def ms_eval_edge(
     if not accepts(ring0, v0) or u0 == v0 or u0 == v1 or u1 == v0 or u1 == v1:
         return ids, dists
     a, b = positions[v0], positions[v1]
-    if box_distance_squared(wp.min(a, b), wp.max(a, b), e_lo, e_hi) >= dists[3]:
-        return ids, dists
+    if not box_checked:
+        if box_distance_squared(wp.min(a, b), wp.max(a, b), e_lo, e_hi) >= dists[3]:
+            return ids, dists
     d2 = edge_distance_squared(p, q, a, b)
+    if spatial:
+        # Only a very tight pair needs the numerically stable ranking. A
+        # larger ordinary gap cannot improve a full row and is rejected here.
+        u, v = q - p, b - a
+        near_limit = 1.0e-5 * wp.max(wp.length_sq(u), wp.length_sq(v))
+        if d2 > near_limit and d2 >= dists[3]:
+            return ids, dists
+        if d2 <= near_limit:
+            d2 = ms_near_edge_distance(p, q, a, b)
     if d2 >= dists[3]:
         return ids, dists
     if d2 >= CREASE_SQUARED:
@@ -194,6 +252,7 @@ def ms_warp_gather_cfl_kernel(
     radius_sq: float,
     v_count: int,
     total_q: int,
+    spatial: bool,
 ):
     tid = wp.tid()
     if tid >= total_q:
@@ -203,7 +262,11 @@ def ms_warp_gather_cfl_kernel(
         if state[0] > 0:
             dp_step = p - query_pos[tid]
             dp_cum = p - prev_disc_pos[tid]
-            if wp.length_sq(dp_step) > radius_sq * MS_CFL_STEP_SQ or wp.length_sq(dp_cum) > radius_sq * MS_CFL_CUM_SQ:
+            relative = False
+            if spatial:
+                anchor_delta = positions[0] - prev_disc_pos[0]
+                relative = wp.length_sq(dp_cum - anchor_delta) >= radius_sq * (0.125 * 0.125)
+            if relative or wp.length_sq(dp_step) > radius_sq * MS_CFL_STEP_SQ or wp.length_sq(dp_cum) > radius_sq * MS_CFL_CUM_SQ:
                 wp.atomic_max(state, 2, 1)
         query_pos[tid] = p
     else:
@@ -490,6 +553,133 @@ class DiscoveryBoxes:
     super_hi: wp.array[wp.vec3]
 
 
+@wp.struct
+class SpatialEdgeBoxes:
+    order: wp.array[int]
+    edge_lo: wp.array[wp.vec3]
+    edge_hi: wp.array[wp.vec3]
+    leaf_lo: wp.array[wp.vec3]
+    leaf_hi: wp.array[wp.vec3]
+    leaf_max: wp.array[int]
+    block_lo: wp.array[wp.vec3]
+    block_hi: wp.array[wp.vec3]
+    block_max: wp.array[int]
+    group_lo: wp.array[wp.vec3]
+    group_hi: wp.array[wp.vec3]
+    group_max: wp.array[int]
+
+
+@wp.kernel
+def ms_warp_fit_spatial_edges_kernel(
+    positions: wp.array[wp.vec3], edges: wp.array[wp.vec2i],
+    boxes: SpatialEdgeBoxes, state: wp.array[int],
+):
+    if state[2] == 0:
+        return
+    i = wp.tid()
+    edge = edges[boxes.order[i]]
+    a, b = positions[edge[0]], positions[edge[1]]
+    boxes.edge_lo[i] = wp.min(a, b)
+    boxes.edge_hi[i] = wp.max(a, b)
+
+
+@wp.kernel
+def ms_warp_fit_spatial_leaves_kernel(boxes: SpatialEdgeBoxes, state: wp.array[int],
+                                     edge_count: int, leaf_width: int):
+    if state[2] == 0:
+        return
+    leaf = wp.tid()
+    first = leaf * leaf_width
+    lo, hi = wp.vec3(boxes.edge_lo[first]), wp.vec3(boxes.edge_hi[first])
+    largest = int(boxes.order[first])
+    for i in range(first + 1, wp.min(first + leaf_width, edge_count)):
+        lo = wp.min(lo, boxes.edge_lo[i])
+        hi = wp.max(hi, boxes.edge_hi[i])
+        largest = wp.max(largest, boxes.order[i])
+    boxes.leaf_lo[leaf] = lo
+    boxes.leaf_hi[leaf] = hi
+    boxes.leaf_max[leaf] = largest
+
+
+@wp.kernel
+def ms_warp_fit_subgroups_kernel(boxes: SpatialEdgeBoxes, state: wp.array[int],
+                                     leaf_count: int, leaves_per_block: int):
+    if state[2] == 0:
+        return
+    block = wp.tid()
+    first = block * leaves_per_block
+    lo, hi = wp.vec3(boxes.leaf_lo[first]), wp.vec3(boxes.leaf_hi[first])
+    largest = int(boxes.leaf_max[first])
+    for i in range(first + 1, wp.min(first + leaves_per_block, leaf_count)):
+        lo = wp.min(lo, boxes.leaf_lo[i])
+        hi = wp.max(hi, boxes.leaf_hi[i])
+        largest = wp.max(largest, boxes.leaf_max[i])
+    boxes.group_lo[block] = lo
+    boxes.group_hi[block] = hi
+    boxes.group_max[block] = largest
+
+
+@wp.kernel
+def ms_warp_fit_spatial_blocks_kernel(boxes: SpatialEdgeBoxes, state: wp.array[int],
+                                     leaf_count: int, leaves_per_block: int):
+    if state[2] == 0:
+        return
+    block = wp.tid()
+    first = block * leaves_per_block
+    lo, hi = wp.vec3(boxes.leaf_lo[first]), wp.vec3(boxes.leaf_hi[first])
+    largest = int(boxes.leaf_max[first])
+    for i in range(first + 1, wp.min(first + leaves_per_block, leaf_count)):
+        lo = wp.min(lo, boxes.leaf_lo[i])
+        hi = wp.max(hi, boxes.leaf_hi[i])
+        largest = wp.max(largest, boxes.leaf_max[i])
+    boxes.block_lo[block] = lo
+    boxes.block_hi[block] = hi
+    boxes.block_max[block] = largest
+
+
+@wp.kernel
+def ms_warp_fit_spatial_groups_kernel(boxes: SpatialEdgeBoxes, state: wp.array[int], block_count: int):
+    if state[2] == 0:
+        return
+    group = wp.tid()
+    first = group * 8
+    lo, hi = wp.vec3(boxes.block_lo[first]), wp.vec3(boxes.block_hi[first])
+    largest = int(boxes.block_max[first])
+    for i in range(first + 1, wp.min(first + 8, block_count)):
+        lo = wp.min(lo, boxes.block_lo[i])
+        hi = wp.max(hi, boxes.block_hi[i])
+        largest = wp.max(largest, boxes.block_max[i])
+    boxes.group_lo[group] = lo
+    boxes.group_hi[group] = hi
+    boxes.group_max[group] = largest
+
+
+@wp.func
+def ms_seed_ee4(
+    edge_id: int, u0: int, u1: int, p: wp.vec3, q: wp.vec3, e_lo: wp.vec3, e_hi: wp.vec3,
+    ring0: Ring, ring1: Ring, positions: wp.array[wp.vec3], edges: wp.array[wp.vec2i],
+    ee_prev: wp.array2d[wp.vec4i], ee_rev: wp.array2d[int], old_phase: int,
+    spatial: bool, ids: wp.vec4i, dists: wp.vec4,
+):
+    own = ee_prev[old_phase, edge_id]
+
+    # 1) Own previous top-4
+    for k in range(4):
+        cand = ms_select4(own, k)
+        if cand >= 0:
+            ids, dists = ms_eval_edge(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, cand, positions, edges, ids, dists, ee_rev, 0, False, spatial, False)
+
+    # 2) Consume reverse hints from old_phase
+    for k in range(4):
+        h = ee_rev[edge_id, old_phase * 4 + k]
+        if (spatial and h > 0) or (not spatial and h >= 0):
+            ee_rev[edge_id, old_phase * 4 + k] = 0 if spatial else -1
+            if spatial:
+                h = 2147483647 - h
+            ids, dists = ms_eval_edge(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, h, positions, edges, ids, dists, ee_rev, 0, False, spatial, False)
+    return ids, dists
+
+
 @wp.kernel
 def ms_warp_ee_kernel(
     positions: wp.array[wp.vec3],
@@ -509,11 +699,19 @@ def ms_warp_ee_kernel(
     v_count: int,
     edge_count: int,
     high_recall: bool,
+    spatial: bool,
     boxes: DiscoveryBoxes,
+    order: wp.array[int],
 ):
+    # Spatial discovery writes the same buffers on the complementary steps.
+    if spatial and state[2] != 0:
+        return
     edge_id = wp.tid()
     lane = edge_id & 31
     active = edge_id < edge_count
+    if spatial and active:
+        # Keep neighboring query lanes together for coherent block and leaf reads.
+        edge_id = order[edge_id]
     step = state[0]
     is_disc = state[2] != 0
     new_phase = step & 1
@@ -528,20 +726,8 @@ def ms_warp_ee_kernel(
         p, q = positions[u0], positions[u1]
         e_lo, e_hi = wp.min(p, q), wp.max(p, q)
         ring0, ring1 = load_ring(rings, u0), load_ring(rings, u1)
-        own = ee_prev[old_phase, edge_id]
-
-        # 1) Own previous top-4
-        for k in range(4):
-            cand = ms_select4(own, k)
-            if cand >= 0:
-                ids, dists = ms_eval_edge(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, cand, positions, edges, ids, dists, ee_rev, 0, False)
-
-        # 2) Consume reverse hints from old_phase
-        for k in range(4):
-            h = ee_rev[edge_id, old_phase * 4 + k]
-            if h >= 0:
-                ee_rev[edge_id, old_phase * 4 + k] = -1
-                ids, dists = ms_eval_edge(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, h, positions, edges, ids, dists, ee_rev, 0, False)
+        ids, dists = ms_seed_ee4(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, positions, edges,
+                                 ee_prev, ee_rev, old_phase, spatial, ids, dists)
 
         # 3) VT-derived faces from endpoints + virtual interior samples
         vt0 = vt_prev[new_phase, u0]
@@ -569,7 +755,7 @@ def ms_warp_ee_kernel(
                     continue
                 for k in range(3):
                     cand = ms_select4(fe, k)
-                    ids, dists = ms_eval_edge(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, cand, positions, edges, ids, dists, ee_rev, new_phase * 4 + ((edge_id + qi + fj + k + step) & 3), do_scat)
+                    ids, dists = ms_eval_edge(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, cand, positions, edges, ids, dists, ee_rev, new_phase * 4 + ((edge_id + qi + fj + k + step) & 3), do_scat, spatial, False)
 
         # 4) Topological neighbor propagation (ST-kNN Graph-JFA rotating top-2)
         adj_e = edge_adj4[edge_id]
@@ -580,12 +766,12 @@ def ms_warp_ee_kernel(
                 break
             n_own = ee_prev[old_phase, ne]
             if n_own[0] >= 0:
-                ids, dists = ms_eval_edge(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, n_own[0], positions, edges, ids, dists, ee_rev, 0, False)
+                ids, dists = ms_eval_edge(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, n_own[0], positions, edges, ids, dists, ee_rev, 0, False, spatial, False)
                 sec = ms_select4(n_own, sec_slot)
                 if sec < 0:
                     sec = n_own[1]
                 if sec >= 0:
-                    ids, dists = ms_eval_edge(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, sec, positions, edges, ids, dists, ee_rev, 0, False)
+                    ids, dists = ms_eval_edge(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, sec, positions, edges, ids, dists, ee_rev, 0, False, spatial, False)
 
         # 5) Split Top-4 wing expansion (PR #63): closest + rotating secondary live entry
         p0 = ids[0]
@@ -598,17 +784,17 @@ def ms_warp_ee_kernel(
                 cand = ms_select4(w0, k)
                 if cand < 0:
                     break
-                ids, dists = ms_eval_edge(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, cand, positions, edges, ids, dists, ee_rev, 0, False)
+                ids, dists = ms_eval_edge(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, cand, positions, edges, ids, dists, ee_rev, 0, False, spatial, False)
         if p1 >= 0 and p1 != p0:
             w1 = edge_adj4[p1]
             for k in range(4):
                 cand = ms_select4(w1, k)
                 if cand < 0:
                     break
-                ids, dists = ms_eval_edge(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, cand, positions, edges, ids, dists, ee_rev, 0, False)
+                ids, dists = ms_eval_edge(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, cand, positions, edges, ids, dists, ee_rev, 0, False, spatial, False)
 
         # Spatial edge recovery also covers contacts with no endpoint VT seed.
-        if high_recall and is_disc:
+        if high_recall and is_disc and not spatial:
             for sb in range(boxes.super_lo.shape[0]):
                 if box_distance_squared(boxes.super_lo[sb], boxes.super_hi[sb], e_lo, e_hi) >= dists[3]:
                     continue
@@ -626,7 +812,7 @@ def ms_warp_ee_kernel(
                             candidate = ms_select4(fe, j)
                             if candidate > edge_id:
                                 ids, dists = ms_eval_edge(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1,
-                                    candidate, positions, edges, ids, dists, ee_rev, 0, False)
+                                    candidate, positions, edges, ids, dists, ee_rev, 0, False, spatial, False)
 
         ee_prev[new_phase, edge_id] = ids
 
@@ -753,6 +939,7 @@ def ms_eval_tri8(
     use_box: bool,
     ids: vec8i,
     dists: vec8f,
+    defer_box: bool = False,
 ):
     if dists[7] <= 0.0 or cand_slot < 0:
         return ids, dists
@@ -767,7 +954,7 @@ def ms_eval_tri8(
         or cand_slot == ids[7]
     ):
         return ids, dists
-    if use_box:
+    if use_box and not defer_box:
         if box_distance_squared(tri_lo[cand_slot], tri_hi[cand_slot], p, p) >= dists[7]:
             return ids, dists
     fv = slot_faces[cand_slot]
@@ -785,6 +972,11 @@ def ms_eval_tri8(
         return ids, dists
     if d2 >= CREASE_SQUARED and ms_local_face(is_virt, ring0, ring1, fv):
         return ids, dists
+    # A face mask uses an earlier cutoff. Recheck the latest bound even
+    # when the triangle distance passes: FP32 can round it below the box.
+    if defer_box:
+        if box_distance_squared(tri_lo[cand_slot], tri_hi[cand_slot], p, p) >= dists[7]:
+            return ids, dists
     return insert_contact8(ids, dists, cand_slot, d2)
 
 
@@ -807,6 +999,8 @@ def ms_eval_edge8(
     rev: wp.array2d[int],
     rev_col: int,
     scatter: bool,
+    spatial: bool,
+    box_checked: bool,
 ):
     if cand < 0 or cand == edge_id:
         return ids, dists
@@ -817,7 +1011,10 @@ def ms_eval_edge8(
             if u0 != sv0 and u0 != sv1 and u1 != sv0 and u1 != sv1:
                 sa, sb = positions[sv0], positions[sv1]
                 if box_distance_squared(e_lo, e_hi, wp.min(sa, sb), wp.max(sa, sb)) < dists[7]:
-                    wp.atomic_max(rev, cand, rev_col, edge_id)
+                    if spatial:
+                        wp.atomic_max(rev, cand, rev_col, 2147483647 - edge_id)
+                    else:
+                        wp.atomic_max(rev, cand, rev_col, edge_id)
         return ids, dists
     if dists[7] <= 0.0:
         return ids, dists
@@ -837,9 +1034,17 @@ def ms_eval_edge8(
     if not accepts(ring0, v0) or u0 == v0 or u0 == v1 or u1 == v0 or u1 == v1:
         return ids, dists
     a, b = positions[v0], positions[v1]
-    if box_distance_squared(e_lo, e_hi, wp.min(a, b), wp.max(a, b)) >= dists[7]:
-        return ids, dists
+    if not box_checked:
+        if box_distance_squared(e_lo, e_hi, wp.min(a, b), wp.max(a, b)) >= dists[7]:
+            return ids, dists
     d2 = edge_distance_squared(p, q, a, b)
+    if spatial:
+        u, v = q - p, b - a
+        near_limit = 1.0e-5 * wp.max(wp.length_sq(u), wp.length_sq(v))
+        if d2 > near_limit and d2 >= dists[7]:
+            return ids, dists
+        if d2 <= near_limit:
+            d2 = ms_near_edge_distance(p, q, a, b)
     if d2 >= dists[7]:
         return ids, dists
     if d2 >= CREASE_SQUARED:
@@ -853,105 +1058,166 @@ def ms_eval_edge8(
     return insert_contact8(ids, dists, cand, d2)
 
 
-@wp.kernel
-def ms_warp_query_vt_k8_kernel(
-    positions: wp.array[wp.vec3],
-    query_pos: wp.array[wp.vec3],
-    prev_disc_pos: wp.array[wp.vec3],
-    query_order: wp.array[int],
-    virt_info: wp.array[wp.vec4i],
-    rings: Rings,
-    slot_faces: wp.array[wp.vec4i],
-    face_adj4: wp.array[wp.vec4i],
-    tri_lo: wp.array[wp.vec3],
-    tri_hi: wp.array[wp.vec3],
-    meshlet_lo: wp.array[wp.vec3],
-    meshlet_hi: wp.array[wp.vec3],
-    super_lo: wp.array[wp.vec3],
-    super_hi: wp.array[wp.vec3],
-    vt_prev: wp.array2d[vec8i],
-    counts: wp.array[int],
-    vt_query: wp.array[int],
-    vt_target: wp.array[int],
-    state: wp.array[int],
-    radius_sq: float,
-    v_count: int,
-    total_q: int,
-    super_count: int,
+@wp.func
+def ms_seed_ee8(
+    edge_id: int, u0: int, u1: int, p: wp.vec3, q: wp.vec3, e_lo: wp.vec3, e_hi: wp.vec3,
+    ring0: Ring, ring1: Ring, positions: wp.array[wp.vec3], edges: wp.array[wp.vec2i],
+    ee_prev: wp.array2d[vec8i], ee_rev: wp.array2d[int], old_phase: int,
+    spatial: bool, ids: vec8i, dists: vec8f,
 ):
-    if state[2] == 0 and state[3] == 0:
-        return
-    tid = wp.tid()
-    if tid == 0 and state[2] != 0:
-        state[1] = 0
-    lane = tid % wp.block_dim()
-    q_idx = wp.min(tid, total_q - 1)
-    active = tid < total_q
-    rv = query_order[q_idx]
-    is_virt = rv >= v_count
-    new_phase = state[0] & 1
-    old_phase = 1 - new_phase
+    own = ee_prev[old_phase, edge_id]
 
-    ids = vec8i(-1)
-    dists = vec8f(radius_sq)
+    for k in range(8):
+        cand = ms_select8(own, k)
+        if cand < 0:
+            break
+        ids, dists = ms_eval_edge8(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, cand, positions, edges, ids, dists, ee_rev, 0, False, spatial, False)
 
-    if active:
-        u0 = rv
-        u1 = rv
-        if is_virt:
-            vi = virt_info[rv - v_count]
-            u0 = vi[0]
-            u1 = vi[1]
-        p = query_pos[rv]
-        if not is_virt and state[2] != 0:
-            prev_disc_pos[rv] = p
-        ring0 = load_ring(rings, u0)
-        ring1 = load_ring(rings, u1)
-        own = vt_prev[old_phase, rv]
-        for k in range(8):
-            s = ms_select8(own, k)
-            if s < 0:
-                break
-            ids, dists = ms_eval_tri8(u0, u1, is_virt, p, ring0, ring1, s, positions, slot_faces, tri_lo, tri_hi, True, ids, dists)
-        for k in range(2):
-            s = ms_select8(ids, k)
-            if s >= 0:
-                fa = face_adj4[s]
-                for j in range(3):
-                    nf = ms_select4(fa, j)
-                    if nf >= 0:
-                        ids, dists = ms_eval_tri8(u0, u1, is_virt, p, ring0, ring1, nf, positions, slot_faces, tri_lo, tri_hi, True, ids, dists)
+    for k in range(4):
+        h = ee_rev[edge_id, old_phase * 4 + k]
+        if (spatial and h > 0) or (not spatial and h >= 0):
+            ee_rev[edge_id, old_phase * 4 + k] = 0 if spatial else -1
+            if spatial:
+                h = 2147483647 - h
+            ids, dists = ms_eval_edge8(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, h, positions, edges, ids, dists, ee_rev, 0, False, spatial, False)
+    return ids, dists
 
-        for sb in range(super_count):
-            if box_distance_squared(super_lo[sb], super_hi[sb], p, p) >= dists[7]:
-                continue
-            meshlets = box_mask(meshlet_lo, meshlet_hi, sb * 32, p, p, dists[7])
-            while meshlets != wp.uint32(0):
-                mi, meshlets = pop_first(meshlets)
-                start_face = (sb * 32 + mi) * 32
-                faces = box_mask(tri_lo, tri_hi, start_face, p, p, dists[7])
-                while faces != wp.uint32(0):
-                    fi, faces = pop_first(faces)
-                    ids, dists = ms_eval_tri8(u0, u1, is_virt, p, ring0, ring1, start_face + fi,
-                        positions, slot_faces, tri_lo, tri_hi, True, ids, dists)
 
-        vt_prev[new_phase, rv] = ids
+@wp.func
+def point_box_mask(lo: wp.array[wp.vec3], hi: wp.array[wp.vec3], start: int,
+                   p: wp.vec3, threshold: float):
+    """Use a zero-based bit index, including for the last partial group."""
+    mask = wp.uint32(0)
+    for j in range(wp.min(32, lo.shape[0] - start)):
+        hit = box_distance_squared(lo[start + j], hi[start + j], p, p) < threshold
+        mask |= wp.uint32(hit) << wp.uint32(j)
+    return mask
 
-    emit_cnt = int(0)
-    if active and not is_virt:
-        emit_cnt = (
-            int(ids[0] >= 0) + int(ids[1] >= 0) + int(ids[2] >= 0) + int(ids[3] >= 0)
-            + int(ids[4] >= 0) + int(ids[5] >= 0) + int(ids[6] >= 0) + int(ids[7] >= 0)
-        )
-    sizes = wp.tile(emit_cnt)
-    offsets = wp.tile_scan_inclusive(sizes)
-    total = wp.tile_sum(sizes)
-    base = wp.tile_atomic_add(counts, total, offset=0)
-    start = wp.tile_extract(base, 0) + wp.tile_extract(offsets, lane) - emit_cnt
-    for k in range(emit_cnt):
-        slot = ms_select8(ids, k)
-        vt_query[start + k] = rv
-        vt_target[start + k] = slot_faces[slot][3]
+
+def _make_query_vt_k8_kernel(spatial, compact=False, real_only=False):
+    """Specialize masked candidates without a runtime branch in the face loop."""
+    @wp.kernel(module="unique", module_options=MS_MODULE_OPTIONS)
+    def ms_warp_query_vt_k8_kernel(
+        positions: wp.array[wp.vec3],
+        query_pos: wp.array[wp.vec3],
+        prev_disc_pos: wp.array[wp.vec3],
+        query_order: wp.array[int],
+        virt_info: wp.array[wp.vec4i],
+        rings: Rings,
+        slot_faces: wp.array[wp.vec4i],
+        face_adj4: wp.array[wp.vec4i],
+        tri_lo: wp.array[wp.vec3],
+        tri_hi: wp.array[wp.vec3],
+        meshlet_lo: wp.array[wp.vec3],
+        meshlet_hi: wp.array[wp.vec3],
+        super_lo: wp.array[wp.vec3],
+        super_hi: wp.array[wp.vec3],
+        vt_prev: wp.array2d[vec8i],
+        counts: wp.array[int],
+        vt_query: wp.array[int],
+        vt_target: wp.array[int],
+        state: wp.array[int],
+        radius_sq: float,
+        v_count: int,
+        total_q: int,
+        super_count: int,
+    ):
+        if state[2] == 0 and state[3] == 0:
+            return
+        tid = wp.tid()
+        if tid == 0 and state[2] != 0:
+            state[1] = 0
+        lane = tid % wp.block_dim()
+        q_idx = wp.min(tid, total_q - 1)
+        active = tid < total_q
+        rv = query_order[q_idx]
+        if wp.static(real_only):
+            is_virt = False
+        else:
+            is_virt = rv >= v_count
+        new_phase = state[0] & 1
+        old_phase = 1 - new_phase
+
+        ids = vec8i(-1)
+        dists = vec8f(radius_sq)
+
+        if active:
+            u0 = rv
+            u1 = rv
+            if is_virt:
+                vi = virt_info[rv - v_count]
+                u0 = vi[0]
+                u1 = vi[1]
+            p = query_pos[rv]
+            if not is_virt and state[2] != 0:
+                prev_disc_pos[rv] = p
+            ring0 = load_ring(rings, u0)
+            if wp.static(real_only):
+                ring1 = ring0
+            else:
+                ring1 = load_ring(rings, u1)
+            own = vt_prev[old_phase, rv]
+            for k in range(8):
+                s = ms_select8(own, k)
+                if s < 0:
+                    break
+                ids, dists = ms_eval_tri8(u0, u1, is_virt, p, ring0, ring1, s, positions, slot_faces, tri_lo, tri_hi, True, ids, dists)
+            for k in range(2):
+                s = ms_select8(ids, k)
+                if s >= 0:
+                    fa = face_adj4[s]
+                    for j in range(3):
+                        nf = ms_select4(fa, j)
+                        if nf >= 0:
+                            ids, dists = ms_eval_tri8(u0, u1, is_virt, p, ring0, ring1, nf, positions, slot_faces, tri_lo, tri_hi, True, ids, dists)
+
+            for sb in range(super_count):
+                if box_distance_squared(super_lo[sb], super_hi[sb], p, p) >= dists[7]:
+                    continue
+                meshlets = box_mask(meshlet_lo, meshlet_hi, sb * 32, p, p, dists[7])
+                while meshlets != wp.uint32(0):
+                    mi, meshlets = pop_first(meshlets)
+                    start_face = (sb * 32 + mi) * 32
+                    if wp.static(real_only):
+                        faces = point_box_mask(tri_lo, tri_hi, start_face, p, dists[7])
+                    else:
+                        faces = box_mask(tri_lo, tri_hi, start_face, p, p, dists[7])
+                    while faces != wp.uint32(0):
+                        fi, faces = pop_first(faces)
+                        ids, dists = ms_eval_tri8(u0, u1, is_virt, p, ring0, ring1, start_face + fi,
+                            positions, slot_faces, tri_lo, tri_hi, True, ids, dists, wp.static(spatial))
+
+            vt_prev[new_phase, rv] = ids
+
+        emit_cnt = int(0)
+        if active and not is_virt:
+            emit_cnt = (
+                int(ids[0] >= 0) + int(ids[1] >= 0) + int(ids[2] >= 0) + int(ids[3] >= 0)
+                + int(ids[4] >= 0) + int(ids[5] >= 0) + int(ids[6] >= 0) + int(ids[7] >= 0)
+            )
+        if wp.static(compact):
+            # Only real vertices with hits need a contiguous output range.
+            start = int(0)
+            if emit_cnt > 0:
+                start = wp.atomic_add(counts, 0, emit_cnt)
+        else:
+            sizes = wp.tile(emit_cnt)
+            offsets = wp.tile_scan_inclusive(sizes)
+            total = wp.tile_sum(sizes)
+            base = wp.tile_atomic_add(counts, total, offset=0)
+            start = wp.tile_extract(base, 0) + wp.tile_extract(offsets, lane) - emit_cnt
+        for k in range(emit_cnt):
+            slot = ms_select8(ids, k)
+            vt_query[start + k] = rv
+            vt_target[start + k] = slot_faces[slot][3]
+
+    return ms_warp_query_vt_k8_kernel
+
+
+ms_warp_query_vt_k8_kernel = _make_query_vt_k8_kernel(False)
+_SPATIAL_VT_K8 = _make_query_vt_k8_kernel(True)
+_SMALL_VT_K8 = _make_query_vt_k8_kernel(True, compact=True)
+_REAL_VT_K8 = _make_query_vt_k8_kernel(True, compact=True, real_only=True)
 
 
 @wp.kernel
@@ -1078,11 +1344,19 @@ def ms_warp_ee_k8_kernel(
     v_count: int,
     edge_count: int,
     high_recall: bool,
+    spatial: bool,
     boxes: DiscoveryBoxes,
+    order: wp.array[int],
 ):
+    # Spatial discovery writes the same buffers on the complementary steps.
+    if spatial and state[2] != 0:
+        return
     edge_id = wp.tid()
     lane = edge_id & 31
     active = edge_id < edge_count
+    if spatial and active:
+        # Keep neighboring query lanes together for coherent block and leaf reads.
+        edge_id = order[edge_id]
     step = state[0]
     is_disc = state[2] != 0
     new_phase = step & 1
@@ -1097,19 +1371,8 @@ def ms_warp_ee_k8_kernel(
         p, q = positions[u0], positions[u1]
         e_lo, e_hi = wp.min(p, q), wp.max(p, q)
         ring0, ring1 = load_ring(rings, u0), load_ring(rings, u1)
-        own = ee_prev[old_phase, edge_id]
-
-        for k in range(8):
-            cand = ms_select8(own, k)
-            if cand < 0:
-                break
-            ids, dists = ms_eval_edge8(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, cand, positions, edges, ids, dists, ee_rev, 0, False)
-
-        for k in range(4):
-            h = ee_rev[edge_id, old_phase * 4 + k]
-            if h >= 0:
-                ee_rev[edge_id, old_phase * 4 + k] = -1
-                ids, dists = ms_eval_edge8(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, h, positions, edges, ids, dists, ee_rev, 0, False)
+        ids, dists = ms_seed_ee8(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, positions, edges,
+                                 ee_prev, ee_rev, old_phase, spatial, ids, dists)
 
         # Endpoint and virtual-sample VT lists are sorted and compact.
         # Use both halves on discovery and reuse, stopping at the first hole.
@@ -1140,7 +1403,7 @@ def ms_warp_ee_k8_kernel(
                 for k in range(3):
                     cand = ms_select4(fe, k)
                     ids, dists = ms_eval_edge8(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, cand,
-                        positions, edges, ids, dists, ee_rev, new_phase * 4 + ((hint + k) & 3), do_scat)
+                        positions, edges, ids, dists, ee_rev, new_phase * 4 + ((hint + k) & 3), do_scat, spatial, False)
 
         adj_e = edge_adj4[edge_id]
         sec_slot = 1 + (step % 3)
@@ -1150,12 +1413,12 @@ def ms_warp_ee_k8_kernel(
                 break
             n_own = ee_prev[old_phase, ne]
             if n_own[0] >= 0:
-                ids, dists = ms_eval_edge8(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, n_own[0], positions, edges, ids, dists, ee_rev, 0, False)
+                ids, dists = ms_eval_edge8(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, n_own[0], positions, edges, ids, dists, ee_rev, 0, False, spatial, False)
                 sec = ms_select8(n_own, sec_slot)
                 if sec < 0:
                     sec = n_own[1]
                 if sec >= 0:
-                    ids, dists = ms_eval_edge8(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, sec, positions, edges, ids, dists, ee_rev, 0, False)
+                    ids, dists = ms_eval_edge8(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, sec, positions, edges, ids, dists, ee_rev, 0, False, spatial, False)
 
         p0 = ids[0]
         p1 = ms_select8(ids, sec_slot)
@@ -1167,17 +1430,17 @@ def ms_warp_ee_k8_kernel(
                 cand = ms_select4(w0, k)
                 if cand < 0:
                     break
-                ids, dists = ms_eval_edge8(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, cand, positions, edges, ids, dists, ee_rev, 0, False)
+                ids, dists = ms_eval_edge8(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, cand, positions, edges, ids, dists, ee_rev, 0, False, spatial, False)
         if p1 >= 0 and p1 != p0:
             w1 = edge_adj4[p1]
             for k in range(4):
                 cand = ms_select4(w1, k)
                 if cand < 0:
                     break
-                ids, dists = ms_eval_edge8(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, cand, positions, edges, ids, dists, ee_rev, 0, False)
+                ids, dists = ms_eval_edge8(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1, cand, positions, edges, ids, dists, ee_rev, 0, False, spatial, False)
 
         # Spatial edge recovery also covers contacts with no endpoint VT seed.
-        if high_recall and is_disc:
+        if high_recall and is_disc and not spatial:
             for sb in range(boxes.super_lo.shape[0]):
                 if box_distance_squared(boxes.super_lo[sb], boxes.super_hi[sb], e_lo, e_hi) >= dists[7]:
                     continue
@@ -1195,7 +1458,7 @@ def ms_warp_ee_k8_kernel(
                             candidate = ms_select4(fe, j)
                             if candidate > edge_id:
                                 ids, dists = ms_eval_edge8(edge_id, u0, u1, p, q, e_lo, e_hi, ring0, ring1,
-                                    candidate, positions, edges, ids, dists, ee_rev, 0, False)
+                                    candidate, positions, edges, ids, dists, ee_rev, 0, False, spatial, False)
 
         ee_prev[new_phase, edge_id] = ids
 
@@ -1215,10 +1478,148 @@ def ms_warp_ee_k8_kernel(
         ee_target[start + k] = ms_select8(ids, k)
 
 
+def _spatial_leaf_width(grouped):
+    # A mask holds all 32 leaves of a small block. The grouped walk visits
+    # leaves directly, so use wider leaves there to keep that loop short.
+    return 16 if grouped else 8
+
+
+def _make_spatial_ee_kernel(k, grouped):
+    """Keep spatial discovery independent of the much larger propagation path."""
+    leaf_width = _spatial_leaf_width(grouped)
+    leaves_per_block = 256 // leaf_width
+    id_type = wp.vec4i if k == 4 else vec8i
+    dist_type = wp.vec4 if k == 4 else vec8f
+    seed = ms_seed_ee4 if k == 4 else ms_seed_ee8
+    evaluate = ms_eval_edge if k == 4 else ms_eval_edge8
+    select = ms_select4 if k == 4 else ms_select8
+
+    @wp.func
+    def visit_leaf(
+        leaf: int, width: int, owner: int, u0: int, u1: int, p: wp.vec3, q: wp.vec3, lo: wp.vec3, hi: wp.vec3,
+        ring0: Ring, ring1: Ring, positions: wp.array[wp.vec3], edges: wp.array[wp.vec2i],
+        boxes: SpatialEdgeBoxes, rev: wp.array2d[int], ids: id_type, dists: dist_type,
+    ):
+        for i in range(leaf * width, wp.min((leaf + 1) * width, boxes.order.shape[0])):
+            cand = boxes.order[i]
+            if (cand <= owner or
+                    box_distance_squared(boxes.edge_lo[i], boxes.edge_hi[i], lo, hi) >= dists[k - 1]):
+                continue
+            ids, dists = evaluate(owner, u0, u1, p, q, lo, hi, ring0, ring1, cand,
+                                  positions, edges, ids, dists, rev, 0, False, True, True)
+        return ids, dists
+
+    # Keep the near-edge correction. On T4, the K=8 register cap pays off
+    # on both the grouped walk and the 32-leaf masked walk.
+    @wp.kernel(module="unique", module_options=MS_MODULE_OPTIONS,
+               cuda_max_registers=128 if k == 8 else None)
+    def discover(
+        positions: wp.array[wp.vec3], edges: wp.array[wp.vec2i], rings: Rings,
+        boxes: SpatialEdgeBoxes, prev: wp.array2d[id_type], rev: wp.array2d[int],
+        counts: wp.array[int], queries: wp.array[int], targets: wp.array[int],
+        state: wp.array[int], radius_sq: float, edge_count: int,
+    ):
+        if state[2] == 0:
+            return
+        tid = wp.tid()
+        owner = int(0)
+        phase = state[0] & 1
+        ids = id_type(-1)
+        dists = dist_type(radius_sq)
+        count = int(0)
+        if tid < edge_count:
+            owner = boxes.order[tid]
+            edge = edges[owner]
+            u0, u1 = edge[0], edge[1]
+            p, q = positions[u0], positions[u1]
+            lo, hi = wp.min(p, q), wp.max(p, q)
+            ring0, ring1 = load_ring(rings, u0), load_ring(rings, u1)
+            ids, dists = seed(owner, u0, u1, p, q, lo, hi, ring0, ring1, positions, edges,
+                              prev, rev, 1 - phase, True, ids, dists)
+
+            blocks = boxes.block_lo.shape[0]
+            if wp.static(grouped):
+                for group in range(boxes.group_lo.shape[0]):
+                    limit = dists[k - 1] * 1.005 + 1.0e-6
+                    if (boxes.group_max[group] <= owner or
+                            box_distance_squared(boxes.group_lo[group], boxes.group_hi[group], lo, hi) > limit):
+                        continue
+                    for block in range(group * 8, wp.min((group + 1) * 8, blocks)):
+                        limit = dists[k - 1] * 1.005 + 1.0e-6
+                        if (boxes.block_max[block] <= owner or
+                                box_distance_squared(boxes.block_lo[block], boxes.block_hi[block], lo, hi) > limit):
+                            continue
+                        first = block * leaves_per_block
+                        for leaf in range(first, wp.min(first + leaves_per_block, boxes.leaf_lo.shape[0])):
+                            limit = dists[k - 1] * 1.005 + 1.0e-6
+                            if (boxes.leaf_max[leaf] <= owner or
+                                    box_distance_squared(boxes.leaf_lo[leaf], boxes.leaf_hi[leaf], lo, hi) > limit):
+                                continue
+                            ids, dists = visit_leaf(leaf, leaf_width, owner, u0, u1, p, q, lo, hi, ring0, ring1,
+                                                    positions, edges, boxes, rev, ids, dists)
+            else:
+                for block in range(blocks):
+                    limit = dists[k - 1] * 1.005 + 1.0e-6
+                    if (boxes.block_max[block] <= owner or
+                            box_distance_squared(boxes.block_lo[block], boxes.block_hi[block], lo, hi) > limit):
+                        continue
+                    first = block * leaves_per_block
+                    # The bound only shrinks. A stale bit costs an extra leaf test, never a
+                    # missed candidate. Pop the lowest bit first to preserve tie order.
+                    mask = wp.uint32(0)
+                    if wp.static(k == 8):
+                        # Keep both loop bounds dynamic to avoid expansion of 32 leaf tests.
+                        for group in range(block * 4, wp.min(block * 4 + 4, boxes.group_lo.shape[0])):
+                            if (boxes.group_max[group] <= owner or
+                                    box_distance_squared(boxes.group_lo[group], boxes.group_hi[group], lo, hi) > limit):
+                                continue
+                            for leaf in range(group * 8, wp.min(group * 8 + 8, boxes.leaf_lo.shape[0])):
+                                # Evaluate the leaf box before the ID filter to keep the loop uniform.
+                                leaf_dist = box_distance_squared(boxes.leaf_lo[leaf], boxes.leaf_hi[leaf], lo, hi)
+                                hit = boxes.leaf_max[leaf] > owner and leaf_dist <= limit
+                                mask |= wp.uint32(hit) << wp.uint32(leaf - first)
+                    else:
+                        for slot in range(wp.static(leaves_per_block)):
+                            leaf = first + slot
+                            if leaf < boxes.leaf_lo.shape[0]:
+                                hit = (boxes.leaf_max[leaf] > owner and
+                                       box_distance_squared(boxes.leaf_lo[leaf], boxes.leaf_hi[leaf], lo, hi) <= limit)
+                                mask |= wp.uint32(hit) << wp.uint32(slot)
+                    while mask != wp.uint32(0):
+                        slot, mask = pop_first(mask)
+                        ids, dists = visit_leaf(first + slot, leaf_width, owner, u0, u1, p, q, lo, hi, ring0, ring1,
+                                                positions, edges, boxes, rev, ids, dists)
+            prev[phase, owner] = ids
+            for j in range(wp.static(k)):
+                count += int(ids[j] >= 0)
+
+        if wp.static(k == 8 and not grouped):
+            # Reserve one contiguous range per nonempty query. The masked
+            # K=8 walk can skip the tile scan and its shared storage.
+            out = int(0)
+            if count > 0:
+                out = wp.atomic_add(counts, 1, count)
+        else:
+            # Padded lanes participate in the scan with zero results.
+            sizes = wp.tile(count)
+            offsets = wp.tile_scan_inclusive(sizes)
+            base = wp.tile_atomic_add(counts, wp.tile_sum(sizes), offset=1)
+            out = wp.tile_extract(base, 0) + wp.tile_extract(offsets, tid & 31) - count
+        for j in range(count):
+            queries[out + j] = owner
+            targets[out + j] = select(ids, j)
+
+    return discover
+
+
+_SPATIAL_EE = {(k, grouped): _make_spatial_ee_kernel(k, grouped)
+               for k in (4, 8) for grouped in (False, True)}
+
+
 class WarpMeshletCollisionDetector(CollisionMesh):
     """Pure-Warp meshlet-kNN proximity detector with 2-level broadphase and CFL reuse."""
 
-    def __init__(self, rest_positions, faces, query_radius=0.0075, device="cuda", top_k=4, stride=6, *, high_recall=False, _shared=None):
+    def __init__(self, rest_positions, faces, query_radius=0.0075, device="cuda", top_k=4, stride=6, *, high_recall=False, spatial_discovery=False, _shared=None):
         super().__init__(rest_positions, faces, query_radius, device, top_k=top_k, stride=stride, _shared=_shared)
         (
             slot_faces,
@@ -1232,7 +1633,8 @@ class WarpMeshletCollisionDetector(CollisionMesh):
             query_order,
         ) = _build_meshlet_warp_topology(rest_positions, faces, self.edges, self.query_radius)
 
-        self.high_recall = bool(high_recall)
+        self.spatial_discovery = bool(spatial_discovery)
+        self.high_recall = bool(high_recall or spatial_discovery)
         self.virt_count = virt_count
         self.total_q = self.vertex_count + virt_count
         # Small K8 grids have too few warps to hide divergent box walks.
@@ -1260,18 +1662,79 @@ class WarpMeshletCollisionDetector(CollisionMesh):
         self.super_lo = wp.empty(self.super_count, dtype=wp.vec3, device=self.device)
         self.super_hi = wp.empty(self.super_count, dtype=wp.vec3, device=self.device)
 
+        # Only the opt-in path owns the additional edge hierarchy. Its edge
+        # leaves and 256-edge blocks reuse CollisionMesh's rest-midpoint
+        # spatial order; output IDs and ownership remain in original order.
+        self.spatial_group_count = 0
+        self.spatial_boxes = SpatialEdgeBoxes()
+        self.spatial_boxes.order = self.edge_order
+        if self.spatial_discovery:
+            self.spatial_block_count = (self.edge_count + 255) // 256
+            # The extra refit pays for itself on larger grids. Keep smaller
+            # meshes and both non-spatial presets free of parent allocations.
+            if self.spatial_block_count >= 128:
+                self.spatial_group_count = (self.spatial_block_count + 7) // 8
+            width = _spatial_leaf_width(bool(self.spatial_group_count))
+            self.spatial_leaf_width = width
+            self.spatial_leaf_count = (self.edge_count + width - 1) // width
+            for name, count, dtype in (
+                ("edge_lo", self.edge_count, wp.vec3), ("edge_hi", self.edge_count, wp.vec3),
+                ("leaf_lo", self.spatial_leaf_count, wp.vec3), ("leaf_hi", self.spatial_leaf_count, wp.vec3),
+                ("leaf_max", self.spatial_leaf_count, int),
+                ("block_lo", self.spatial_block_count, wp.vec3), ("block_hi", self.spatial_block_count, wp.vec3),
+                ("block_max", self.spatial_block_count, int),
+            ):
+                setattr(self.spatial_boxes, name, wp.empty(count, dtype=dtype, device=self.device))
+        else:
+            # Existing arrays satisfy the kernel signature without allocating
+            # edge bounds on standard Meshlet presets.
+            self.spatial_boxes.edge_lo = self.tri_lo
+            self.spatial_boxes.edge_hi = self.tri_hi
+            self.spatial_boxes.leaf_lo = self.meshlet_lo
+            self.spatial_boxes.leaf_hi = self.meshlet_hi
+            self.spatial_boxes.leaf_max = self.edge_order
+            self.spatial_boxes.block_lo = self.super_lo
+            self.spatial_boxes.block_hi = self.super_hi
+            self.spatial_boxes.block_max = self.edge_order
+
+        self.sub_count = 0
+        if self.spatial_discovery and self.top_k == 8 and not self.spatial_group_count:
+            self.sub_count = (self.spatial_leaf_count + 7) // 8
+        group_capacity = self.spatial_group_count or self.sub_count
+        if group_capacity:
+            self.spatial_boxes.group_lo = wp.empty(group_capacity, dtype=wp.vec3, device=self.device)
+            self.spatial_boxes.group_hi = wp.empty(group_capacity, dtype=wp.vec3, device=self.device)
+            self.spatial_boxes.group_max = wp.empty(group_capacity, dtype=int, device=self.device)
+        else:
+            self.spatial_boxes.group_lo = self.spatial_boxes.block_lo
+            self.spatial_boxes.group_hi = self.spatial_boxes.block_hi
+            self.spatial_boxes.group_max = self.spatial_boxes.block_max
+        # In small K=8 grids the four subgroup bounds already cover
+        # the block. Reuse the block reduction with a view of those bounds.
+        if self.sub_count:
+            self._block_inputs = SpatialEdgeBoxes()
+            for axis in ("lo", "hi", "max"):
+                setattr(self._block_inputs, "leaf_" + axis, getattr(self.spatial_boxes, "group_" + axis))
+                setattr(self._block_inputs, "block_" + axis, getattr(self.spatial_boxes, "block_" + axis))
+        else:
+            self._block_inputs = self.spatial_boxes
         self.boxes = DiscoveryBoxes()
         for name in ("tri_lo", "tri_hi", "meshlet_lo", "meshlet_hi", "super_lo", "super_hi"):
             setattr(self.boxes, name, getattr(self, name))
         prev_dtype = vec8i if self.top_k == 8 else wp.vec4i
         self.vt_prev = wp.full((2, self.total_q), -1, dtype=prev_dtype, device=self.device)
         self.ee_prev = wp.full((2, self.edge_count), -1, dtype=prev_dtype, device=self.device)
-        self.ee_rev = wp.full((self.edge_count, 8), -1, dtype=int, device=self.device)
+        self.ee_rev = wp.full((self.edge_count, 8), 0 if self.spatial_discovery else -1, dtype=int, device=self.device)
         # Step, age of last EE discovery, EE refresh flag, VT-only override.
         # A VT-only refresh must preserve the cumulative EE displacement.
         self._initial_state = np.array([-1, 0, 1, int(self.high_recall)], np.int32)
         self.state = wp.array(self._initial_state, dtype=int, device=self.device)
-        self._query_vt_kernel = ms_warp_query_vt_k8_kernel if self.top_k == 8 else ms_warp_query_vt_kernel
+        self._query_vt_kernel = ms_warp_query_vt_kernel
+        if self.top_k == 8:
+            self._query_vt_kernel = _SPATIAL_VT_K8 if self.spatial_discovery else ms_warp_query_vt_k8_kernel
+            if self.sub_count:
+                # Topology fixes the set of virtual samples at construction.
+                self._query_vt_kernel = _SMALL_VT_K8 if self.virt_count else _REAL_VT_K8
         self._reuse_vt_kernel = ms_warp_reuse_vt_k8_kernel if self.top_k == 8 else ms_warp_reuse_vt_kernel
         self._ee_kernel = ms_warp_ee_k8_kernel if self.top_k == 8 else ms_warp_ee_kernel
 
@@ -1279,7 +1742,7 @@ class WarpMeshletCollisionDetector(CollisionMesh):
         self.counts.zero_()
         self.vt_prev.fill_(-1)
         self.ee_prev.fill_(-1)
-        self.ee_rev.fill_(-1)
+        self.ee_rev.fill_(0 if self.spatial_discovery else -1)
         self.state.assign(self._initial_state)
 
     def encode(self, positions, query_radius=None):
@@ -1297,7 +1760,7 @@ class WarpMeshletCollisionDetector(CollisionMesh):
             ms_warp_gather_cfl_kernel,
             self.total_q,
             [positions, self.virt_info, self.virt_t, self.query_pos, self.prev_disc_pos,
-             self.state, radius_sq, self.vertex_count, self.total_q],
+             self.state, radius_sq, self.vertex_count, self.total_q, self.spatial_discovery],
             block_dim=128,
             device=self.device,
         )
@@ -1329,23 +1792,53 @@ class WarpMeshletCollisionDetector(CollisionMesh):
             block_dim=self._vt_block,
             device=self.device,
         )
-        wp.launch(
-            self._reuse_vt_kernel,
-            q_threads,
-            [positions, self.query_pos, self.virt_info, self.rings, self.slot_faces, self.face_adj4,
-             self.tri_lo, self.tri_hi, self.vt_prev, self.counts, self.vt_query, self.vt_target,
-             self.state, radius_sq, self.vertex_count, self.total_q],
-            block_dim=32,
-            device=self.device,
-        )
+        # Spatial mode always runs the high-recall VT query (state[3]).
+        if not self.spatial_discovery:
+            wp.launch(
+                self._reuse_vt_kernel,
+                q_threads,
+                [positions, self.query_pos, self.virt_info, self.rings, self.slot_faces, self.face_adj4,
+                 self.tri_lo, self.tri_hi, self.vt_prev, self.counts, self.vt_query, self.vt_target,
+                 self.state, radius_sq, self.vertex_count, self.total_q],
+                block_dim=32,
+                device=self.device,
+            )
         e_threads = ((self.edge_count + 31) // 32) * 32
+        if self.spatial_discovery:
+            wp.launch(ms_warp_fit_spatial_edges_kernel, self.edge_count,
+                      [positions, self.edge_vertices, self.spatial_boxes, self.state],
+                      block_dim=128, device=self.device)
+            wp.launch(ms_warp_fit_spatial_leaves_kernel, self.spatial_leaf_count,
+                      [self.spatial_boxes, self.state, self.edge_count, self.spatial_leaf_width],
+                      block_dim=128, device=self.device)
+            if self.sub_count:
+                wp.launch(ms_warp_fit_subgroups_kernel, self.sub_count,
+                          [self.spatial_boxes, self.state, self.spatial_leaf_count, 8],
+                          block_dim=128, device=self.device)
+            wp.launch(ms_warp_fit_spatial_blocks_kernel, self.spatial_block_count,
+                      [self._block_inputs, self.state, self.sub_count or self.spatial_leaf_count,
+                       4 if self.sub_count else 256 // self.spatial_leaf_width],
+                      block_dim=128, device=self.device)
+            if self.spatial_group_count:
+                wp.launch(ms_warp_fit_spatial_groups_kernel, self.spatial_group_count,
+                          [self.spatial_boxes, self.state, self.spatial_block_count],
+                          block_dim=32, device=self.device)
+            wp.launch(
+                _SPATIAL_EE[self.top_k, bool(self.spatial_group_count)],
+                e_threads,
+                [positions, self.edge_vertices, self.rings, self.spatial_boxes, self.ee_prev, self.ee_rev,
+                 self.counts, self.ee_query, self.ee_target, self.state, radius_sq, self.edge_count],
+                block_dim=32,
+                device=self.device,
+            )
         wp.launch(
             self._ee_kernel,
             e_threads,
             [positions, self.edge_vertices, self.edge_virt_span, self.rings, self.slot_face_edges,
              self.edge_adj4, self.vt_prev, self.ee_prev, self.ee_rev,
              self.counts, self.ee_query, self.ee_target, self.state,
-             radius_sq, self.vertex_count, self.edge_count, self.high_recall, self.boxes],
+             radius_sq, self.vertex_count, self.edge_count, self.high_recall,
+             self.spatial_discovery, self.boxes, self.edge_order],
             block_dim=32,
             device=self.device,
         )

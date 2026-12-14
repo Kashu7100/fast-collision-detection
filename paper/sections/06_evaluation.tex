@@ -72,14 +72,14 @@ Table~\ref{tab:baselines} grades four external reference baselines on the canoni
 Every external baseline exposes a distinct failure mode of unbounded or fixed-buffer all-pairs broadphases.
 With default 16/32 per-owner slots, Newton/Warp overflows on 8 of 13 scenes (dropping 95.5\,M VT and 435\,M directed EE entries) and reaches only $71.19\%$ VT critical recall; sized overflow-free (201/351 slots), refit reaches $100.0\% / 99.996\%$ critical recall in $35.95$\,ms on A100---$24.4\times$ slower than \STNCHash{} \code{s=2} ($1.47$\,ms) and $9.7\times$ slower than exact \code{bvh8} ($3.70$\,ms; Table~\ref{tab:newton}).
 GIPC LBVH similarly overflows with default buffers ($93.9\%$ EE crit at $398.5$\,ms on T4) and requires $401.5$\,ms ($\approx 70\times$ exact \code{bvh8}) when sized overflow-free.
-BVTT overflows on 10 of 13 scenes at default caps and needs $6.1$\,GB of front/pair buffers on \emph{8K Fast Flick} to avoid drops.
-Metal hardware RT keeps a 4-slot Top-4 per query but lacks the 1-ring crease filter, so near-adjacent pairs fill its slots ($80.5\% / 78.6\%$ Top-4).
+BVTT overflows on 10 of 13 scenes at default caps ($30.67$\,ms while dropping entries) and needs $6.1$\,GB of front/pair buffers on \emph{8K Fast Flick} to avoid drops (\code{--overflow-free}), taking $82.18$\,ms on Apple~M5---$13.3\times$ slower than paired \STNCHash{} \code{hash s=2} ($6.19$\,ms in the same M5 session) and $22.7\times$ slower than \STNCMeshlet{} \code{s=6, high} ($3.62$\,ms).
+Metal hardware RT keeps a 4-slot Top-4 per query in $53.16$\,ms ($8.6\times$ slower than paired \STNCHash{} \code{hash s=2} and $14.7\times$ slower than \STNCMeshlet{} \code{s=6, high}) but lacks the 1-ring crease filter, so near-adjacent pairs fill its slots ($80.5\% / 78.6\%$ Top-4).
 Because unbounded baselines emit every in-radius pair, all rows fail the scorer's $2.5\times$ bloat cap (dominated by \emph{8K Fast Flick}, where the oracle denominator floors at 1).
-For Metal RT and BVTT we omit timing because their harnesses include the first five warm-up substeps that \code{score.sh} skips.
+All rows discard the first five warm-up substeps per scene ($s \ge 5$), matching \code{score.sh}.
 
 \begin{table*}[t]
   \centering
-  \caption{\textbf{External baselines re-scored on Suite~v3 (13 scenes) by the frozen oracle (\code{--score-pairs}, contributor-measured).} Recall in \%, bloat in $\times$ (in parentheses excluding \emph{8K Fast Flick}), overflow in scenes. \code{Invalid == 0} on every row. Newton/Warp A100 refit is $24.4\times$ slower than \STNCHash{} \code{s=2} on the same A100 (full table in Appendix Table~\ref{tab:newton}); GIPC LBVH on T4 is $\approx 70\times$ exact \code{bvh8}. Metal RT and BVTT timings are omitted (different warm-up window).}
+  \caption{\textbf{External baselines re-scored on Suite~v3 (13 scenes) by the frozen oracle (\code{--score-pairs}, contributor-measured, five-step warm-up excluded).} Recall in \%, bloat in $\times$ (in parentheses excluding \emph{8K Fast Flick}), overflow in scenes. \code{Invalid == 0} on every row. Newton/Warp A100 refit is $24.4\times$ slower than \STNCHash{} \code{s=2} on the same A100 (Appendix Table~\ref{tab:newton}); GIPC LBVH on T4 is $\approx 70\times$ exact \code{bvh8}; on Apple~M5, Metal RT and overflow-free BVTT are $8.6\times$ and $13.3\times$ slower than paired \STNCHash{} \code{s=2} ($14.7\times$ and $22.7\times$ vs.\ \STNCMeshlet{} \code{s=6, high}).}
   \label{tab:baselines}
   \small
   \setlength{\tabcolsep}{3.5pt}
@@ -90,9 +90,9 @@ For Metal RT and BVTT we omit timing because their harnesses include the first f
     Newton/Warp (refit, 16/32, A100) & 34.821 & 71.19 & 88.83 & 74.12 & 91.28 & 3621 (1.38) & 8 / 13 & below Tier~3 & FAIL \\
     Newton/Warp (refit, 201/351, A100) & 35.954 & 100.0 & 99.996 & 100.0 & 99.77 & 3622 (1.64) & 0 / 13 & Tier~2 & FAIL (bloat) \\
     GIPC LBVH (overflow-free, T4) & 401.5 & 100.0 & 100.0 & 100.0 & 100.0 & 3622 (---) & 0 / 13 & Tier~1 & FAIL (bloat) \\
-    Metal hardware RT (4 slots, M5) & --- & 97.9 & 97.9 & 80.5 & 78.6 & 3620 (0.41) & --- & Tier~3 & FAIL (bloat) \\
-    BVTT front (default caps, M5) & --- & 85.1--85.2 & 74.0--74.4 & 84.5--84.6 & 74.2--74.4 & 143--146 (2.64) & 10 / 13 & below Tier~3 & FAIL \\
-    BVTT front (overflow-free, M5) & --- & 99.98 & 100.0 & 99.99 & 100.0 & 5397 (3.40) & 0 / 13 & Tier~2 & FAIL (bloat) \\
+    Metal hardware RT (4 slots, M5) & 53.161 & 97.9 & 97.9 & 80.5 & 78.6 & 3620 (0.41) & --- & Tier~3 & FAIL (bloat) \\
+    BVTT front (default caps, M5) & 30.669 & 85.1--85.2 & 73.9--74.4 & 84.5--84.6 & 74.2--74.4 & 135--146 (2.64) & 10 / 13 & below Tier~3 & FAIL \\
+    BVTT front (overflow-free, M5) & 82.177 & 99.98 & 100.0 & 99.99 & 100.0 & 5397 (3.40) & 0 / 13 & Tier~2 & FAIL (bloat) \\
     \bottomrule
   \end{tabular}
 \end{table*}
@@ -121,7 +121,7 @@ A coarser rule discarding every meshlet with a face within two hops of a query v
 \end{figure*}
 
 \paragraph{Unified operator ablation.}
-Table~\ref{tab:ablation-summary} summarizes single-operator ablations of \STNCHash{} (\code{hash s=2}, $K=4$) across all 13 Suite~v3 scenes on Apple~M5 (Metal, 7 interleaved rounds) and NVIDIA~RTX~5080 (CUDA, 5 interleaved rounds; full 17-config Metal M3/M5, CUDA RTX~5080, Tesla~T4 replication, and standalone Wing sweeps in Appendix Tables~\ref{tab:wing_ablation}, \ref{tab:operator-ablation}, \ref{tab:operator-ablation-cuda}, and~\ref{tab:operator-ablation-t4}).
+Table~\ref{tab:ablation-summary} and Figure~\ref{fig:operator-ablation} summarize single-operator ablations, frontier-depth scaling, and hardware stage costs of \STNCHash{} (\code{hash s=2}, $K=4$) across all 13 Suite~v3 scenes on Apple~M5 (Metal, 7 interleaved rounds), NVIDIA~Tesla~T4, and NVIDIA~RTX~5080 (CUDA, 5 interleaved rounds; full 17-config Metal M3/M5, CUDA RTX~5080, Tesla~T4 replication, and standalone Wing sweeps in Appendix Tables~\ref{tab:wing_ablation}, \ref{tab:operator-ablation}, \ref{tab:operator-ablation-cuda}, and~\ref{tab:operator-ablation-t4}).
 Replicating the 16 CUDA variants on Tesla~T4 ($4.2797$\,ms \code{hash s=2}, $3.2640$\,ms \code{fast, s=6}) matches RTX~5080 rounded four-column mean recall while amplifying bandwidth-sensitive savings (e.g., $-14.1\%$ without reverse hints and $-25.9\%$ without VT-derived EE at \code{hash s=2}, Table~\ref{tab:operator-ablation-t4}).
 Four findings stand out across both architectures:
 \begin{enumerate}[leftmargin=*,nosep]
@@ -155,6 +155,14 @@ Four findings stand out across both architectures:
     \bottomrule
   \end{tabular}
 \end{table*}
+
+\begin{figure*}[t]
+  \centering
+  \includegraphics[width=\textwidth]{figures/operator_ablation.pdf}
+  \caption{\textbf{Cross-architecture \STNCHash{} (\code{hash s=2}, $K=4$) operator ablation and stage profile on Suite~v3 (13 scenes).} (a)~Single-operator GPU time delta vs.\ the full build across Apple~M5 (Metal), Tesla~T4 (CUDA), and RTX~5080 (CUDA), annotated with the worst critical-recall drop across all three GPUs and both contact types ($\min_{\text{GPU},\,\{\text{VT},\text{EE}\}} \Delta\text{Crit}$ in percentage points): removing self-temporal reuse $T_{t-1}$ slows all three GPUs ($+0.7\%$ to $+6.8\%$) because warm hits tighten the Top-4 pruning cutoff, while bandwidth-sensitive T4 amplifies VT$\to$EE ($-25.9\%$) and reverse-hint ($-14.1\%$) savings. (b)~Frontier expansion sweeps from $0$ to $4$ expansions per step: the Apple~M5 series varies EE wing expansions only at fixed $\text{VT}=4$ (\code{full\_s2} at $3$), whereas CUDA \code{wing0}--\code{wing4} varies VT and EE target-frontier depth jointly relative to the $\text{VT}=4/\text{EE}=3$ full baseline (with CUDA EE Top-4 shown for RTX~5080). Both recall curves approach a plateau around $K-1=3$ (Corollary~\ref{cor:frontier}; M5 EE Top-4 edges from $99.56\%$ at $3$ to $99.58\%$ at $4$ at $+2.2\%$ extra runtime, and RTX~5080 from $99.57\%$ to $99.59\%$ at $+2.7\%$ vs.\ full). (c)~Apple~M5 hardware timestamp share (\code{MTLCounterSampleBuffer}) across the five \STNCHash{} kernels, showing short-edge \code{st\_prop\_ee} ($57.0\%$) and \code{st\_prop\_vt} ($31.8\%$) dominating runtime. Generated by \code{paper/figures/src/plot\_operator\_ablation.py}.}
+  \Description{Three-panel plot. Panel a compares percentage GPU time change for six ablated operators on Apple M5, Tesla T4, and RTX 5080, annotated with each row's worst critical-recall drop across all three GPUs and both VT and EE contacts, showing positive slowdown without self-temporal reuse and largest time savings without VT-to-EE seeding. Panel b plots EE recall and GPU time delta across 0 to 4 frontier expansions per step for the Apple M5 EE-only sweep at fixed VT equals 4 and the CUDA joint VT-plus-EE sweep on Tesla T4 and RTX 5080 (with CUDA EE Top-4 shown for RTX 5080), both approaching a recall plateau around K minus 1 equals 3 while depth 4 adds latency for marginal 0.02 percentage-point EE Top-4 gain. Panel c shows stacked horizontal stage shares on Apple M5 where short-edge EE takes 57 percent and VT propagation takes 32 percent of total runtime.}
+  \label{fig:operator-ablation}
+\end{figure*}
 
 % -----------------------------------------------------------------------------
 \subsection{Closed-Loop Simulation Validation}

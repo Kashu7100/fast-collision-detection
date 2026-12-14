@@ -90,7 +90,7 @@ Official tables are **1 table per backend (3 methods × 3 tiers = 9 rows each)**
 | `meshlet-knn` | Tier 2 (`≥99.5%`) | — | — | — | — | — | — | *(open)* |
 | `meshlet-knn` | Tier 3 (`≥95%`) | `s=6` | **5.163 ms** | 99.4% | 98.9% | 98.9% | 94.8% | PASS |
 
-*(Reference baselines — `grid-hash (exact)` `17.19 ms` M5 / `15.30 ms` T4 at `100.0% / 100.0%`, `Metal Hardware RT` `42.3 ms`, `BVTT Front` `64.7 ms`, `GIPC LBVH` `299.4 ms`, `Newton / Warp` `34.8 ms` overflow-free / `68.8%` VT crit at default `16/32` slots — are listed in **[LEADERBOARD.md](LEADERBOARD.md#reference-baselines-not-hillclimb-targets)**. Contributor-reported L40 Warp numbers are in **[docs/warp.md](docs/warp.md)**.)*
+*(Reference baselines — `grid-hash (exact)` `17.19 ms` M5 / `15.30 ms` T4 at `100.0% / 100.0%`, `Metal Hardware RT` `53.16 ms` M5, `BVTT Front` `30.67 ms` default / `82.18 ms` overflow-free M5, `GIPC LBVH` `401.5 ms` T4, `Newton / Warp` `35.95 ms` overflow-free A100 / `71.2%` VT crit at default `16/32` slots — are listed in **[LEADERBOARD.md](LEADERBOARD.md#reference-baselines-not-hillclimb-targets)**. Contributor-reported L40 Warp numbers are in **[docs/warp.md](docs/warp.md)**.)*
 
 > **Hillclimb vs. Reference Baselines:** Contributors should focus PRs on the active hillclimb targets (**`st-knn`**, **`bvh8`**, and **`meshlet-knn`** on Metal & CUDA). Reference baselines (`grid-hash`, `Newton/Warp`, and external academic runners under `baselines/` / `python/bench_*`) are kept as close to upstream "as-is" as possible for fair paper comparisons and are **not** hillclimb targets.
 
