@@ -1083,7 +1083,7 @@ def ms_seed_ee8(
     return ids, dists
 
 
-def _make_query_vt_k8_kernel(spatial):
+def _make_query_vt_k8_kernel(spatial, compact=False):
     """Specialize masked candidates without a runtime branch in the face loop."""
     @wp.kernel(module="unique", module_options=MS_MODULE_OPTIONS)
     def ms_warp_query_vt_k8_kernel(
@@ -1175,11 +1175,17 @@ def _make_query_vt_k8_kernel(spatial):
                 int(ids[0] >= 0) + int(ids[1] >= 0) + int(ids[2] >= 0) + int(ids[3] >= 0)
                 + int(ids[4] >= 0) + int(ids[5] >= 0) + int(ids[6] >= 0) + int(ids[7] >= 0)
             )
-        sizes = wp.tile(emit_cnt)
-        offsets = wp.tile_scan_inclusive(sizes)
-        total = wp.tile_sum(sizes)
-        base = wp.tile_atomic_add(counts, total, offset=0)
-        start = wp.tile_extract(base, 0) + wp.tile_extract(offsets, lane) - emit_cnt
+        if wp.static(compact):
+            # Only real vertices with hits need a contiguous output range.
+            start = int(0)
+            if emit_cnt > 0:
+                start = wp.atomic_add(counts, 0, emit_cnt)
+        else:
+            sizes = wp.tile(emit_cnt)
+            offsets = wp.tile_scan_inclusive(sizes)
+            total = wp.tile_sum(sizes)
+            base = wp.tile_atomic_add(counts, total, offset=0)
+            start = wp.tile_extract(base, 0) + wp.tile_extract(offsets, lane) - emit_cnt
         for k in range(emit_cnt):
             slot = ms_select8(ids, k)
             vt_query[start + k] = rv
@@ -1190,6 +1196,7 @@ def _make_query_vt_k8_kernel(spatial):
 
 ms_warp_query_vt_k8_kernel = _make_query_vt_k8_kernel(False)
 _SPATIAL_VT_K8 = _make_query_vt_k8_kernel(True)
+_SMALL_VT_K8 = _make_query_vt_k8_kernel(True, compact=True)
 
 
 @wp.kernel
@@ -1541,18 +1548,15 @@ def _make_spatial_ee_kernel(k, grouped):
                     mask = wp.uint32(0)
                     if wp.static(k == 8):
                         # Keep both loop bounds dynamic to avoid expansion of 32 leaf tests.
-                        for group in range(block * 4, block * 4 + 4):
-                            part = group - block * 4
-                            if group < boxes.group_lo.shape[0]:
-                                if (boxes.group_max[group] > owner and
-                                        box_distance_squared(boxes.group_lo[group], boxes.group_hi[group], lo, hi) <= limit):
-                                    for leaf_idx in range(first + part * 8, first + part * 8 + 8):
-                                        slot = leaf_idx - first
-                                        leaf = first + slot
-                                        if leaf < boxes.leaf_lo.shape[0]:
-                                            hit = (boxes.leaf_max[leaf] > owner and
-                                                   box_distance_squared(boxes.leaf_lo[leaf], boxes.leaf_hi[leaf], lo, hi) <= limit)
-                                            mask |= wp.uint32(hit) << wp.uint32(slot)
+                        for group in range(block * 4, wp.min(block * 4 + 4, boxes.group_lo.shape[0])):
+                            if (boxes.group_max[group] <= owner or
+                                    box_distance_squared(boxes.group_lo[group], boxes.group_hi[group], lo, hi) > limit):
+                                continue
+                            for leaf in range(group * 8, wp.min(group * 8 + 8, boxes.leaf_lo.shape[0])):
+                                # Evaluate the leaf box before the ID filter to keep the loop uniform.
+                                leaf_dist = box_distance_squared(boxes.leaf_lo[leaf], boxes.leaf_hi[leaf], lo, hi)
+                                hit = boxes.leaf_max[leaf] > owner and leaf_dist <= limit
+                                mask |= wp.uint32(hit) << wp.uint32(leaf - first)
                     else:
                         for slot in range(wp.static(leaves_per_block)):
                             leaf = first + slot
@@ -1684,6 +1688,15 @@ class WarpMeshletCollisionDetector(CollisionMesh):
             self.spatial_boxes.group_lo = self.spatial_boxes.block_lo
             self.spatial_boxes.group_hi = self.spatial_boxes.block_hi
             self.spatial_boxes.group_max = self.spatial_boxes.block_max
+        # In small K=8 grids the four subgroup bounds already cover
+        # the block. Reuse the block reduction with a view of those bounds.
+        if self.sub_count:
+            self._block_inputs = SpatialEdgeBoxes()
+            for axis in ("lo", "hi", "max"):
+                setattr(self._block_inputs, "leaf_" + axis, getattr(self.spatial_boxes, "group_" + axis))
+                setattr(self._block_inputs, "block_" + axis, getattr(self.spatial_boxes, "block_" + axis))
+        else:
+            self._block_inputs = self.spatial_boxes
         self.boxes = DiscoveryBoxes()
         for name in ("tri_lo", "tri_hi", "meshlet_lo", "meshlet_hi", "super_lo", "super_hi"):
             setattr(self.boxes, name, getattr(self, name))
@@ -1698,6 +1711,8 @@ class WarpMeshletCollisionDetector(CollisionMesh):
         self._query_vt_kernel = ms_warp_query_vt_kernel
         if self.top_k == 8:
             self._query_vt_kernel = _SPATIAL_VT_K8 if self.spatial_discovery else ms_warp_query_vt_k8_kernel
+            if self.sub_count:
+                self._query_vt_kernel = _SMALL_VT_K8
         self._reuse_vt_kernel = ms_warp_reuse_vt_k8_kernel if self.top_k == 8 else ms_warp_reuse_vt_kernel
         self._ee_kernel = ms_warp_ee_k8_kernel if self.top_k == 8 else ms_warp_ee_kernel
 
@@ -1779,7 +1794,8 @@ class WarpMeshletCollisionDetector(CollisionMesh):
                           [self.spatial_boxes, self.state, self.spatial_leaf_count, 8],
                           block_dim=128, device=self.device)
             wp.launch(ms_warp_fit_spatial_blocks_kernel, self.spatial_block_count,
-                      [self.spatial_boxes, self.state, self.spatial_leaf_count, 256 // self.spatial_leaf_width],
+                      [self._block_inputs, self.state, self.sub_count or self.spatial_leaf_count,
+                       4 if self.sub_count else 256 // self.spatial_leaf_width],
                       block_dim=128, device=self.device)
             if self.spatial_group_count:
                 wp.launch(ms_warp_fit_spatial_groups_kernel, self.spatial_group_count,

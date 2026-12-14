@@ -185,7 +185,10 @@ def test_meshlet_direct_spatial_partial_block_refit(k):
         np.testing.assert_allclose(boxes.leaf_lo.numpy()[leaf], endpoints[selected].min(axis=(0, 1)))
         np.testing.assert_allclose(boxes.leaf_hi.numpy()[leaf], endpoints[selected].max(axis=(0, 1)))
         assert boxes.leaf_max.numpy()[leaf] == order[selected].max()
-    assert boxes.block_max.numpy()[-1] == order[256:].max()
+    blocks = np.arange(0, len(order), 256)
+    np.testing.assert_allclose(boxes.block_lo.numpy(), np.minimum.reduceat(endpoints.min(axis=1), blocks))
+    np.testing.assert_allclose(boxes.block_hi.numpy(), np.maximum.reduceat(endpoints.max(axis=1), blocks))
+    np.testing.assert_array_equal(boxes.block_max.numpy(), np.maximum.reduceat(order, blocks))
     # K=8 refits four 64-edge subgroups per full block and one tail here.
     assert detector.sub_count == (5 if k == 8 else 0)
     if k == 8:
@@ -392,6 +395,23 @@ def test_meshlet_direct_spatial_last_leaf_bit(k):
     crossed[[a, b, third]] = [[0, -.02, .001], [0, .02, .001], [.003, -.02, .001]]
     _, ee = d.detect(crossed)
     assert np.count_nonzero((ee[:, 0] == 0) & (ee[:, 1] == tail)) == 1
+
+
+def test_spatial_k8_compact_vt_rows():
+    # The isolated triangle emits nothing. The other vertices can fill
+    # their rows, including vertices in the last partial warp.
+    points, faces = layers(13)
+    points[:3, 2] = 1.0
+    d = WarpMeshletCollisionDetector(points, faces, top_k=8, stride=3, spatial_discovery=True)
+    face_ids = d.slot_faces.numpy()[:, 3]
+    for phase in (0, 1):
+        vt, _ = d.detect(points)
+        history = d.vt_prev.numpy()[phase, :len(points)]
+        owners, slots = np.nonzero(history >= 0)
+        sizes = np.bincount(owners, minlength=len(points))
+        assert sizes[:3].sum() == 0 and sizes[-1] == 8
+        expected = np.column_stack((owners, face_ids[history[owners, slots]]))
+        np.testing.assert_array_equal(vt[np.argsort(vt[:, 0], kind="stable")], expected)
 
 
 def test_spatial_k8_compact_ee_rows():
