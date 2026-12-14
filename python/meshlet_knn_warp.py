@@ -1083,7 +1083,18 @@ def ms_seed_ee8(
     return ids, dists
 
 
-def _make_query_vt_k8_kernel(spatial, compact=False):
+@wp.func
+def point_box_mask(lo: wp.array[wp.vec3], hi: wp.array[wp.vec3], start: int,
+                   p: wp.vec3, threshold: float):
+    """Use a zero-based bit index, including for the last partial group."""
+    mask = wp.uint32(0)
+    for j in range(wp.min(32, lo.shape[0] - start)):
+        hit = box_distance_squared(lo[start + j], hi[start + j], p, p) < threshold
+        mask |= wp.uint32(hit) << wp.uint32(j)
+    return mask
+
+
+def _make_query_vt_k8_kernel(spatial, compact=False, real_only=False):
     """Specialize masked candidates without a runtime branch in the face loop."""
     @wp.kernel(module="unique", module_options=MS_MODULE_OPTIONS)
     def ms_warp_query_vt_k8_kernel(
@@ -1120,7 +1131,10 @@ def _make_query_vt_k8_kernel(spatial, compact=False):
         q_idx = wp.min(tid, total_q - 1)
         active = tid < total_q
         rv = query_order[q_idx]
-        is_virt = rv >= v_count
+        if wp.static(real_only):
+            is_virt = False
+        else:
+            is_virt = rv >= v_count
         new_phase = state[0] & 1
         old_phase = 1 - new_phase
 
@@ -1138,7 +1152,10 @@ def _make_query_vt_k8_kernel(spatial, compact=False):
             if not is_virt and state[2] != 0:
                 prev_disc_pos[rv] = p
             ring0 = load_ring(rings, u0)
-            ring1 = load_ring(rings, u1)
+            if wp.static(real_only):
+                ring1 = ring0
+            else:
+                ring1 = load_ring(rings, u1)
             own = vt_prev[old_phase, rv]
             for k in range(8):
                 s = ms_select8(own, k)
@@ -1161,7 +1178,10 @@ def _make_query_vt_k8_kernel(spatial, compact=False):
                 while meshlets != wp.uint32(0):
                     mi, meshlets = pop_first(meshlets)
                     start_face = (sb * 32 + mi) * 32
-                    faces = box_mask(tri_lo, tri_hi, start_face, p, p, dists[7])
+                    if wp.static(real_only):
+                        faces = point_box_mask(tri_lo, tri_hi, start_face, p, dists[7])
+                    else:
+                        faces = box_mask(tri_lo, tri_hi, start_face, p, p, dists[7])
                     while faces != wp.uint32(0):
                         fi, faces = pop_first(faces)
                         ids, dists = ms_eval_tri8(u0, u1, is_virt, p, ring0, ring1, start_face + fi,
@@ -1197,6 +1217,7 @@ def _make_query_vt_k8_kernel(spatial, compact=False):
 ms_warp_query_vt_k8_kernel = _make_query_vt_k8_kernel(False)
 _SPATIAL_VT_K8 = _make_query_vt_k8_kernel(True)
 _SMALL_VT_K8 = _make_query_vt_k8_kernel(True, compact=True)
+_REAL_VT_K8 = _make_query_vt_k8_kernel(True, compact=True, real_only=True)
 
 
 @wp.kernel
@@ -1712,7 +1733,8 @@ class WarpMeshletCollisionDetector(CollisionMesh):
         if self.top_k == 8:
             self._query_vt_kernel = _SPATIAL_VT_K8 if self.spatial_discovery else ms_warp_query_vt_k8_kernel
             if self.sub_count:
-                self._query_vt_kernel = _SMALL_VT_K8
+                # Topology fixes the set of virtual samples at construction.
+                self._query_vt_kernel = _SMALL_VT_K8 if self.virt_count else _REAL_VT_K8
         self._reuse_vt_kernel = ms_warp_reuse_vt_k8_kernel if self.top_k == 8 else ms_warp_reuse_vt_kernel
         self._ee_kernel = ms_warp_ee_k8_kernel if self.top_k == 8 else ms_warp_ee_kernel
 

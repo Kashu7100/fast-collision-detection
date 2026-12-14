@@ -447,3 +447,22 @@ def test_spatial_k8_mask_rechecks_tightened_cutoff():
     positions[query] = [.00075, .00075, .003]
     vt, _ = detector.detect(positions)
     np.testing.assert_array_equal(np.sort(vt[vt[:, 0] == query, 1]), np.sort(order[:8]))
+
+
+@pytest.mark.parametrize("n", [32, 33, 63, 64, 65])
+def test_spatial_k8_vt_mask_boundaries(n):
+    # Put the only nearby faces in the high bit of the first mask
+    # and the final valid slot, including a one-face tail.
+    rest, faces = layers(n)
+    d = WarpMeshletCollisionDetector(rest, faces, top_k=8, spatial_discovery=True)
+    assert d.sub_count and not d.virt_count
+    order = d.slot_faces.numpy()[:, 3]
+    query = faces[order[0], 0]
+    selected = order[np.unique([31, n - 1])]
+    points = rest.copy()
+    points[:, 2] = 1.0
+    points[faces[order[0]], 2] = 0.0
+    points[faces[selected], 2] = .001
+    for _ in range(2):
+        vt, _ = d.detect(points)
+        np.testing.assert_array_equal(np.sort(vt[vt[:, 0] == query, 1]), np.sort(selected))
