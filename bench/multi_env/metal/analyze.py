@@ -3,7 +3,7 @@
     python3 analyze.py rounds r1.csv r2.csv ... > rounds.csv    # concatenate, adding a round column
     python3 analyze.py median rounds.csv > results.csv           # per point, the median-batch round's row
     python3 analyze.py profile counters.csv trace.csv > profile.csv
-    python3 analyze.py [results_dir]                             # Markdown tables
+    python3 analyze.py [results_dir [earlier_dir ...]]           # Markdown tables
 
 results.csv has the CUDA sweep's columns and passes ../summarize.py. The tables also use, when
 present: rounds.csv, extra.csv (--extra rows of every round), cold.csv and cold_extra.csv (no
@@ -209,7 +209,8 @@ def variants(path):
     print("### Batching variants (world-steps/s, medians over rounds; GPU busy ms per batch in parentheses)\n")
     g = by_key(rows(path), ("variant",))
     keys = sorted({k[:4] for k in g}, key=order)
-    names = ["queues", "shared-encoder", "cb-per-world", "threads", "interleaved"]
+    names = [v for v in ("queues", "shared-encoder", "cb-per-world", "threads", "interleaved")
+             if any(k[4] == v for k in g)]
     print("| Vertices | Mode | Worlds | Queues | " + " | ".join(names) + " |")
     print("|---:|:---|---:|---:|" + "---:|" * len(names))
     for k in keys:
@@ -226,8 +227,8 @@ def variants(path):
             rel = f" {ws / b:.2f}×" if b and v != "queues" else ""
             cells.append(f"{ws / 1000:.1f}k{rel} ({busy:.2f})")
         print(f"| {k[1]:,} | {k[0]} | {k[2]} | {k[3]} | " + " | ".join(cells) + " |")
-    print("\nRatios are against `queues` at the same point. `threads` (one CPU thread per queue) only runs "
-          "with 8 queues.\n")
+    print("\nRatios are against `queues` at the same point."
+          + (" `threads` (one CPU thread per queue) only runs with 8 queues." if "threads" in names else "") + "\n")
 
 
 # Buffers that are read-only and identical in this rollout but are scratch by role (overflow lists,
@@ -353,6 +354,26 @@ def other_revision(path, data):
     print()
 
 
+def earlier(d, data):
+    """Every sweep point against another revision's results directory (named <machine>_<revision>)."""
+    rev = d.name.split("_")[-1]
+    old = summarize.read(d / "results.csv")
+    print(f"### Against `{rev}` (results in [`{d.name}`](../{d.name}/tables.md); ratio = here / `{rev}`)\n")
+    print("| Vertices | Mode | 1 queue at 256 | " + " | ".join(f"{w}" for w in WORLDS)
+          + " | World steps/s at 256 here / `" + rev + "` | MiB/world at 256 here / `" + rev + "` |")
+    print("|---:|:---|" + "---:|" * (len(WORLDS) + 3))
+    for n in SIZES:
+        for m in MODES:
+            def ws(t, w, s):
+                return t[m, n, w, s]["world_steps_per_s"]
+            cells = [f"{ws(data, w, min(w, 8)) / ws(old, w, min(w, 8)):.2f}×" for w in WORLDS]
+            print(f"| {n:,} | {m} | {ws(data, 256, 1) / ws(old, 256, 1):.2f}× | " + " | ".join(cells) + " | "
+                  f"{ws(data, 256, 8) / 1000:.1f}k / {ws(old, 256, 8) / 1000:.1f}k | "
+                  f"{data[m, n, 256, 8]['mib_per_world']:.2f} / {old[m, n, 256, 8]['mib_per_world']:.2f} |")
+    print("\nWorld-count columns use min(worlds, 8) queues. Each side is its results.csv (median round per "
+          "point).\n")
+
+
 def main():
     a = sys.argv[1:]
     if a and a[0] == "rounds":
@@ -385,6 +406,8 @@ def main():
         encoder_ab(d / "encoder_ab.csv")
     for p in sorted(d.glob("rounds_*.csv")):
         other_revision(p, data)
+    for other in a[1:]:
+        earlier(Path(other), data)
 
 
 if __name__ == "__main__":

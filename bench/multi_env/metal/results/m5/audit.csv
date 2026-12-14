@@ -126,12 +126,12 @@ meshlet,2048,detail,engine.meshletKnn.bufReordToOrigV,shared,8192,8192,1,0,1,sha
 meshlet,2048,detail,engine.meshletKnn.bufMeshletReordVerts,shared,16896,32768,1,0,1,shared-topology
 meshlet,2048,detail,engine.meshletKnn.bufMeshletFaceCount,shared,528,528,1,0,1,shared-topology
 meshlet,2048,detail,engine.meshletKnn.bufMeshletFacesLocal,shared,16896,32768,1,0,1,shared-topology
-meshlet,2048,detail,engine.meshletKnn.bufMeshletFaceReordVerts,shared,67584,81920,1,0,1,shared-topology
+meshlet,2048,detail,engine.meshletKnn.bufMeshletFaceReordVerts,shared,33792,49152,1,0,1,shared-topology
 meshlet,2048,detail,engine.meshletKnn.bufMeshletFaceReordEdges,shared,67584,81920,1,0,1,shared-topology
 meshlet,2048,detail,engine.meshletKnn.bufClusterSpan,shared,512,512,1,0,1,shared-topology
-meshlet,2048,detail,engine.meshletKnn.bufReordVertAdj8,shared,65536,65536,1,0,1,shared-topology
+meshlet,2048,detail,engine.meshletKnn.bufReordVertAdj8,shared,32768,32768,1,0,1,shared-topology
 meshlet,2048,detail,engine.meshletKnn.bufFaceAdj4,shared,67584,81920,1,0,1,shared-topology
-meshlet,2048,detail,engine.meshletKnn.bufReordEdgeInfo,shared,94240,98304,1,0,1,shared-topology
+meshlet,2048,detail,engine.meshletKnn.bufReordEdgeInfo,shared,47120,49152,1,0,1,shared-topology
 meshlet,2048,detail,engine.meshletKnn.bufReordEdgeAdj4,shared,94240,98304,1,0,1,shared-topology
 meshlet,2048,detail,engine.meshletKnn.bufReordEdgeHop4,shared,94240,98304,1,0,1,shared-topology
 meshlet,2048,detail,engine.meshletKnn.bufVertLocalMask,shared,49152,49152,1,0,1,shared-topology
@@ -161,13 +161,13 @@ meshlet,2048,detail,caller.vtF,shared,32768,32768,1,1,0,caller-io
 meshlet,2048,detail,caller.ee0,shared,94240,98304,1,1,0,caller-io
 meshlet,2048,detail,caller.ee1,shared,94240,98304,1,1,0,caller-io
 meshlet,2048,detail,caller.counters,shared,64,64,1,1,0,caller-io
-meshlet,2048,class,shared-topology,,643200,730144,,,,0.6963 MiB
+meshlet,2048,class,shared-topology,,529520,615456,,,,0.5869 MiB
 meshlet,2048,class,per-world-state,,561216,592320,,,,0.5649 MiB
 meshlet,2048,class,per-world-const,,0,0,,,,0.0000 MiB
 meshlet,2048,class,unbound,,2225792,2293896,,,,2.1876 MiB
 meshlet,2048,class,caller-io,,278656,294976,,,,0.2813 MiB
-meshlet,2048,reconcile,engine-buffers-per-world,,,3616360,,,,3.4488 MiB
-meshlet,2048,reconcile,created-delta-per-world,,,6356992,,,,6.0625 MiB (2 worlds)
+meshlet,2048,reconcile,engine-buffers-per-world,,,3501672,,,,3.3395 MiB
+meshlet,2048,reconcile,created-delta-per-world,,,6242304,,,,5.9531 MiB (2 worlds)
 bvh,2048,detail,engine.bufFaces,shared,46128,49152,0,0,1,unbound
 bvh,2048,detail,engine.bufEdges,shared,47120,49152,0,0,1,unbound
 bvh,2048,detail,engine.bufVertGraph8,shared,65536,65536,0,0,1,unbound
@@ -485,12 +485,12 @@ meshlet,8192,detail,engine.meshletKnn.bufReordToOrigV,shared,32768,32768,1,0,1,s
 meshlet,8192,detail,engine.meshletKnn.bufMeshletReordVerts,shared,70272,81920,1,0,1,shared-topology
 meshlet,8192,detail,engine.meshletKnn.bufMeshletFaceCount,shared,2196,2196,1,0,1,shared-topology
 meshlet,8192,detail,engine.meshletKnn.bufMeshletFacesLocal,shared,70272,81920,1,0,1,shared-topology
-meshlet,8192,detail,engine.meshletKnn.bufMeshletFaceReordVerts,shared,281088,294912,1,0,1,shared-topology
+meshlet,8192,detail,engine.meshletKnn.bufMeshletFaceReordVerts,shared,140544,147456,1,0,1,shared-topology
 meshlet,8192,detail,engine.meshletKnn.bufMeshletFaceReordEdges,shared,281088,294912,1,0,1,shared-topology
 meshlet,8192,detail,engine.meshletKnn.bufClusterSpan,shared,2048,2048,1,0,1,shared-topology
-meshlet,8192,detail,engine.meshletKnn.bufReordVertAdj8,shared,262144,262144,1,0,1,shared-topology
+meshlet,8192,detail,engine.meshletKnn.bufReordVertAdj8,shared,131072,131072,1,0,1,shared-topology
 meshlet,8192,detail,engine.meshletKnn.bufFaceAdj4,shared,281088,294912,1,0,1,shared-topology
-meshlet,8192,detail,engine.meshletKnn.bufReordEdgeInfo,shared,385056,393216,1,0,1,shared-topology
+meshlet,8192,detail,engine.meshletKnn.bufReordEdgeInfo,shared,192528,196608,1,0,1,shared-topology
 meshlet,8192,detail,engine.meshletKnn.bufReordEdgeAdj4,shared,385056,393216,1,0,1,shared-topology
 meshlet,8192,detail,engine.meshletKnn.bufReordEdgeHop4,shared,385056,393216,1,0,1,shared-topology
 meshlet,8192,detail,engine.meshletKnn.bufVertLocalMask,shared,196608,196608,1,0,1,shared-topology
@@ -520,13 +520,13 @@ meshlet,8192,detail,caller.vtF,shared,131072,131072,1,1,0,caller-io
 meshlet,8192,detail,caller.ee0,shared,385056,393216,1,1,0,caller-io
 meshlet,8192,detail,caller.ee1,shared,385056,393216,1,1,0,caller-io
 meshlet,8192,detail,caller.counters,shared,64,64,1,1,0,caller-io
-meshlet,8192,class,shared-topology,,2634756,2724004,,,,2.5978 MiB
+meshlet,8192,class,shared-topology,,2170612,2248868,,,,2.1447 MiB
 meshlet,8192,class,per-world-state,,2282816,2317632,,,,2.2103 MiB
 meshlet,8192,class,per-world-const,,0,0,,,,0.0000 MiB
 meshlet,8192,class,unbound,,7694976,7798920,,,,7.4376 MiB
 meshlet,8192,class,caller-io,,1130624,1146944,,,,1.0938 MiB
-meshlet,8192,reconcile,engine-buffers-per-world,,,12840556,,,,12.2457 MiB
-meshlet,8192,reconcile,created-delta-per-world,,,15581184,,,,14.8594 MiB (2 worlds)
+meshlet,8192,reconcile,engine-buffers-per-world,,,12365420,,,,11.7926 MiB
+meshlet,8192,reconcile,created-delta-per-world,,,15106048,,,,14.4062 MiB (2 worlds)
 bvh,8192,detail,engine.bufFaces,shared,190512,196608,0,0,1,unbound
 bvh,8192,detail,engine.bufEdges,shared,192528,196608,0,0,1,unbound
 bvh,8192,detail,engine.bufVertGraph8,shared,262144,262144,0,0,1,unbound
