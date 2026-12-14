@@ -195,7 +195,10 @@ cudaError_t launchBvh8(
     uint32_t* d_prevVt,
     uint32_t* d_prevEe,
     uint2* d_sweptRanges,
-    cudaStream_t stream
+    cudaStream_t stream,
+    bool runCflPass = true,
+    bool savePredOnExact = false,
+    bool oddPredCflStep = false
 );
 
 struct alignas(16) GridFaceRec {

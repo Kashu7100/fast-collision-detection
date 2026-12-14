@@ -39,6 +39,10 @@ public struct CollisionConfig {
     /// become nearest before the next detection, not just the current nearest 4.
     /// Resolved when the engine is created: later changes to either field keep that Top-K.
     public var bvhTopK: Int
+    /// BVH8 Tier-2 high-recall amortized mode (for `bvhStride > 1`): second-order full-window
+    /// lookahead extrapolation on scheduled refreshes plus an O(V) GPU prediction-error CFL
+    /// check (`||p - p_eval|| > 0.25r`) with indirect current-pose refresh on intermediate steps.
+    public var bvhHighRecall: Bool
     /// Meshlet-kNN: false = Tier 3 fast default, true = Tier 2 high-recall (>= 99.5% EE crit).
     public var meshletHighRecall: Bool
     /// Metal Meshlet K=4 and K=8. Use high recall with direct edge discovery and
@@ -69,6 +73,7 @@ public struct CollisionConfig {
         hashStride: Int = 2,
         bvhStride: Int = 1,
         bvhTopK: Int = 0,
+        bvhHighRecall: Bool = false,
         meshletHighRecall: Bool = false,
         meshletSpatialDiscovery: Bool = false,
         fastBudget: Bool = false,
@@ -82,6 +87,7 @@ public struct CollisionConfig {
         self.hashStride = hashStride
         self.bvhStride = bvhStride
         self.bvhTopK = bvhTopK
+        self.bvhHighRecall = bvhHighRecall
         self.meshletHighRecall = meshletHighRecall
         self.meshletSpatialDiscovery = meshletSpatialDiscovery
         self.fastBudget = fastBudget
@@ -351,6 +357,12 @@ public final class FastCollisionEngine {
     private var stDetectCount: UInt32 = 0
     private var bvhDetectCount: UInt32 = 0
     private var lastBvhDetectStep: UInt32 = 0
+    private var lastBvhEvalStep: UInt32 = 0
+    private var lastBvhRadius: Float = 0
+    private var lastBvhHighMode: Bool = false
+    private var lastBvhOutIds: [ObjectIdentifier] = []
+    private var lastBvhMaxVt: UInt32 = 0
+    private var lastBvhMaxEe: UInt32 = 0
     private var meshletDetectCount: UInt32 = 0
     private var lastMeshletDetectStep: UInt32 = 0
 
@@ -364,6 +376,8 @@ public final class FastCollisionEngine {
         let pos4A: MTLBuffer
         let pos4B: MTLBuffer
         let predPos4: MTLBuffer
+        let dummyPos4: MTLBuffer
+        let dummySweptRanges: MTLBuffer
         let indirectArgs: MTLBuffer
         let faceScratchA: MTLBuffer
         let faceScratchB: MTLBuffer
@@ -444,6 +458,8 @@ public final class FastCollisionEngine {
             pos4A        = FastCollisionEngine.makeZeroBuf(device, max(1, v) * 16)
             pos4B        = FastCollisionEngine.makeZeroBuf(device, max(1, v) * 16)
             predPos4     = FastCollisionEngine.makeZeroBuf(device, max(1, v) * 16)
+            dummyPos4    = FastCollisionEngine.makeZeroBuf(device, 16)
+            dummySweptRanges = FastCollisionEngine.makeZeroBuf(device, 16)
             indirectArgs = FastCollisionEngine.makeZeroBuf(device, 64)
             var fScratchA: UInt32 = 1, fScratchB: UInt32 = 1
             var eScratchA: UInt32 = 1, eScratchB: UInt32 = 1
@@ -875,6 +891,12 @@ public final class FastCollisionEngine {
         stDetectCount = 0
         bvhDetectCount = 0
         lastBvhDetectStep = 0
+        lastBvhEvalStep = 0
+        lastBvhRadius = 0
+        lastBvhHighMode = false
+        lastBvhOutIds.removeAll(keepingCapacity: true)
+        lastBvhMaxVt = 0
+        lastBvhMaxEe = 0
         meshletDetectCount = 0
         lastMeshletDetectStep = 0
     }
@@ -929,33 +951,184 @@ public final class FastCollisionEngine {
 
         if config.backend == .bvh8 {
             let stride = max(1, config.bvhStride)
-            let step = stepCounter
-            // Extrapolate from the previous BVH8 detection only when it ran exactly one stride ago.
-            // After a detour through another backend its saved positions are many steps old,
-            // so this detection starts cold like the first one.
-            if (Int(step) % stride) == 0 && bvhDetectCount > 0 && step &- lastBvhDetectStep != UInt32(stride) {
+            let highMode = config.bvhHighRecall && stride > 1
+            if highMode != lastBvhHighMode {
+                bvhDetectCount = 0
+                lastBvhHighMode = highMode
+            }
+            let curOutIds: [ObjectIdentifier] = [
+                ObjectIdentifier(vtPairV), ObjectIdentifier(vtPairF),
+                ObjectIdentifier(eePair0), ObjectIdentifier(eePair1),
+                ObjectIdentifier(counters)
+            ]
+            let outChanged = lastBvhOutIds != curOutIds || maxVt > lastBvhMaxVt || maxEe > lastBvhMaxEe
+            if highMode && (outChanged || preserveCounters) {
                 bvhDetectCount = 0
             }
-            var bvhPingIdx: UInt32 = 0
-            var runCflPass: Int32 = 0
-            guard fcd_core_prepare_bvh8_step(
-                &stepCounter, &bvhDetectCount, UInt32(stride), qR, maxVt, maxEe,
-                &bvh8FaceU, &bvh8EdgeU, &bvhPingIdx, &runCflPass
-            ) != 0 else {
-                return false
+            if preserveCounters {
+                // Accumulating into caller-prefixed buffers leaves offset entries in place;
+                // never reuse those buffers as standalone cached output on a subsequent step.
+                lastBvhOutIds = []
+                lastBvhMaxVt = 0
+                lastBvhMaxEe = 0
+            } else {
+                lastBvhOutIds = curOutIds
+                lastBvhMaxVt = maxVt
+                lastBvhMaxEe = maxEe
             }
-            lastBvhDetectStep = step
 
+            let step = stepCounter
             let bvh = bvh8Buffers
-            let ping = (bvhPingIdx == 0)
-            let curPos4 = ping ? bvh.pos4A : bvh.pos4B
-            let prevPos4 = ping ? bvh.pos4B : bvh.pos4A
-            // The live stride picks the refit variant; it may have changed since init.
             let pipelines = (stride > 1) == self.pipelines.swept ? self.pipelines : otherSweepPipelines
-
             let fTg = (f + 511) / 512
             let eTg = (e + 511) / 512
             let vTg = (v + 511) / 512
+            let qTgSize = 128
+            var vtTgCount = UInt32((v + qTgSize - 1) / qTgSize)
+            let eeTgCount = (e + qTgSize - 1) / qTgSize
+            let psoQuery = qR < FCD_BVH8_BOX_TEST_RADIUS ? pipelines.psoBvh8QueryBothBox : pipelines.psoBvh8QueryBoth
+
+            var bvhPingIdx: UInt32 = 0
+            var runCflPass: Int32 = 0
+            var isOddCflStep: Int32 = 0
+            if highMode {
+                _ = fcd_core_prepare_bvh8_high_step(
+                    &stepCounter, &bvhDetectCount, &lastBvhDetectStep, &lastBvhEvalStep, &lastBvhRadius,
+                    UInt32(stride), qR, maxVt, maxEe,
+                    &bvh8FaceU, &bvh8EdgeU, &bvhPingIdx, &runCflPass, &isOddCflStep
+                )
+            } else {
+                // Extrapolate from the previous BVH8 detection only when it ran exactly one stride ago.
+                // After a detour through another backend its saved positions are many steps old,
+                // so this detection starts cold like the first one.
+                if (Int(step) % stride) == 0 && bvhDetectCount > 0 && step &- lastBvhDetectStep != UInt32(stride) {
+                    bvhDetectCount = 0
+                }
+                guard fcd_core_prepare_bvh8_step(
+                    &stepCounter, &bvhDetectCount, UInt32(stride), qR, maxVt, maxEe,
+                    &bvh8FaceU, &bvh8EdgeU, &bvhPingIdx, &runCflPass
+                ) != 0 else {
+                    return false
+                }
+                lastBvhDetectStep = step
+                lastBvhEvalStep = step
+                lastBvhRadius = qR
+            }
+
+            if isOddCflStep != 0 {
+                // Reuse step under Tier-2 high-recall BVH8: check max_v ||pos - predPos4|| > 0.25r on GPU
+                // and conditionally refresh at the current pose via indirect dispatches (0 host sync).
+                enc.setComputePipelineState(pipelines.psoBvh8CheckPredCfl)
+                enc.setBytes(&bvh8FaceU, length: MemoryLayout<FcdBvh8Params>.stride, index: 0)
+                enc.setBuffer(bufPos, offset: 0, index: 1)
+                enc.setBuffer(bvh.predPos4, offset: 0, index: 2)
+                enc.setBuffer(bufBvh8FastFlag, offset: 0, index: 3)
+                enc.dispatchThreadgroups(MTLSize(width: max(1, (v + 255) / 256), height: 1, depth: 1),
+                                         threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+                enc.memoryBarrier(scope: .buffers)
+
+                var upperPasses = [(useAAsInput: Bool, params: FcdBvh8UpperParams, tgCount: Int)]()
+                var startLvl: UInt32 = 3
+                var useAAsInput = true
+                var up = FcdBvh8UpperParams()
+                var totalUpperTgs: UInt32 = 0
+                while fcd_core_bvh8_upper_step(&bvh8FaceU, &bvh8EdgeU, startLvl, &up, &totalUpperTgs) != 0 {
+                    upperPasses.append((useAAsInput: useAAsInput, params: up, tgCount: Int(totalUpperTgs)))
+                    startLvl += 3
+                    useAAsInput.toggle()
+                }
+
+                var cflU = Bvh8CflIndirectParams(
+                    bottomTg: UInt32(fTg + eTg + vTg),
+                    upper0Tg: upperPasses.count > 0 ? UInt32(upperPasses[0].tgCount) : 0,
+                    upper1Tg: upperPasses.count > 1 ? UInt32(upperPasses[1].tgCount) : 0,
+                    queryTg: vtTgCount + UInt32(eeTgCount)
+                )
+                enc.setComputePipelineState(pipelines.psoBvh8PrepareCflIndirect)
+                enc.setBytes(&cflU, length: MemoryLayout<Bvh8CflIndirectParams>.stride, index: 0)
+                enc.setBuffer(bufBvh8FastFlag, offset: 0, index: 1)
+                enc.setBuffer(bvh.indirectArgs, offset: 0, index: 2)
+                enc.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1),
+                                         threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+                enc.memoryBarrier(scope: .buffers)
+
+                // Keep pos4A / pos4B untouched so the next scheduled even step still extrapolates across a full stride.
+                // Bind distinct dummyPos4 at index 9 with FCD_BVH8_REFIT_SKIP_POS4 (zero buffer aliasing under MSL §5.2).
+                var oddRefitFlags: UInt32 = UInt32(FCD_BVH8_REFIT_SKIP_POS4)
+                    | (preserveCounters ? UInt32(FCD_BVH8_REFIT_PRESERVE_COUNTERS) : 0)
+                enc.setComputePipelineState(pipelines.psoBvh8RefitBothBottom)
+                enc.setBytes(&bvh8FaceU, length: MemoryLayout<FcdBvh8Params>.stride, index: 0)
+                enc.setBytes(&bvh8EdgeU, length: MemoryLayout<FcdBvh8Params>.stride, index: 1)
+                enc.setBuffer(bufPos, offset: 0, index: 2)
+                enc.setBuffer(bvh.faceVerts, offset: 0, index: 3)
+                enc.setBuffer(bvh.edgeVerts, offset: 0, index: 4)
+                enc.setBuffer(bvh.faceNodes, offset: 0, index: 5)
+                enc.setBuffer(bvh.edgeNodes, offset: 0, index: 6)
+                enc.setBuffer(bvh.faceScratchA, offset: 0, index: 7)
+                enc.setBuffer(bvh.edgeScratchA, offset: 0, index: 8)
+                enc.setBuffer(bvh.dummyPos4, offset: 0, index: 9)
+                enc.setBuffer(counters, offset: 0, index: 10)
+                enc.setBuffer(bvh.pos4A, offset: 0, index: 11)
+                enc.setBuffer(bvh.predPos4, offset: 0, index: 12)
+                enc.setBuffer(bufBvh8FastFlag, offset: 8, index: 13)
+                enc.setBytes(&oddRefitFlags, length: 4, index: 14)
+                enc.dispatchThreadgroups(indirectBuffer: bvh.indirectArgs, indirectBufferOffset: 0,
+                                         threadsPerThreadgroup: MTLSize(width: 512, height: 1, depth: 1))
+                enc.memoryBarrier(scope: .buffers)
+
+                for (pIdx, passInfo) in upperPasses.prefix(2).enumerated() {
+                    var up = passInfo.params
+                    let inA = passInfo.useAAsInput
+                    enc.setComputePipelineState(pipelines.psoBvh8RefitBothUpper)
+                    enc.setBytes(&bvh8FaceU, length: MemoryLayout<FcdBvh8Params>.stride, index: 0)
+                    enc.setBytes(&bvh8EdgeU, length: MemoryLayout<FcdBvh8Params>.stride, index: 1)
+                    enc.setBytes(&up, length: MemoryLayout<FcdBvh8UpperParams>.stride, index: 2)
+                    enc.setBuffer(inA ? bvh.faceScratchA : bvh.faceScratchB, offset: 0, index: 3)
+                    enc.setBuffer(inA ? bvh.edgeScratchA : bvh.edgeScratchB, offset: 0, index: 4)
+                    enc.setBuffer(bvh.faceNodes, offset: 0, index: 5)
+                    enc.setBuffer(bvh.edgeNodes, offset: 0, index: 6)
+                    enc.setBuffer(inA ? bvh.faceScratchB : bvh.faceScratchA, offset: 0, index: 7)
+                    enc.setBuffer(inA ? bvh.edgeScratchB : bvh.edgeScratchA, offset: 0, index: 8)
+                    enc.dispatchThreadgroups(indirectBuffer: bvh.indirectArgs, indirectBufferOffset: (pIdx + 1) * 16,
+                                             threadsPerThreadgroup: MTLSize(width: 512, height: 1, depth: 1))
+                    enc.memoryBarrier(scope: .buffers)
+                }
+
+                enc.setComputePipelineState(psoQuery)
+                enc.setBytes(&bvh8FaceU, length: MemoryLayout<FcdBvh8Params>.stride, index: 0)
+                enc.setBytes(&bvh8EdgeU, length: MemoryLayout<FcdBvh8Params>.stride, index: 1)
+                enc.setBytes(&vtTgCount, length: 4, index: 2)
+                enc.setBuffer(bvh.predPos4, offset: 0, index: 3)
+                enc.setBuffer(bvh.vertOrder, offset: 0, index: 4)
+                enc.setBuffer(bvh.faceVerts, offset: 0, index: 5)
+                enc.setBuffer(bvh.edgeVerts, offset: 0, index: 6)
+                enc.setBuffer(bvh.faceNodes, offset: 0, index: 7)
+                enc.setBuffer(bvh.edgeNodes, offset: 0, index: 8)
+                enc.setBuffer(counters, offset: 0, index: 9)
+                enc.setBuffer(vtPairV, offset: 0, index: 10)
+                enc.setBuffer(vtPairF, offset: 0, index: 11)
+                enc.setBuffer(eePair0, offset: 0, index: 12)
+                enc.setBuffer(eePair1, offset: 0, index: 13)
+                enc.setBuffer(bufVertAdj8, offset: 0, index: 14)
+                enc.setBuffer(bvh.edgeChildMaxIDs, offset: 0, index: 15)
+                enc.setBuffer(bvh.prevVt, offset: 0, index: 16)
+                enc.setBuffer(bvh.prevEe, offset: 0, index: 17)
+                var warmStart: UInt32 = 1
+                enc.setBytes(&warmStart, length: 4, index: 18)
+                enc.setBuffer(bvh.dummySweptRanges, offset: 0, index: 19)
+                enc.setBuffer(bufBvh8FastFlag, offset: 0, index: 20)
+                enc.dispatchThreadgroups(indirectBuffer: bvh.indirectArgs, indirectBufferOffset: 48,
+                                         threadsPerThreadgroup: MTLSize(width: qTgSize, height: 1, depth: 1))
+                return true
+            }
+
+            let ping = (bvhPingIdx == 0)
+            let curPos4 = ping ? bvh.pos4A : bvh.pos4B
+            let prevPos4 = ping ? bvh.pos4B : bvh.pos4A
+            let fastFlagOffset = (runCflPass != 0) ? 0 : 8
+            var refitFlags: UInt32 = (preserveCounters ? UInt32(FCD_BVH8_REFIT_PRESERVE_COUNTERS) : 0)
+                | (highMode ? UInt32(FCD_BVH8_REFIT_FULL_LOOKAHEAD) : 0)
+
             enc.setComputePipelineState(pipelines.psoBvh8RefitBothBottom)
             enc.setBytes(&bvh8FaceU, length: MemoryLayout<FcdBvh8Params>.stride, index: 0)
             enc.setBytes(&bvh8EdgeU, length: MemoryLayout<FcdBvh8Params>.stride, index: 1)
@@ -970,7 +1143,8 @@ public final class FastCollisionEngine {
             enc.setBuffer(counters, offset: 0, index: 10)
             enc.setBuffer(prevPos4, offset: 0, index: 11)
             enc.setBuffer(bvh.predPos4, offset: 0, index: 12)
-            enc.setBuffer(bufBvh8FastFlag, offset: 0, index: 13)
+            enc.setBuffer(bufBvh8FastFlag, offset: fastFlagOffset, index: 13)
+            enc.setBytes(&refitFlags, length: 4, index: 14)
             enc.dispatchThreadgroups(MTLSize(width: fTg + eTg + vTg, height: 1, depth: 1),
                                      threadsPerThreadgroup: MTLSize(width: 512, height: 1, depth: 1))
             enc.memoryBarrier(scope: .buffers)
@@ -999,11 +1173,7 @@ public final class FastCollisionEngine {
                 useAAsInput.toggle()
             }
 
-            let sweptRanges = bvh8FaceU.predictScale > 0 ? bvh8SweptRanges : bufBvh8FastFlag
-            let qTgSize = 128
-            var vtTgCount = UInt32((v + qTgSize - 1) / qTgSize)
-            let eeTgCount = (e + qTgSize - 1) / qTgSize
-            let psoQuery = qR < FCD_BVH8_BOX_TEST_RADIUS ? pipelines.psoBvh8QueryBothBox : pipelines.psoBvh8QueryBoth
+            let sweptRanges = (runCflPass != 0 && bvh8FaceU.predictScale > 0) ? bvh8SweptRanges : bvh.dummySweptRanges
             enc.setComputePipelineState(psoQuery)
             enc.setBytes(&bvh8FaceU, length: MemoryLayout<FcdBvh8Params>.stride, index: 0)
             enc.setBytes(&bvh8EdgeU, length: MemoryLayout<FcdBvh8Params>.stride, index: 1)
@@ -1046,9 +1216,10 @@ public final class FastCollisionEngine {
                                          threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
                 enc.memoryBarrier(scope: .buffers)
 
-                let fullScale = -2.0 * bvh8FaceU.predictScale
-                bvh8FaceU.predictScale = fullScale
-                bvh8EdgeU.predictScale = fullScale
+                let secondScale = highMode ? Float(FCD_BVH8_SECOND_PASS_CURRENT_POSE) : (-2.0 * bvh8FaceU.predictScale)
+                bvh8FaceU.predictScale = secondScale
+                bvh8EdgeU.predictScale = secondScale
+                var secondRefitFlags: UInt32 = UInt32(FCD_BVH8_REFIT_SKIP_POS4)
                 enc.setComputePipelineState(pipelines.psoBvh8RefitBothBottom)
                 enc.setBytes(&bvh8FaceU, length: MemoryLayout<FcdBvh8Params>.stride, index: 0)
                 enc.setBytes(&bvh8EdgeU, length: MemoryLayout<FcdBvh8Params>.stride, index: 1)
@@ -1064,6 +1235,7 @@ public final class FastCollisionEngine {
                 enc.setBuffer(prevPos4, offset: 0, index: 11)
                 enc.setBuffer(bvh.predPos4, offset: 0, index: 12)
                 enc.setBuffer(bufBvh8FastFlag, offset: 0, index: 13)
+                enc.setBytes(&secondRefitFlags, length: 4, index: 14)
                 enc.dispatchThreadgroups(indirectBuffer: bvh.indirectArgs, indirectBufferOffset: 0,
                                          threadsPerThreadgroup: MTLSize(width: 512, height: 1, depth: 1))
                 enc.memoryBarrier(scope: .buffers)
@@ -1090,7 +1262,7 @@ public final class FastCollisionEngine {
                 enc.setBytes(&bvh8FaceU, length: MemoryLayout<FcdBvh8Params>.stride, index: 0)
                 enc.setBytes(&bvh8EdgeU, length: MemoryLayout<FcdBvh8Params>.stride, index: 1)
                 enc.setBytes(&vtTgCount, length: 4, index: 2)
-                enc.setBuffer(bvh.predPos4, offset: 0, index: 3)
+                enc.setBuffer(highMode ? curPos4 : bvh.predPos4, offset: 0, index: 3)
                 enc.setBuffer(bvh.vertOrder, offset: 0, index: 4)
                 enc.setBuffer(bvh.faceVerts, offset: 0, index: 5)
                 enc.setBuffer(bvh.edgeVerts, offset: 0, index: 6)

@@ -38,6 +38,7 @@ struct AlgoSpec {
     uint32_t bvhStride;
     uint32_t meshletHighRecall = 0u;
     bool fastBudget = false;
+    bool bvhHighRecall = false;
 };
 
 struct AlgoScore {
@@ -163,6 +164,7 @@ int main(int argc, char** argv) {
     int deviceId = -1;
     bool deviceOnly = false;
     bool meshletSpatial = false;
+    bool bvhHigh = false;
     std::string auditScene;
     int auditStep = -1;
     for (int i = 1; i < argc; ++i) {
@@ -174,6 +176,8 @@ int main(int argc, char** argv) {
             deviceOnly = true;
         } else if (std::strcmp(argv[i], "--meshlet-spatial") == 0) {
             meshletSpatial = true;
+        } else if (std::strcmp(argv[i], "--bvh8-high") == 0) {
+            bvhHigh = true;
         } else if (std::strcmp(argv[i], "--audit-frame") == 0) {
             if (i + 2 >= argc) {
                 std::fprintf(stderr, "ERROR: --audit-frame needs a scene name and step.\n");
@@ -327,6 +331,10 @@ int main(int argc, char** argv) {
         {"meshlet-knn (s=6, high)", FCD_BACKEND_MESHLET_KNN, 1u, 1u, 1u, false},
         {"grid-hash (exact)",       FCD_BACKEND_GRID_HASH,   1u, 1u, 0u, false},
     };
+    if (bvhHigh && !external) {
+        algoSpecs.insert(algoSpecs.begin() + 2,
+                         {"bvh8 (s=2, high)", FCD_BACKEND_BVH8, 2u, 2u, 0u, false, true});
+    }
     if (meshletSpatial && !external) {
         algoSpecs.insert(algoSpecs.end() - 1,
                          {"meshlet-knn (spatial)", FCD_BACKEND_MESHLET_KNN, 1u, 1u, 2u, false});
@@ -397,6 +405,9 @@ int main(int argc, char** argv) {
                 fcd_get_pair_capacity(det, &maxVt, &maxEe);
                 if (spec.fastBudget) {
                     fcd_set_fast_budget(det, 1);
+                }
+                if (spec.bvhHighRecall) {
+                    fcd_set_bvh_high_recall(det, 1);
                 }
             }
 

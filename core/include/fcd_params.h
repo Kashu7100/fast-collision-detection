@@ -20,6 +20,11 @@ extern "C" {
 #define FCD_BVH8_R2H_SCALE           1.005f
 #define FCD_BVH8_R2H_EPS             1.0e-6f
 #define FCD_BVH8_BOX_TEST_RADIUS     0.004f
+#define FCD_BVH8_PRED_CFL_R2_SCALE   0.0625f /* (0.25 * r)^2: 2 * delta <= r - 0.5r critical slack */
+#define FCD_BVH8_SECOND_PASS_CURRENT_POSE (-1.0e-30f)
+#define FCD_BVH8_REFIT_SKIP_POS4     1u
+#define FCD_BVH8_REFIT_PRESERVE_COUNTERS 2u
+#define FCD_BVH8_REFIT_FULL_LOOKAHEAD 4u
 #define FCD_ST_DO_HASH_MASK          3u
 #define FCD_ST_FLAG_FAST_BUDGET      4u
 

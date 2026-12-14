@@ -349,6 +349,95 @@ static inline int32_t fcd_core_prepare_bvh8_step(
     return 1;
 }
 
+/* Tier-2 high-recall amortized BVH8 scheduler (`bvh8 (s=2, high)`):
+ * - On scheduled refresh steps (`(step - last_even_step) % stride == 0`), extrapolates
+ *   directly to the end of the reuse window (`predictScale = (stride - 1) / stride`, i.e. 0.5
+ *   for stride 2, eliminating first-order midpoint lag under smooth motion) and enables
+ *   `out_run_cfl_pass = 1` so fast motion (`||dv * predictScale|| > 0.25r`) unions the current
+ *   pose without disturbing the lookahead buffer.
+ * - On intermediate reuse steps (`out_is_odd_cfl_step = 1`), runs an O(V) GPU prediction-error
+ *   check `max_v ||p_t(v) - p_eval(v)|| > 0.25 * r` (matching the 0.5r critical-contact slack
+ *   2 * delta <= r - 0.5r) and triggers an indirect/device-gated current-pose refresh only when
+ *   nonlinear acceleration, reversal, or teleport violates the bound.
+ * - Any backend detour (`step - last_eval_step != 1`) or query-radius growth restarts cold. */
+static inline int32_t fcd_core_prepare_bvh8_high_step(
+    uint32_t* io_step_counter,
+    uint32_t* io_bvh_detect_count,
+    uint32_t* io_last_even_step,
+    uint32_t* io_last_eval_step,
+    float* io_last_radius,
+    uint32_t bvh_stride,
+    float query_radius,
+    uint32_t max_vt_pairs,
+    uint32_t max_ee_pairs,
+    FcdBvh8Params* io_face_u,
+    FcdBvh8Params* io_edge_u,
+    uint32_t* out_bvh_ping,
+    int32_t* out_run_cfl_pass,
+    int32_t* out_is_odd_cfl_step
+) {
+    if (!io_step_counter || !io_bvh_detect_count || !io_last_even_step ||
+        !io_last_eval_step || !io_last_radius) return 0;
+    const uint32_t stride = (bvh_stride > 0u) ? bvh_stride : 1u;
+    const uint32_t step = *io_step_counter;
+    *io_step_counter = step + 1u;
+
+    if (*io_bvh_detect_count > 0u) {
+        const float prev_r = *io_last_radius;
+        if ((step - *io_last_eval_step) != 1u || query_radius > prev_r * 1.000001f) {
+            *io_bvh_detect_count = 0u;
+        }
+    }
+
+    const float qR2 = query_radius * query_radius;
+    if (stride <= 1u || *io_bvh_detect_count == 0u || ((step - *io_last_even_step) % stride) == 0u) {
+        const uint32_t cur_bvh = *io_bvh_detect_count;
+        *io_bvh_detect_count = cur_bvh + 1u;
+        const int32_t has_prev_even = (stride > 1u && cur_bvh > 0u && (step - *io_last_even_step) == stride) ? 1 : 0;
+        const float predict_scale = has_prev_even
+            ? ((float)(stride - 1u) / (float)stride)
+            : 0.0f;
+        if (io_face_u) {
+            io_face_u->queryRadius = query_radius;
+            io_face_u->queryRadiusSq = qR2;
+            io_face_u->predictScale = predict_scale;
+            io_face_u->maxPairs = max_vt_pairs;
+        }
+        if (io_edge_u) {
+            io_edge_u->queryRadius = query_radius;
+            io_edge_u->queryRadiusSq = qR2;
+            io_edge_u->predictScale = predict_scale;
+            io_edge_u->maxPairs = max_ee_pairs;
+        }
+        *io_last_even_step = step;
+        *io_last_eval_step = step;
+        *io_last_radius = query_radius;
+        if (out_bvh_ping) *out_bvh_ping = (cur_bvh & 1u);
+        if (out_run_cfl_pass) *out_run_cfl_pass = has_prev_even;
+        if (out_is_odd_cfl_step) *out_is_odd_cfl_step = 0;
+        return 1;
+    }
+
+    if (io_face_u) {
+        io_face_u->queryRadius = query_radius;
+        io_face_u->queryRadiusSq = qR2;
+        io_face_u->predictScale = 0.0f;
+        io_face_u->maxPairs = max_vt_pairs;
+    }
+    if (io_edge_u) {
+        io_edge_u->queryRadius = query_radius;
+        io_edge_u->queryRadiusSq = qR2;
+        io_edge_u->predictScale = 0.0f;
+        io_edge_u->maxPairs = max_ee_pairs;
+    }
+    *io_last_eval_step = step;
+    *io_last_radius = query_radius;
+    if (out_bvh_ping) *out_bvh_ping = 0u;
+    if (out_run_cfl_pass) *out_run_cfl_pass = 0;
+    if (out_is_odd_cfl_step) *out_is_odd_cfl_step = 1;
+    return 1;
+}
+
 /* Advances `*io_step_counter`, fills `*out_params`, writes ping-pong buffer index
  * (`0` => read A / write B, `1` => read B / write A) into `*out_ping_index`, and writes
  * whether a GPU CFL motion check should run (`1` when off-hash with stride > 1 and step > 0)

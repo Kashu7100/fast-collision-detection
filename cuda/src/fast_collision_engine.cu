@@ -289,6 +289,7 @@ public:
 #endif
     FcdConfig config{};
     bool stFastBudget = false;
+    bool bvhHighRecall = false;
     int bvhTopK = 4;
     uint32_t maxVtPairs = 0;
     uint32_t maxEePairs = 0;
@@ -297,6 +298,12 @@ public:
     uint32_t stDetectCount = 0;
     uint32_t bvhDetectCount = 0;
     uint32_t lastBvhDetectStep = 0;
+    uint32_t lastBvhEvalStep = 0;
+    float    lastBvhRadius = 0.0f;
+    bool     lastBvhHighMode = false;
+    const void* lastBvhOutPtrs[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
+    uint32_t lastBvhMaxVt = 0u;
+    uint32_t lastBvhMaxEe = 0u;
 
     // Shared at clone creation only. No mutation, lookup or refcounting during encode.
     std::shared_ptr<const DeviceMesh> deviceMesh;
@@ -403,6 +410,7 @@ public:
             deviceMesh = source->deviceMesh;
             st = source->st;
             stFastBudget = source->stFastBudget;
+            bvhHighRecall = source->bvhHighRecall;
         }
 #endif
         try {
@@ -936,6 +944,13 @@ public:
         stepCounter = 0u;
         stDetectCount = 0u;
         bvhDetectCount = 0u;
+        lastBvhDetectStep = 0u;
+        lastBvhEvalStep = 0u;
+        lastBvhRadius = 0.0f;
+        lastBvhHighMode = false;
+        for (int i = 0; i < 5; ++i) lastBvhOutPtrs[i] = nullptr;
+        lastBvhMaxVt = 0u;
+        lastBvhMaxEe = 0u;
         return ok;
     }
 
@@ -959,17 +974,46 @@ public:
 
         if (config.backend == FCD_BACKEND_BVH8) {
             const uint32_t stride = std::max<uint32_t>(1u, config.bvh_stride);
-            const uint32_t step = stepCounter;
-            if ((step % stride) == 0u && bvhDetectCount > 0u && step - lastBvhDetectStep != stride) {
+            const bool highMode = bvhHighRecall && (stride > 1u);
+            if (highMode != lastBvhHighMode) {
+                bvhDetectCount = 0u;
+                lastBvhHighMode = highMode;
+            }
+            const void* curOutPtrs[5] = { d_vtV, d_vtF, d_ee0, d_ee1, d_counters };
+            bool outChanged = (maxVt > lastBvhMaxVt) || (maxEe > lastBvhMaxEe);
+            for (int i = 0; i < 5; ++i) {
+                if (lastBvhOutPtrs[i] != curOutPtrs[i]) outChanged = true;
+                lastBvhOutPtrs[i] = curOutPtrs[i];
+            }
+            if (highMode && outChanged) {
                 bvhDetectCount = 0u;
             }
+            lastBvhMaxVt = maxVt;
+            lastBvhMaxEe = maxEe;
+
+            const uint32_t step = stepCounter;
             uint32_t bvhPingIdx = 0u;
-            if (!fcd_core_prepare_bvh8_step(
-                    &stepCounter, &bvhDetectCount, config.bvh_stride, qR, maxVt, maxEe,
-                    &bvh8FaceU, &bvh8EdgeU, &bvhPingIdx, nullptr)) {
-                return 0;
+            int32_t runCflPass = 0;
+            int32_t isOddCflStep = 0;
+            if (highMode) {
+                fcd_core_prepare_bvh8_high_step(
+                    &stepCounter, &bvhDetectCount, &lastBvhDetectStep, &lastBvhEvalStep, &lastBvhRadius,
+                    stride, qR, maxVt, maxEe,
+                    &bvh8FaceU, &bvh8EdgeU, &bvhPingIdx, &runCflPass, &isOddCflStep
+                );
+            } else {
+                if ((step % stride) == 0u && bvhDetectCount > 0u && step - lastBvhDetectStep != stride) {
+                    bvhDetectCount = 0u;
+                }
+                if (!fcd_core_prepare_bvh8_step(
+                        &stepCounter, &bvhDetectCount, config.bvh_stride, qR, maxVt, maxEe,
+                        &bvh8FaceU, &bvh8EdgeU, &bvhPingIdx, &runCflPass)) {
+                    return 0;
+                }
+                lastBvhDetectStep = step;
+                lastBvhEvalStep = step;
+                lastBvhRadius = qR;
             }
-            lastBvhDetectStep = step;
             const bool bvhPing = (bvhPingIdx == 0u);
             float4* curPos4 = bvhPing ? d_bvh8Pos4A : d_bvh8Pos4B;
             const float4* prevPos4 = bvhPing ? d_bvh8Pos4B : d_bvh8Pos4A;
@@ -983,7 +1027,10 @@ public:
                 d_bvh8EdgeScratchA, d_bvh8EdgeScratchB,
                 d_counters, d_vtV, d_vtF, d_ee0, d_ee1,
                 d_bvh8PrevVt, d_bvh8PrevEe, d_bvh8SweptRanges,
-                targetStream
+                targetStream,
+                runCflPass != 0,
+                highMode,
+                isOddCflStep != 0
             );
             return cudaOk(err) ? 1 : -1;
         }
@@ -1165,6 +1212,7 @@ public:
         auto& io = *standalone;
         const size_t posBytes = static_cast<size_t>(mesh.vertexCount) * 3u * sizeof(float);
         const bool willSkip = (config.backend == FCD_BACKEND_BVH8)
+                           && !(bvhHighRecall && config.bvh_stride > 1u)
                            && (fcd_core_will_skip_bvh8_step(stepCounter, config.bvh_stride) != 0);
 
         double gpuMs = 0.0;
@@ -1339,6 +1387,11 @@ FCD_API void fcd_set_backend(FcdDetector* det, FcdBackend backend) {
 FCD_API void fcd_set_fast_budget(FcdDetector* det, int enabled) {
     if (!det || !det->engine) return;
     det->engine->stFastBudget = (enabled != 0);
+}
+
+FCD_API void fcd_set_bvh_high_recall(FcdDetector* det, int enabled) {
+    if (!det || !det->engine) return;
+    det->engine->bvhHighRecall = (enabled != 0);
 }
 
 FCD_API void fcd_reset(FcdDetector* det) {

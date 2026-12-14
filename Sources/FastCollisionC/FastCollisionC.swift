@@ -224,6 +224,15 @@ public func fcd_set_fast_budget(_ ptr: UnsafeMutableRawPointer?, _ enabled: Int3
     }
 }
 
+@_cdecl("fcd_set_bvh_high_recall")
+public func fcd_set_bvh_high_recall(_ ptr: UnsafeMutableRawPointer?, _ enabled: Int32) {
+    guard let ptr = ptr else { return }
+    let box = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue()
+    if case .general(let engine) = box.kind {
+        engine.config.bvhHighRecall = (enabled != 0)
+    }
+}
+
 @_cdecl("fcd_reset")
 public func fcd_reset(_ ptr: UnsafeMutableRawPointer?) {
     guard let ptr = ptr else { return }

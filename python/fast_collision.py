@@ -112,6 +112,10 @@ def _get_lib() -> ctypes.CDLL:
         lib.fcd_set_backend.argtypes = [ctypes.c_void_p, ctypes.c_int32]
         lib.fcd_set_backend.restype = None
 
+        if hasattr(lib, "fcd_set_bvh_high_recall"):
+            lib.fcd_set_bvh_high_recall.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+            lib.fcd_set_bvh_high_recall.restype = None
+
         lib.fcd_reset.argtypes = [ctypes.c_void_p]
         lib.fcd_reset.restype = None
 
@@ -164,6 +168,7 @@ class CollisionDetector:
         max_vt_pairs: int = 0,
         max_ee_pairs: int = 0,
         meshlet_high_recall: bool = False,
+        bvh_high_recall: bool = False,
     ):
         self._lib = _get_lib()
         pos = np.ascontiguousarray(rest_positions, dtype=np.float32).reshape(-1, 3)
@@ -194,6 +199,8 @@ class CollisionDetector:
                 "or a NaN / infinite rest position)."
             )
         self._handle = handle
+        if bvh_high_recall:
+            self.set_bvh_high_recall(True)
         self.edge_count = int(self._lib.fcd_edge_count(self._handle))
         # Ask the library how many pairs it may write instead of re-deriving its formula.
         cap_vt, cap_ee = ctypes.c_uint32(0), ctypes.c_uint32(0)
@@ -219,6 +226,11 @@ class CollisionDetector:
 
     def set_backend(self, backend: Literal["st-knn", "bvh8", "grid-hash", "meshlet-knn"]) -> None:
         self._lib.fcd_set_backend(self._handle, BACKEND_MAP[backend.lower()])
+
+    def set_bvh_high_recall(self, enabled: bool) -> None:
+        if not hasattr(self._lib, "fcd_set_bvh_high_recall"):
+            raise RuntimeError("Loaded FastCollision library does not support fcd_set_bvh_high_recall")
+        self._lib.fcd_set_bvh_high_recall(self._handle, 1 if enabled else 0)
 
     def reset(self) -> None:
         self._lib.fcd_reset(self._handle)
