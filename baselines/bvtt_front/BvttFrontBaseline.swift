@@ -374,6 +374,24 @@ struct BvttFrontBaseline {
         let psoFront = try device.makeComputePipelineState(function: lib.makeFunction(name: "bvtt_update_front")!)
 
         let scenarios = makeScenarios()
+        let includeWarmup = CommandLine.arguments.contains("--include-warmup")
+        let warmupSteps = includeWarmup ? 0 : 5
+        let overflowFree = CommandLine.arguments.contains("--overflow-free")
+        let jsonPath = interchangeOption("--json")
+        let customFrontCap: Int? = interchangeOption("--front-cap").map { val in
+            guard let n = Int(val), n > 0 else {
+                fputs("ERROR: Invalid --front-cap value \(val).\n", stderr)
+                exit(2)
+            }
+            return n
+        }
+        let customPairCap: Int? = interchangeOption("--pair-cap").map { val in
+            guard let n = Int(val), n > 0 else {
+                fputs("ERROR: Invalid --pair-cap value \(val).\n", stderr)
+                exit(2)
+            }
+            return n
+        }
         // EE pairs need no remapping: extractEdges and CollisionMesh both number edges in order of first appearance.
         let pairStream = interchangeOption("--pairs-out").map { path -> InterchangeWriter in
             guard let out = InterchangeWriter(path: path, magic: "FCD-PR01") else {
@@ -383,248 +401,449 @@ struct BvttFrontBaseline {
             return out
         }
 
+        let capModeLabel = overflowFree ? "overflow-free auto-scaled caps" : "default caps"
         print("# GPU Temporal BVTT Front Tracking Reference Baseline (`\(device.name)`)")
-        print("Method: Tang et al. / I-Cloth style binary BVH refit + temporal `(nodeA, nodeB)` BVTT front tracking | Suite v3 (\(scenarios.count) scenes)\n")
+        print("Method: Tang et al. / I-Cloth style binary BVH refit + temporal `(nodeA, nodeB)` BVTT front tracking | Suite v3 (\(scenarios.count) scenes, \(capModeLabel), warmup skipped: \(warmupSteps) steps)\n")
         print("| Scene | V / F / E | Refit ms | Front+Query ms | Total ms/step | Front Size (F / E) | Emitted Pairs (VT / EE) |")
         print("|---|---:|---:|---:|---:|---:|---:|")
 
         var sumRefit = 0.0, sumFront = 0.0, sumTotal = 0.0
+        var overflowSceneCount = 0
+        var jsonScenes = [[String: Any]]()
 
         for sc in scenarios {
-            let vCount = sc.restPos.count / 3
-            let fCount = sc.faces.count / 3
-            let edges = extractEdges(sc.faces)
-            let eCount = edges.count / 2
+            autoreleasepool {
+                let vCount = sc.restPos.count / 3
+                let fCount = sc.faces.count / 3
+                let edges = extractEdges(sc.faces)
+                let eCount = edges.count / 2
 
-            var fCent = [SIMD3<Float>](repeating: .zero, count: fCount)
-            for f in 0..<fCount {
-                let a = Int(sc.faces[f*3]), b = Int(sc.faces[f*3+1]), c = Int(sc.faces[f*3+2])
-                fCent[f] = (SIMD3(sc.restPos[a*3], sc.restPos[a*3+1], sc.restPos[a*3+2]) +
-                            SIMD3(sc.restPos[b*3], sc.restPos[b*3+1], sc.restPos[b*3+2]) +
-                            SIMD3(sc.restPos[c*3], sc.restPos[c*3+1], sc.restPos[c*3+2])) * (1.0 / 3.0)
-            }
-            var eCent = [SIMD3<Float>](repeating: .zero, count: eCount)
-            for e in 0..<eCount {
-                let a = Int(edges[e*2]), b = Int(edges[e*2+1])
-                eCent[e] = (SIMD3(sc.restPos[a*3], sc.restPos[a*3+1], sc.restPos[a*3+2]) +
-                            SIMD3(sc.restPos[b*3], sc.restPos[b*3+1], sc.restPos[b*3+2])) * 0.5
-            }
+                var fCent = [SIMD3<Float>](repeating: .zero, count: fCount)
+                for f in 0..<fCount {
+                    let a = Int(sc.faces[f*3]), b = Int(sc.faces[f*3+1]), c = Int(sc.faces[f*3+2])
+                    fCent[f] = (SIMD3(sc.restPos[a*3], sc.restPos[a*3+1], sc.restPos[a*3+2]) +
+                                SIMD3(sc.restPos[b*3], sc.restPos[b*3+1], sc.restPos[b*3+2]) +
+                                SIMD3(sc.restPos[c*3], sc.restPos[c*3+1], sc.restPos[c*3+2])) * (1.0 / 3.0)
+                }
+                var eCent = [SIMD3<Float>](repeating: .zero, count: eCount)
+                for e in 0..<eCount {
+                    let a = Int(edges[e*2]), b = Int(edges[e*2+1])
+                    eCent[e] = (SIMD3(sc.restPos[a*3], sc.restPos[a*3+1], sc.restPos[a*3+2]) +
+                                SIMD3(sc.restPos[b*3], sc.restPos[b*3+1], sc.restPos[b*3+2])) * 0.5
+                }
 
-            let fBvh = buildBinaryBvh(centroids: fCent)
-            let eBvh = buildBinaryBvh(centroids: eCent)
+                let fBvh = buildBinaryBvh(centroids: fCent)
+                let eBvh = buildBinaryBvh(centroids: eCent)
 
-            let bufPos = device.makeBuffer(length: vCount * 12, options: .storageModeShared)!
-            let bufFaces = device.makeBuffer(bytes: sc.faces, length: sc.faces.count * 4, options: .storageModeShared)!
-            let bufEdges = device.makeBuffer(bytes: edges, length: edges.count * 4, options: .storageModeShared)!
-            let bufFMeta = device.makeBuffer(bytes: fBvh.nodes, length: fBvh.nodes.count * MemoryLayout<BvhNodeMeta>.stride, options: .storageModeShared)!
-            let bufEMeta = device.makeBuffer(bytes: eBvh.nodes, length: eBvh.nodes.count * MemoryLayout<BvhNodeMeta>.stride, options: .storageModeShared)!
-            let bufFBoxes = device.makeBuffer(length: fBvh.nodes.count * 32, options: .storageModePrivate)!
-            let bufEBoxes = device.makeBuffer(length: eBvh.nodes.count * 32, options: .storageModePrivate)!
+                let bufPos = device.makeBuffer(length: vCount * 12, options: .storageModeShared)!
+                let bufFaces = device.makeBuffer(bytes: sc.faces, length: sc.faces.count * 4, options: .storageModeShared)!
+                let bufEdges = device.makeBuffer(bytes: edges, length: edges.count * 4, options: .storageModeShared)!
+                let bufFMeta = device.makeBuffer(bytes: fBvh.nodes, length: fBvh.nodes.count * MemoryLayout<BvhNodeMeta>.stride, options: .storageModeShared)!
+                let bufEMeta = device.makeBuffer(bytes: eBvh.nodes, length: eBvh.nodes.count * MemoryLayout<BvhNodeMeta>.stride, options: .storageModeShared)!
+                let bufFBoxes = device.makeBuffer(length: fBvh.nodes.count * 32, options: .storageModePrivate)!
+                let bufEBoxes = device.makeBuffer(length: eBvh.nodes.count * 32, options: .storageModePrivate)!
 
-            let fLevelBufs = fBvh.levelNodes.map { arr in
-                device.makeBuffer(bytes: arr, length: max(4, arr.count * 4), options: .storageModeShared)!
-            }
-            let eLevelBufs = eBvh.levelNodes.map { arr in
-                device.makeBuffer(bytes: arr, length: max(4, arr.count * 4), options: .storageModeShared)!
-            }
+                let fLevelBufs = fBvh.levelNodes.map { arr in
+                    device.makeBuffer(bytes: arr, length: max(4, arr.count * 4), options: .storageModeShared)!
+                }
+                let eLevelBufs = eBvh.levelNodes.map { arr in
+                    device.makeBuffer(bytes: arr, length: max(4, arr.count * 4), options: .storageModeShared)!
+                }
 
-            let maxFront = max(2_000_000, (fCount + eCount) * 32)
-            let maxPairs = max(2_000_000, (vCount + eCount) * 32)
-            let bufFFrontA = device.makeBuffer(length: maxFront * 8, options: .storageModeShared)!
-            let bufFFrontB = device.makeBuffer(length: maxFront * 8, options: .storageModeShared)!
-            let bufEFrontA = device.makeBuffer(length: maxFront * 8, options: .storageModeShared)!
-            let bufEFrontB = device.makeBuffer(length: maxFront * 8, options: .storageModeShared)!
-            let bufFCnt = device.makeBuffer(length: 16, options: .storageModeShared)!
-            let bufECnt = device.makeBuffer(length: 16, options: .storageModeShared)!
-            let bufVtCnt = device.makeBuffer(length: 16, options: .storageModeShared)!
-            let bufEeCnt = device.makeBuffer(length: 16, options: .storageModeShared)!
-            let bufVtOut = device.makeBuffer(length: maxPairs * 8, options: .storageModePrivate)!
-            let bufEeOut = device.makeBuffer(length: maxPairs * 8, options: .storageModePrivate)!
+                let frames = (0..<sc.steps).map { sc.makeFrame($0) }
 
-            // Counts each kernel asked to write (the counters are shared buffers), against what fits.
-            let capNames = ["face front", "edge front", "VT pair", "EE pair"]
-            let caps = [maxFront, maxFront, maxPairs, maxPairs]
-            var overSteps = [[Int]](repeating: [0, 0, 0], count: 4)
-            var firstOver = [(step: Int, count: UInt32)?](repeating: nil, count: 4)
-            var peak = [UInt32](repeating: 0, count: 4)
-
-            let frames = (0..<sc.steps).map { sc.makeFrame($0) }
-
-            func seedInitialFront(_ bvh: BinaryBvhLayout, buf: MTLBuffer) -> UInt32 {
-                // Seed front at depth 5 (up to 32x32/2 = 528 pairs) so GPU has parallelism on cold start
-                var pairs = [SIMD2<UInt32>]()
-                var cur = [SIMD2<UInt32>(bvh.rootIdx, bvh.rootIdx)]
-                for _ in 0..<5 {
-                    var nxt = [SIMD2<UInt32>]()
-                    for p in cur {
-                        let ma = bvh.nodes[Int(p.x)], mb = bvh.nodes[Int(p.y)]
-                        if p.x == p.y {
-                            if ma.right != 0xFFFFFFFF {
-                                nxt.append(SIMD2(ma.left, ma.left))
-                                nxt.append(SIMD2(ma.right, ma.right))
-                                nxt.append(SIMD2(ma.left, ma.right))
+                func seedInitialFront(_ bvh: BinaryBvhLayout, buf: MTLBuffer) -> UInt32 {
+                    // Seed front at depth 5 (up to 32x32/2 = 528 pairs) so GPU has parallelism on cold start
+                    var pairs = [SIMD2<UInt32>]()
+                    var cur = [SIMD2<UInt32>(bvh.rootIdx, bvh.rootIdx)]
+                    for _ in 0..<5 {
+                        var nxt = [SIMD2<UInt32>]()
+                        for p in cur {
+                            let ma = bvh.nodes[Int(p.x)], mb = bvh.nodes[Int(p.y)]
+                            if p.x == p.y {
+                                if ma.right != 0xFFFFFFFF {
+                                    nxt.append(SIMD2(ma.left, ma.left))
+                                    nxt.append(SIMD2(ma.right, ma.right))
+                                    nxt.append(SIMD2(ma.left, ma.right))
+                                }
+                            } else if ma.right != 0xFFFFFFFF && mb.right != 0xFFFFFFFF {
+                                nxt.append(SIMD2(ma.left, mb.left))
+                                nxt.append(SIMD2(ma.left, mb.right))
+                                nxt.append(SIMD2(ma.right, mb.left))
+                                nxt.append(SIMD2(ma.right, mb.right))
+                            } else {
+                                nxt.append(p)
                             }
-                        } else if ma.right != 0xFFFFFFFF && mb.right != 0xFFFFFFFF {
-                            nxt.append(SIMD2(ma.left, mb.left))
-                            nxt.append(SIMD2(ma.left, mb.right))
-                            nxt.append(SIMD2(ma.right, mb.left))
-                            nxt.append(SIMD2(ma.right, mb.right))
-                        } else {
-                            nxt.append(p)
+                        }
+                        cur = nxt
+                    }
+                    pairs = cur
+                    pairs.withUnsafeBytes { buf.contents().copyMemory(from: $0.baseAddress!, byteCount: pairs.count * 8) }
+                    return UInt32(pairs.count)
+                }
+
+                let baseFront = customFrontCap ?? max(2_000_000, (fCount + eCount) * 32)
+                let basePairs = customPairCap ?? max(2_000_000, (vCount + eCount) * 32)
+                var frontScale = (overflowFree && customFrontCap == nil) ? 8 : 1
+                var pairScale = (overflowFree && customPairCap == nil) ? 8 : 1
+                let maxEntries = Int(device.maxBufferLength / 8)
+
+                // Scene-agnostic preflight escalation under --overflow-free: double front/pair caps
+                // until a full trajectory pass completes with zero dropped front or pair entries.
+                if overflowFree {
+                    while true {
+                        let curFront = min(maxEntries, baseFront * frontScale)
+                        let curPairs = min(maxEntries, basePairs * pairScale)
+                        var needFront = curFront
+                        var needPairs = curPairs
+                        autoreleasepool {
+                            let pFA = device.makeBuffer(length: curFront * 8, options: .storageModeShared)!
+                            let pFB = device.makeBuffer(length: curFront * 8, options: .storageModeShared)!
+                            let pEA = device.makeBuffer(length: curFront * 8, options: .storageModeShared)!
+                            let pEB = device.makeBuffer(length: curFront * 8, options: .storageModeShared)!
+                            let pFC = device.makeBuffer(length: 16, options: .storageModeShared)!
+                            let pEC = device.makeBuffer(length: 16, options: .storageModeShared)!
+                            let pVC = device.makeBuffer(length: 16, options: .storageModeShared)!
+                            let pEEC = device.makeBuffer(length: 16, options: .storageModeShared)!
+                            let pVO = device.makeBuffer(length: curPairs * 8, options: .storageModePrivate)!
+                            let pEEO = device.makeBuffer(length: curPairs * 8, options: .storageModePrivate)!
+
+                            var fFrontCnt = seedInitialFront(fBvh, buf: pFA)
+                            var eFrontCnt = seedInitialFront(eBvh, buf: pEA)
+                            var ping = true
+                            for s in 0..<sc.steps {
+                                frames[s].withUnsafeBytes { bufPos.contents().copyMemory(from: $0.baseAddress!, byteCount: vCount * 12) }
+                                let cmdR = queue.makeCommandBuffer()!
+                                let encR = cmdR.makeComputeCommandEncoder()!
+                                encR.setComputePipelineState(psoRefit)
+                                var isEdgeF: UInt32 = 0
+                                for (lvlIdx, arr) in fBvh.levelNodes.enumerated() {
+                                    var cnt = UInt32(arr.count)
+                                    encR.setBytes(&cnt, length: 4, index: 0)
+                                    encR.setBytes(&isEdgeF, length: 4, index: 1)
+                                    encR.setBuffer(fLevelBufs[lvlIdx], offset: 0, index: 2)
+                                    encR.setBuffer(bufFMeta, offset: 0, index: 3)
+                                    encR.setBuffer(bufPos, offset: 0, index: 4)
+                                    encR.setBuffer(bufFaces, offset: 0, index: 5)
+                                    encR.setBuffer(bufFBoxes, offset: 0, index: 6)
+                                    encR.dispatchThreadgroups(MTLSize(width: (arr.count + 255) / 256, height: 1, depth: 1),
+                                                              threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+                                }
+                                var isEdgeE: UInt32 = 1
+                                for (lvlIdx, arr) in eBvh.levelNodes.enumerated() {
+                                    var cnt = UInt32(arr.count)
+                                    encR.setBytes(&cnt, length: 4, index: 0)
+                                    encR.setBytes(&isEdgeE, length: 4, index: 1)
+                                    encR.setBuffer(eLevelBufs[lvlIdx], offset: 0, index: 2)
+                                    encR.setBuffer(bufEMeta, offset: 0, index: 3)
+                                    encR.setBuffer(bufPos, offset: 0, index: 4)
+                                    encR.setBuffer(bufEdges, offset: 0, index: 5)
+                                    encR.setBuffer(bufEBoxes, offset: 0, index: 6)
+                                    encR.dispatchThreadgroups(MTLSize(width: (arr.count + 255) / 256, height: 1, depth: 1),
+                                                              threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+                                }
+                                encR.endEncoding()
+                                cmdR.commit(); cmdR.waitUntilCompleted()
+
+                                pFC.contents().storeBytes(of: UInt32(0), as: UInt32.self)
+                                pEC.contents().storeBytes(of: UInt32(0), as: UInt32.self)
+                                pVC.contents().storeBytes(of: UInt32(0), as: UInt32.self)
+                                pEEC.contents().storeBytes(of: UInt32(0), as: UInt32.self)
+
+                                let fIn = ping ? pFA : pFB
+                                let fOut = ping ? pFB : pFA
+                                let eIn = ping ? pEA : pEB
+                                let eOut = ping ? pEB : pEA
+                                var fP = BvttParamsHost(
+                                    nodeCount: UInt32(fBvh.nodes.count), primCount: UInt32(fCount),
+                                    frontInCount: fFrontCnt, maxFront: UInt32(curFront), maxPairs: UInt32(curPairs),
+                                    isEdge: 0, queryRadiusSq: sc.queryRadius * sc.queryRadius
+                                )
+                                var eP = BvttParamsHost(
+                                    nodeCount: UInt32(eBvh.nodes.count), primCount: UInt32(eCount),
+                                    frontInCount: eFrontCnt, maxFront: UInt32(curFront), maxPairs: UInt32(curPairs),
+                                    isEdge: 1, queryRadiusSq: sc.queryRadius * sc.queryRadius
+                                )
+                                let cmdF = queue.makeCommandBuffer()!
+                                let encF = cmdF.makeComputeCommandEncoder(dispatchType: .concurrent)!
+                                encF.setComputePipelineState(psoFront)
+                                encF.setBytes(&fP, length: MemoryLayout<BvttParamsHost>.stride, index: 0)
+                                encF.setBuffer(bufFMeta, offset: 0, index: 1)
+                                encF.setBuffer(bufFBoxes, offset: 0, index: 2)
+                                encF.setBuffer(bufPos, offset: 0, index: 3)
+                                encF.setBuffer(bufFaces, offset: 0, index: 4)
+                                encF.setBuffer(fIn, offset: 0, index: 5)
+                                encF.setBuffer(fOut, offset: 0, index: 6)
+                                encF.setBuffer(pFC, offset: 0, index: 7)
+                                encF.setBuffer(pVC, offset: 0, index: 8)
+                                encF.setBuffer(pVO, offset: 0, index: 9)
+                                encF.dispatchThreadgroups(MTLSize(width: (Int(fFrontCnt) + 127) / 128, height: 1, depth: 1),
+                                                          threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+                                encF.setBytes(&eP, length: MemoryLayout<BvttParamsHost>.stride, index: 0)
+                                encF.setBuffer(bufEMeta, offset: 0, index: 1)
+                                encF.setBuffer(bufEBoxes, offset: 0, index: 2)
+                                encF.setBuffer(bufPos, offset: 0, index: 3)
+                                encF.setBuffer(bufEdges, offset: 0, index: 4)
+                                encF.setBuffer(eIn, offset: 0, index: 5)
+                                encF.setBuffer(eOut, offset: 0, index: 6)
+                                encF.setBuffer(pEC, offset: 0, index: 7)
+                                encF.setBuffer(pEEC, offset: 0, index: 8)
+                                encF.setBuffer(pEEO, offset: 0, index: 9)
+                                encF.dispatchThreadgroups(MTLSize(width: (Int(eFrontCnt) + 127) / 128, height: 1, depth: 1),
+                                                          threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+                                encF.endEncoding()
+                                cmdF.commit(); cmdF.waitUntilCompleted()
+
+                                let raw = [pFC, pEC, pVC, pEEC].map { Int($0.contents().load(as: UInt32.self)) }
+                                needFront = max(needFront, max(raw[0], raw[1]))
+                                needPairs = max(needPairs, max(raw[2], raw[3]))
+                                if needFront > curFront || needPairs > curPairs {
+                                    break
+                                }
+                                fFrontCnt = UInt32(raw[0])
+                                eFrontCnt = UInt32(raw[1])
+                                ping.toggle()
+                            }
+                        }
+                        if needFront <= min(maxEntries, baseFront * frontScale) &&
+                           needPairs <= min(maxEntries, basePairs * pairScale) {
+                            break
+                        }
+                        if needFront > maxEntries || needPairs > maxEntries {
+                            fputs("Error: \(sc.name) exceeds Metal maxBufferLength under --overflow-free.\n", stderr)
+                            exit(3)
+                        }
+                        // Escalate both front and pair scales together by powers of two (matches #94/#122 8x -> 64x sizing).
+                        var nextScale = max(frontScale, pairScale) * 2
+                        while baseFront * nextScale < needFront || basePairs * nextScale < needPairs {
+                            nextScale *= 2
+                        }
+                        frontScale = nextScale
+                        pairScale = nextScale
+                    }
+                }
+
+                let maxFront = min(maxEntries, baseFront * frontScale)
+                let maxPairs = min(maxEntries, basePairs * pairScale)
+                let bufFFrontA = device.makeBuffer(length: maxFront * 8, options: .storageModeShared)!
+                let bufFFrontB = device.makeBuffer(length: maxFront * 8, options: .storageModeShared)!
+                let bufEFrontA = device.makeBuffer(length: maxFront * 8, options: .storageModeShared)!
+                let bufEFrontB = device.makeBuffer(length: maxFront * 8, options: .storageModeShared)!
+                let bufFCnt = device.makeBuffer(length: 16, options: .storageModeShared)!
+                let bufECnt = device.makeBuffer(length: 16, options: .storageModeShared)!
+                let bufVtCnt = device.makeBuffer(length: 16, options: .storageModeShared)!
+                let bufEeCnt = device.makeBuffer(length: 16, options: .storageModeShared)!
+                let bufVtOut = device.makeBuffer(length: maxPairs * 8, options: .storageModePrivate)!
+                let bufEeOut = device.makeBuffer(length: maxPairs * 8, options: .storageModePrivate)!
+
+                // Counts each kernel asked to write (the counters are shared buffers), against what fits.
+                let capNames = ["face front", "edge front", "VT pair", "EE pair"]
+                let caps = [maxFront, maxFront, maxPairs, maxPairs]
+                var overSteps = [[Int]](repeating: [0, 0, 0], count: 4)
+                var firstOver = [(step: Int, count: UInt32)?](repeating: nil, count: 4)
+                var peak = [UInt32](repeating: 0, count: 4)
+
+                let timedSteps = max(1, sc.steps - warmupSteps)
+                var medR = [Double](), medF = [Double](), medT = [Double]()
+                var lastFFront: UInt32 = 0, lastEFront: UInt32 = 0
+                var lastVt: UInt32 = 0, lastEe: UInt32 = 0
+
+                for run in 0..<3 {
+                    var fFrontCnt = seedInitialFront(fBvh, buf: bufFFrontA)
+                    var eFrontCnt = seedInitialFront(eBvh, buf: bufEFrontA)
+                    var ping = true
+                    var rSum = 0.0, fSum = 0.0
+
+                    for s in 0..<sc.steps {
+                        frames[s].withUnsafeBytes { bufPos.contents().copyMemory(from: $0.baseAddress!, byteCount: vCount * 12) }
+
+                        // 1) Refit Face + Edge Binary BVHs bottom-up
+                        let cmdR = queue.makeCommandBuffer()!
+                        let encR = cmdR.makeComputeCommandEncoder()!
+                        encR.setComputePipelineState(psoRefit)
+                        var isEdgeF: UInt32 = 0
+                        for (lvlIdx, arr) in fBvh.levelNodes.enumerated() {
+                            var cnt = UInt32(arr.count)
+                            encR.setBytes(&cnt, length: 4, index: 0)
+                            encR.setBytes(&isEdgeF, length: 4, index: 1)
+                            encR.setBuffer(fLevelBufs[lvlIdx], offset: 0, index: 2)
+                            encR.setBuffer(bufFMeta, offset: 0, index: 3)
+                            encR.setBuffer(bufPos, offset: 0, index: 4)
+                            encR.setBuffer(bufFaces, offset: 0, index: 5)
+                            encR.setBuffer(bufFBoxes, offset: 0, index: 6)
+                            encR.dispatchThreadgroups(MTLSize(width: (arr.count + 255) / 256, height: 1, depth: 1),
+                                                      threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+                        }
+                        var isEdgeE: UInt32 = 1
+                        for (lvlIdx, arr) in eBvh.levelNodes.enumerated() {
+                            var cnt = UInt32(arr.count)
+                            encR.setBytes(&cnt, length: 4, index: 0)
+                            encR.setBytes(&isEdgeE, length: 4, index: 1)
+                            encR.setBuffer(eLevelBufs[lvlIdx], offset: 0, index: 2)
+                            encR.setBuffer(bufEMeta, offset: 0, index: 3)
+                            encR.setBuffer(bufPos, offset: 0, index: 4)
+                            encR.setBuffer(bufEdges, offset: 0, index: 5)
+                            encR.setBuffer(bufEBoxes, offset: 0, index: 6)
+                            encR.dispatchThreadgroups(MTLSize(width: (arr.count + 255) / 256, height: 1, depth: 1),
+                                                      threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
+                        }
+                        encR.endEncoding()
+                        cmdR.commit(); cmdR.waitUntilCompleted()
+                        if s >= warmupSteps {
+                            rSum += (cmdR.gpuEndTime - cmdR.gpuStartTime) * 1000.0
+                        }
+
+                        // 2) Temporal BVTT Front Update + Narrow-Phase Query
+                        bufFCnt.contents().storeBytes(of: UInt32(0), as: UInt32.self)
+                        bufECnt.contents().storeBytes(of: UInt32(0), as: UInt32.self)
+                        bufVtCnt.contents().storeBytes(of: UInt32(0), as: UInt32.self)
+                        bufEeCnt.contents().storeBytes(of: UInt32(0), as: UInt32.self)
+
+                        let fIn = ping ? bufFFrontA : bufFFrontB
+                        let fOut = ping ? bufFFrontB : bufFFrontA
+                        let eIn = ping ? bufEFrontA : bufEFrontB
+                        let eOut = ping ? bufEFrontB : bufEFrontA
+
+                        var fP = BvttParamsHost(
+                            nodeCount: UInt32(fBvh.nodes.count), primCount: UInt32(fCount),
+                            frontInCount: fFrontCnt, maxFront: UInt32(maxFront), maxPairs: UInt32(maxPairs),
+                            isEdge: 0, queryRadiusSq: sc.queryRadius * sc.queryRadius
+                        )
+                        var eP = BvttParamsHost(
+                            nodeCount: UInt32(eBvh.nodes.count), primCount: UInt32(eCount),
+                            frontInCount: eFrontCnt, maxFront: UInt32(maxFront), maxPairs: UInt32(maxPairs),
+                            isEdge: 1, queryRadiusSq: sc.queryRadius * sc.queryRadius
+                        )
+
+                        let cmdF = queue.makeCommandBuffer()!
+                        let encF = cmdF.makeComputeCommandEncoder(dispatchType: .concurrent)!
+                        encF.setComputePipelineState(psoFront)
+                        encF.setBytes(&fP, length: MemoryLayout<BvttParamsHost>.stride, index: 0)
+                        encF.setBuffer(bufFMeta, offset: 0, index: 1)
+                        encF.setBuffer(bufFBoxes, offset: 0, index: 2)
+                        encF.setBuffer(bufPos, offset: 0, index: 3)
+                        encF.setBuffer(bufFaces, offset: 0, index: 4)
+                        encF.setBuffer(fIn, offset: 0, index: 5)
+                        encF.setBuffer(fOut, offset: 0, index: 6)
+                        encF.setBuffer(bufFCnt, offset: 0, index: 7)
+                        encF.setBuffer(bufVtCnt, offset: 0, index: 8)
+                        encF.setBuffer(bufVtOut, offset: 0, index: 9)
+                        encF.dispatchThreadgroups(MTLSize(width: (Int(fFrontCnt) + 127) / 128, height: 1, depth: 1),
+                                                  threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+
+                        encF.setBytes(&eP, length: MemoryLayout<BvttParamsHost>.stride, index: 0)
+                        encF.setBuffer(bufEMeta, offset: 0, index: 1)
+                        encF.setBuffer(bufEBoxes, offset: 0, index: 2)
+                        encF.setBuffer(bufPos, offset: 0, index: 3)
+                        encF.setBuffer(bufEdges, offset: 0, index: 4)
+                        encF.setBuffer(eIn, offset: 0, index: 5)
+                        encF.setBuffer(eOut, offset: 0, index: 6)
+                        encF.setBuffer(bufECnt, offset: 0, index: 7)
+                        encF.setBuffer(bufEeCnt, offset: 0, index: 8)
+                        encF.setBuffer(bufEeOut, offset: 0, index: 9)
+                        encF.dispatchThreadgroups(MTLSize(width: (Int(eFrontCnt) + 127) / 128, height: 1, depth: 1),
+                                                  threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
+                        encF.endEncoding()
+                        cmdF.commit(); cmdF.waitUntilCompleted()
+                        if s >= warmupSteps {
+                            fSum += (cmdF.gpuEndTime - cmdF.gpuStartTime) * 1000.0
+                        }
+
+                        let raw = [bufFCnt, bufECnt, bufVtCnt, bufEeCnt].map { $0.contents().load(as: UInt32.self) }
+                        for k in 0..<4 {
+                            peak[k] = max(peak[k], raw[k])
+                            if Int(raw[k]) > caps[k] {
+                                overSteps[k][run] += 1
+                                if run == 0 && firstOver[k] == nil { firstOver[k] = (s, raw[k]) }
+                            }
+                        }
+                        if run == 0, let out = pairStream {
+                            for (count, buf) in [(raw[2], bufVtOut), (raw[3], bufEeOut)] {
+                                let n = min(Int(count), maxPairs)
+                                let flat = readBack(queue, buf, count: 2 * n)
+                                out.appendPairs(stride(from: 0, to: 2 * n, by: 2).map { flat[$0] },
+                                                stride(from: 1, to: 2 * n, by: 2).map { flat[$0] })
+                            }
+                        }
+
+                        fFrontCnt = min(UInt32(maxFront), raw[0])
+                        eFrontCnt = min(UInt32(maxFront), raw[1])
+                        ping.toggle()
+
+                        if run == 2 && s == sc.steps - 1 {
+                            lastFFront = fFrontCnt; lastEFront = eFrontCnt
+                            lastVt = bufVtCnt.contents().load(as: UInt32.self)
+                            lastEe = bufEeCnt.contents().load(as: UInt32.self)
                         }
                     }
-                    cur = nxt
+                    medR.append(rSum / Double(timedSteps))
+                    medF.append(fSum / Double(timedSteps))
+                    medT.append((rSum + fSum) / Double(timedSteps))
                 }
-                pairs = cur
-                pairs.withUnsafeBytes { buf.contents().copyMemory(from: $0.baseAddress!, byteCount: pairs.count * 8) }
-                return UInt32(pairs.count)
-            }
-
-            var medR = [Double](), medF = [Double](), medT = [Double]()
-            var lastFFront: UInt32 = 0, lastEFront: UInt32 = 0
-            var lastVt: UInt32 = 0, lastEe: UInt32 = 0
-
-            for run in 0..<3 {
-                var fFrontCnt = seedInitialFront(fBvh, buf: bufFFrontA)
-                var eFrontCnt = seedInitialFront(eBvh, buf: bufEFrontA)
-                var ping = true
-                var rSum = 0.0, fSum = 0.0
-
-                for s in 0..<sc.steps {
-                    frames[s].withUnsafeBytes { bufPos.contents().copyMemory(from: $0.baseAddress!, byteCount: vCount * 12) }
-
-                    // 1) Refit Face + Edge Binary BVHs bottom-up
-                    let cmdR = queue.makeCommandBuffer()!
-                    let encR = cmdR.makeComputeCommandEncoder()!
-                    encR.setComputePipelineState(psoRefit)
-                    var isEdgeF: UInt32 = 0
-                    for (lvlIdx, arr) in fBvh.levelNodes.enumerated() {
-                        var cnt = UInt32(arr.count)
-                        encR.setBytes(&cnt, length: 4, index: 0)
-                        encR.setBytes(&isEdgeF, length: 4, index: 1)
-                        encR.setBuffer(fLevelBufs[lvlIdx], offset: 0, index: 2)
-                        encR.setBuffer(bufFMeta, offset: 0, index: 3)
-                        encR.setBuffer(bufPos, offset: 0, index: 4)
-                        encR.setBuffer(bufFaces, offset: 0, index: 5)
-                        encR.setBuffer(bufFBoxes, offset: 0, index: 6)
-                        encR.dispatchThreadgroups(MTLSize(width: (arr.count + 255) / 256, height: 1, depth: 1),
-                                                  threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
-                    }
-                    var isEdgeE: UInt32 = 1
-                    for (lvlIdx, arr) in eBvh.levelNodes.enumerated() {
-                        var cnt = UInt32(arr.count)
-                        encR.setBytes(&cnt, length: 4, index: 0)
-                        encR.setBytes(&isEdgeE, length: 4, index: 1)
-                        encR.setBuffer(eLevelBufs[lvlIdx], offset: 0, index: 2)
-                        encR.setBuffer(bufEMeta, offset: 0, index: 3)
-                        encR.setBuffer(bufPos, offset: 0, index: 4)
-                        encR.setBuffer(bufEdges, offset: 0, index: 5)
-                        encR.setBuffer(bufEBoxes, offset: 0, index: 6)
-                        encR.dispatchThreadgroups(MTLSize(width: (arr.count + 255) / 256, height: 1, depth: 1),
-                                                  threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1))
-                    }
-                    encR.endEncoding()
-                    cmdR.commit(); cmdR.waitUntilCompleted()
-                    rSum += (cmdR.gpuEndTime - cmdR.gpuStartTime) * 1000.0
-
-                    // 2) Temporal BVTT Front Update + Narrow-Phase Query
-                    bufFCnt.contents().storeBytes(of: UInt32(0), as: UInt32.self)
-                    bufECnt.contents().storeBytes(of: UInt32(0), as: UInt32.self)
-                    bufVtCnt.contents().storeBytes(of: UInt32(0), as: UInt32.self)
-                    bufEeCnt.contents().storeBytes(of: UInt32(0), as: UInt32.self)
-
-                    let fIn = ping ? bufFFrontA : bufFFrontB
-                    let fOut = ping ? bufFFrontB : bufFFrontA
-                    let eIn = ping ? bufEFrontA : bufEFrontB
-                    let eOut = ping ? bufEFrontB : bufEFrontA
-
-                    var fP = BvttParamsHost(
-                        nodeCount: UInt32(fBvh.nodes.count), primCount: UInt32(fCount),
-                        frontInCount: fFrontCnt, maxFront: UInt32(maxFront), maxPairs: UInt32(maxPairs),
-                        isEdge: 0, queryRadiusSq: sc.queryRadius * sc.queryRadius
-                    )
-                    var eP = BvttParamsHost(
-                        nodeCount: UInt32(eBvh.nodes.count), primCount: UInt32(eCount),
-                        frontInCount: eFrontCnt, maxFront: UInt32(maxFront), maxPairs: UInt32(maxPairs),
-                        isEdge: 1, queryRadiusSq: sc.queryRadius * sc.queryRadius
-                    )
-
-                    let cmdF = queue.makeCommandBuffer()!
-                    let encF = cmdF.makeComputeCommandEncoder(dispatchType: .concurrent)!
-                    encF.setComputePipelineState(psoFront)
-                    encF.setBytes(&fP, length: MemoryLayout<BvttParamsHost>.stride, index: 0)
-                    encF.setBuffer(bufFMeta, offset: 0, index: 1)
-                    encF.setBuffer(bufFBoxes, offset: 0, index: 2)
-                    encF.setBuffer(bufPos, offset: 0, index: 3)
-                    encF.setBuffer(bufFaces, offset: 0, index: 4)
-                    encF.setBuffer(fIn, offset: 0, index: 5)
-                    encF.setBuffer(fOut, offset: 0, index: 6)
-                    encF.setBuffer(bufFCnt, offset: 0, index: 7)
-                    encF.setBuffer(bufVtCnt, offset: 0, index: 8)
-                    encF.setBuffer(bufVtOut, offset: 0, index: 9)
-                    encF.dispatchThreadgroups(MTLSize(width: (Int(fFrontCnt) + 127) / 128, height: 1, depth: 1),
-                                              threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
-
-                    encF.setBytes(&eP, length: MemoryLayout<BvttParamsHost>.stride, index: 0)
-                    encF.setBuffer(bufEMeta, offset: 0, index: 1)
-                    encF.setBuffer(bufEBoxes, offset: 0, index: 2)
-                    encF.setBuffer(bufPos, offset: 0, index: 3)
-                    encF.setBuffer(bufEdges, offset: 0, index: 4)
-                    encF.setBuffer(eIn, offset: 0, index: 5)
-                    encF.setBuffer(eOut, offset: 0, index: 6)
-                    encF.setBuffer(bufECnt, offset: 0, index: 7)
-                    encF.setBuffer(bufEeCnt, offset: 0, index: 8)
-                    encF.setBuffer(bufEeOut, offset: 0, index: 9)
-                    encF.dispatchThreadgroups(MTLSize(width: (Int(eFrontCnt) + 127) / 128, height: 1, depth: 1),
-                                              threadsPerThreadgroup: MTLSize(width: 128, height: 1, depth: 1))
-                    encF.endEncoding()
-                    cmdF.commit(); cmdF.waitUntilCompleted()
-                    fSum += (cmdF.gpuEndTime - cmdF.gpuStartTime) * 1000.0
-
-                    let raw = [bufFCnt, bufECnt, bufVtCnt, bufEeCnt].map { $0.contents().load(as: UInt32.self) }
-                    for k in 0..<4 where Int(raw[k]) > caps[k] {
-                        overSteps[k][run] += 1
-                        if run == 0 && firstOver[k] == nil { firstOver[k] = (s, raw[k]) }
-                        peak[k] = max(peak[k], raw[k])
-                    }
-                    if run == 0, let out = pairStream {
-                        for (count, buf) in [(raw[2], bufVtOut), (raw[3], bufEeOut)] {
-                            let n = min(Int(count), maxPairs)
-                            let flat = readBack(queue, buf, count: 2 * n)
-                            out.appendPairs(stride(from: 0, to: 2 * n, by: 2).map { flat[$0] },
-                                            stride(from: 1, to: 2 * n, by: 2).map { flat[$0] })
-                        }
-                    }
-
-                    fFrontCnt = min(UInt32(maxFront), raw[0])
-                    eFrontCnt = min(UInt32(maxFront), raw[1])
-                    ping.toggle()
-
-                    if run == 2 && s == sc.steps - 1 {
-                        lastFFront = fFrontCnt; lastEFront = eFrontCnt
-                        lastVt = bufVtCnt.contents().load(as: UInt32.self)
-                        lastEe = bufEeCnt.contents().load(as: UInt32.self)
+                var sceneOverflowed = false
+                for k in 0..<4 where overSteps[k] != [0, 0, 0] {
+                    sceneOverflowed = true
+                    let first = firstOver[k].map { "first at step \($0.step) of run 1, needing \($0.count) entries" } ?? "none in run 1"
+                    fputs("Warning: \(sc.name): \(capNames[k]) buffer (cap \(caps[k])) overflowed on " +
+                          "\(overSteps[k].map(String.init).joined(separator: "/")) of \(sc.steps) steps in runs 1/2/3 " +
+                          "(\(first); at most \(peak[k]) seen); the excess was dropped.\n", stderr)
+                }
+                if sceneOverflowed {
+                    overflowSceneCount += 1
+                    if overflowFree {
+                        fputs("Error: \(sc.name) overflowed during timed run despite --overflow-free.\n", stderr)
+                        exit(3)
                     }
                 }
-                medR.append(rSum / Double(sc.steps))
-                medF.append(fSum / Double(sc.steps))
-                medT.append((rSum + fSum) / Double(sc.steps))
+                medR.sort(); medF.sort(); medT.sort()
+                sumRefit += medR[1]; sumFront += medF[1]; sumTotal += medT[1]
+                pairStream?.append(medT[1])
+                print(String(format: "| %-21s | %dV / %dF / %dE | %8.3f | %14.3f | **%8.3f** | %u / %u | %u / %u |",
+                             (sc.name as NSString).utf8String!, vCount, fCount, eCount,
+                             medR[1], medF[1], medT[1], lastFFront, lastEFront, lastVt, lastEe))
+                jsonScenes.append([
+                    "name": sc.name,
+                    "vertices": vCount,
+                    "faces": fCount,
+                    "edges": eCount,
+                    "steps": sc.steps,
+                    "timed_steps": timedSteps,
+                    "cap_scale": max(frontScale, pairScale),
+                    "max_front": maxFront,
+                    "max_pairs": maxPairs,
+                    "overflowed": sceneOverflowed,
+                    "peak_face_front": peak[0],
+                    "peak_edge_front": peak[1],
+                    "peak_vt_pairs": peak[2],
+                    "peak_ee_pairs": peak[3],
+                    "refit_ms": medR[1],
+                    "front_ms": medF[1],
+                    "total_ms": medT[1],
+                    "last_face_front": lastFFront,
+                    "last_edge_front": lastEFront,
+                    "last_vt": lastVt,
+                    "last_ee": lastEe,
+                ])
             }
-            for k in 0..<4 where overSteps[k] != [0, 0, 0] {
-                let first = firstOver[k].map { "first at step \($0.step) of run 1, needing \($0.count) entries" } ?? "none in run 1"
-                fputs("Warning: \(sc.name): \(capNames[k]) buffer (cap \(caps[k])) overflowed on " +
-                      "\(overSteps[k].map(String.init).joined(separator: "/")) of \(sc.steps) steps in runs 1/2/3 " +
-                      "(\(first); at most \(peak[k]) seen); the excess was dropped.\n", stderr)
-            }
-            medR.sort(); medF.sort(); medT.sort()
-            sumRefit += medR[1]; sumFront += medF[1]; sumTotal += medT[1]
-            pairStream?.append(medT[1])
-            print(String(format: "| %-21s | %dV / %dF / %dE | %8.3f | %14.3f | **%8.3f** | %u / %u | %u / %u |",
-                         (sc.name as NSString).utf8String!, vCount, fCount, eCount,
-                         medR[1], medF[1], medT[1], lastFFront, lastEFront, lastVt, lastEe))
         }
         print(String(format: "\n**Sum GPU ms (%d scenes):** Refit = `%.3f ms`, Front+Query = `%.3f ms`, **Total = `%.3f ms`**",
                      scenarios.count, sumRefit, sumFront, sumTotal))
+        if let path = jsonPath {
+            let payload: [String: Any] = [
+                "baseline": "bvtt_front",
+                "device": device.name,
+                "scene_count": scenarios.count,
+                "warmup_skipped": warmupSteps,
+                "overflow_free": overflowFree,
+                "overflow_scenes": overflowSceneCount,
+                "sum_refit_ms": sumRefit,
+                "sum_front_ms": sumFront,
+                "sum_total_ms": sumTotal,
+                "scenes": jsonScenes,
+            ]
+            let data = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: URL(fileURLWithPath: path))
+        }
         if let out = pairStream, !out.close() {
             fputs("Error: writing the pair stream failed.\n", stderr)
             exit(2)

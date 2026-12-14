@@ -299,6 +299,28 @@ def directed_vt_scaling(tex):
             raise ValueError(f'Missing or stale 32K Top-1 scaling claim in 06_evaluation.tex: {snippet}')
 
 
+def m5_baselines(tex):
+    rows = table(tex, 'baselines', 9)
+    log = (PAPER.parent / 'docs/results/suite-v3-m5-baselines.md').read_text()
+    measured = {}
+    for line in log.splitlines():
+        if not line.startswith('| `Metal Hardware RT`') and not line.startswith('| `BVTT Front Tracking`'):
+            continue
+        fields = [x.strip() for x in line.strip('|').split('|')]
+        key = (fields[0].strip('`'), fields[2].strip('`'))
+        measured[key] = float(fields[3].split()[0])
+    mapping = [
+        ('Metal hardware RT (4 slots, M5)', ('Metal Hardware RT', '4 slots')),
+        ('BVTT front (default caps, M5)', ('BVTT Front Tracking', 'default caps')),
+        ('BVTT front (overflow-free, M5)', ('BVTT Front Tracking', 'overflow-free')),
+    ]
+    for tex_row, log_key in mapping:
+        got = float(rows[tex_row][0])
+        exp = round(measured[log_key], 3)
+        if abs(got - exp) > 1e-6:
+            raise ValueError(f'M5 baseline timing mismatch for {tex_row}: got {got}, expected {exp}')
+
+
 if __name__ == '__main__':
     source = (
         (PAPER / 'sections/06_evaluation.tex').read_text()
@@ -310,4 +332,5 @@ if __name__ == '__main__':
     scale(source)
     directed_vt(source)
     directed_vt_scaling(source)
-    print('Verified 64 shape cells, 9 capacity trials, 64 GPU times, 32 scale ratios, 63 directed-VT cells and 90 scaling rows.')
+    m5_baselines(source)
+    print('Verified 64 shape cells, 9 capacity trials, 64 GPU times, 32 scale ratios, 63 directed-VT cells, 90 scaling rows and 3 M5 baseline timings.')
