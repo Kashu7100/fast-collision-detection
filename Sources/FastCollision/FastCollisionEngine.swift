@@ -965,9 +965,17 @@ public final class FastCollisionEngine {
             if highMode && (outChanged || preserveCounters) {
                 bvhDetectCount = 0
             }
-            lastBvhOutIds = curOutIds
-            lastBvhMaxVt = maxVt
-            lastBvhMaxEe = maxEe
+            if preserveCounters {
+                // Accumulating into caller-prefixed buffers leaves offset entries in place;
+                // never reuse those buffers as standalone cached output on a subsequent step.
+                lastBvhOutIds = []
+                lastBvhMaxVt = 0
+                lastBvhMaxEe = 0
+            } else {
+                lastBvhOutIds = curOutIds
+                lastBvhMaxVt = maxVt
+                lastBvhMaxEe = maxEe
+            }
 
             let step = stepCounter
             let bvh = bvh8Buffers

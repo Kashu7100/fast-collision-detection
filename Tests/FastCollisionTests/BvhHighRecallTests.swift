@@ -251,6 +251,18 @@ final class BvhHighRecallTests: XCTestCase {
         cmd0.waitUntilCompleted()
 
         // Step 1 (odd stationary step) into brand-new buffers outB with pre-populated counter offset (preserveCounters: true).
+        let vtVP = outB.0.contents().assumingMemoryBound(to: UInt32.self)
+        let vtFP = outB.1.contents().assumingMemoryBound(to: UInt32.self)
+        let ee0P = outB.2.contents().assumingMemoryBound(to: UInt32.self)
+        let ee1P = outB.3.contents().assumingMemoryBound(to: UInt32.self)
+        for i in 0..<7 {
+            vtVP[i] = UInt32.max - 1
+            vtFP[i] = UInt32.max - 2 - UInt32(i)
+        }
+        for i in 0..<11 {
+            ee0P[i] = UInt32.max - 1
+            ee1P[i] = UInt32.max - 2 - UInt32(i)
+        }
         let cntB = outB.4.contents().assumingMemoryBound(to: UInt32.self)
         cntB[0] = 7
         cntB[1] = 11
@@ -266,5 +278,60 @@ final class BvhHighRecallTests: XCTestCase {
         cmd1.waitUntilCompleted()
         XCTAssertEqual(Int(cntB[0]), 7 + expectedCloser.vt.count)
         XCTAssertEqual(Int(cntB[1]), 11 + expectedCloser.ee.count)
+
+        func readOutB(vtOffset: Int, vtCount: Int, eeOffset: Int, eeCount: Int) -> (vt: Set<UInt64>, ee: Set<UInt64>) {
+            var vt = Set<UInt64>()
+            for i in vtOffset..<(vtOffset + vtCount) {
+                vt.insert((UInt64(vtVP[i]) << 32) | UInt64(vtFP[i]))
+            }
+            var ee = Set<UInt64>()
+            for i in eeOffset..<(eeOffset + eeCount) {
+                let lo = min(ee0P[i], ee1P[i]), hi = max(ee0P[i], ee1P[i])
+                ee.insert((UInt64(lo) << 32) | UInt64(hi))
+            }
+            return (vt, ee)
+        }
+        let appendedPairs = readOutB(vtOffset: 7, vtCount: expectedCloser.vt.count,
+                                     eeOffset: 11, eeCount: expectedCloser.ee.count)
+        XCTAssertEqual(appendedPairs.vt, expectedCloser.vt)
+        XCTAssertEqual(appendedPairs.ee.count, expectedCloser.ee.count)
+        XCTAssertTrue(expectedCloserTop4.ee.isSubset(of: appendedPairs.ee))
+
+        // Transitioning back to standalone mode (preserveCounters: false) on the same stationary buffers outB
+        // must NOT reuse the accumulated prefix; it must force a fresh standalone traversal from index 0.
+        let cmd2 = queue.makeCommandBuffer()!
+        let enc2 = cmd2.makeComputeCommandEncoder()!
+        XCTAssertTrue(engine.encodeDetect(
+            encoder: enc2, positions: posBuf, queryRadius: 0.0075,
+            vtPairV: outB.0, vtPairF: outB.1, eePair0: outB.2, eePair1: outB.3, counters: outB.4,
+            preserveCounters: false
+        ))
+        enc2.endEncoding()
+        cmd2.commit()
+        cmd2.waitUntilCompleted()
+        XCTAssertEqual(Int(cntB[0]), expectedCloser.vt.count)
+        XCTAssertEqual(Int(cntB[1]), expectedCloser.ee.count)
+        let standalonePairs = readOutB(vtOffset: 0, vtCount: Int(cntB[0]),
+                                       eeOffset: 0, eeCount: Int(cntB[1]))
+        XCTAssertEqual(standalonePairs.vt, expectedCloser.vt)
+        XCTAssertEqual(standalonePairs.ee, appendedPairs.ee)
+
+        // Subsequent stationary standalone step on outB may now legitimately reuse the refreshed standalone output.
+        let cmd3 = queue.makeCommandBuffer()!
+        let enc3 = cmd3.makeComputeCommandEncoder()!
+        XCTAssertTrue(engine.encodeDetect(
+            encoder: enc3, positions: posBuf, queryRadius: 0.0075,
+            vtPairV: outB.0, vtPairF: outB.1, eePair0: outB.2, eePair1: outB.3, counters: outB.4,
+            preserveCounters: false
+        ))
+        enc3.endEncoding()
+        cmd3.commit()
+        cmd3.waitUntilCompleted()
+        XCTAssertEqual(Int(cntB[0]), expectedCloser.vt.count)
+        XCTAssertEqual(Int(cntB[1]), expectedCloser.ee.count)
+        let reusedPairs = readOutB(vtOffset: 0, vtCount: Int(cntB[0]),
+                                   eeOffset: 0, eeCount: Int(cntB[1]))
+        XCTAssertEqual(reusedPairs.vt, expectedCloser.vt)
+        XCTAssertEqual(reusedPairs.ee, standalonePairs.ee)
     }
 }
