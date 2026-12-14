@@ -279,9 +279,11 @@ Figure~\ref{fig:multi-env} shows concurrent multi-stream batching of independent
   \end{tabular}
 \end{table*}
 
-\subsection{Separate Self and External Body Caches}
+\subsection{Self and External Caches on Thin Walls and Folds}
 \label{sec:app-body-caches}
 
+\code{SplitCollisionEngine} (Metal) and \code{SplitCollisionDetector} (CUDA) rank same-body and cross-body candidates separately for each query.
+With one body, the external cache is empty and exact split $K+K$ reduces to global nearest-$K$.
 Figure~\ref{fig:body-caches} details the split four-slot self/external cache policy evaluated in Section~\ref{sec:rigid-deformable} on the rolling sphere and compliant-pad pinch scenes.
 
 \begin{figure*}[tbp]
@@ -294,3 +296,45 @@ Figure~\ref{fig:body-caches} details the split four-slot self/external cache pol
   \Description{The split raises sphere external Top-4 recall from 97.7 to 100 percent but reduces all-critical coverage from 89.5 to 68.4 percent. It restores both sampling directions and follows the analytic slip curve across five pad grids.}
   \label{fig:body-caches}
 \end{figure*}
+
+\paragraph{Cavity indentation.}
+At fixed outer surface and pad motion, a wall thinner than $r$ allows the opposite skin to occupy all $K$ slots of a shell query (Table~\ref{tab:thinwall-pinch}).
+For pad queries, both skins belong to the same external body and still compete.
+At thickness $0.20r$, we compare global $K=8$ with split $4+4$ at equal capacity, counting all eligible pair-frames between the exposed outer patch and the pad bottom.
+Exact CPU selection raises EE recovery from 1,727 to 5,764 of 25,434.
+Stride-2 \STNCHash{} raises EE recovery from 1,360 to 5,142 of 25,434 and VT recovery from 1,949 to 2,179 of 10,762.
+Median GPU time rises from $0.198$ to $0.371$\,ms/step over three replays, summing the two serial searches for the split.
+The split prevents self candidates from displacing external ones, but the nonzero counts for split \STNCHash{} in the wall sweep show that reserved slots do not ensure discovery.
+
+\paragraph{Three-layer ribbon.}
+We fold a single connected ribbon into three layers at uniform rest pitch $h=32\,\mathrm{mm}/n$ (\path{bench/within_body_pinch}, $r=7.5$\,mm).
+At the two coarser pitches, two diagonal 1-ring faces at $h/\sqrt{2}<\delta$ and six faces of the nearer flap fill the nearest eight slots in the off-center poses.
+In the symmetric pose, target ID breaks the distance tie in favor of one flap.
+At the two finer pitches, axis-aligned 1-ring faces at $d_t=h<\delta$ also qualify.
+Same-layer faces then occupy 14--16 of the nearest 16 slots, leaving no bilateral coverage even at $K=16$.
+
+\begin{table*}[tbp]
+  \centering
+  \caption{\textbf{VT selection on prescribed poses.} All rankings are exact CPU controls except split \STNCHash{} on Metal.
+  The wall rows count owner-frames with $K$ opposite-wall self faces and no external hit among those with an eligible external partner ($K=4$ per split cache).
+  The ribbon rows count active middle-web vertices whose normal projection is covered by a selected face within $r/2$ on each flap.
+  Each ribbon count holds separately for the symmetric, off-center and sheared off-center poses in either index order.}
+  \label{tab:thinwall-pinch}
+  \small
+  \begin{tabular}{@{}lrrrr@{}}
+    \toprule
+    \textbf{Wall thickness / $r$} & \textbf{Global $K=4$} & \textbf{Global $K=8$} & \textbf{Exact split $4+4$} & \textbf{\STNCHash{} split $4+4$} \\
+    \midrule
+    0.20 & 920/1,243 & 833/1,243 & 0/1,243 & 41/1,243 \\
+    0.72 & 232/840 & 6/840 & 0/840 & 40/840 \\
+    1.35 & 0/840 & 0/840 & 0/840 & 0/840 \\
+    \midrule
+    \textbf{Ribbon pitch $h$ (mm)} & \textbf{Global $K=4$} & \textbf{Global $K=8$} & \textbf{Global $K=16$} & \textbf{Exhaustive} \\
+    \midrule
+    3.20 ($n=10$) & 0/49 & 0/49 & 49/49 & 49/49 \\
+    2.67 ($n=12$) & 0/49 & 0/49 & 49/49 & 49/49 \\
+    2.29 ($n=14$) & 0/81 & 0/81 & 0/81 & 81/81 \\
+    2.00 ($n=16$) & 0/121 & 0/121 & 0/121 & 121/121 \\
+    \bottomrule
+  \end{tabular}
+\end{table*}
