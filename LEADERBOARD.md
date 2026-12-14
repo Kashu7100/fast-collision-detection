@@ -78,15 +78,14 @@ Contributor measurements on [NVIDIA A100](docs/results/suite-v3-a100.md) cover a
 |---|---|---:|---:|---:|---:|---:|---:|---|
 | `grid-hash (exact)` (Metal) | Apple M5 / Suite v3 (13) | **17.186 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.30x | PASS |
 | `grid-hash (exact)` (CUDA) | Tesla T4 / Suite v3 (13) | **15.302 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 0.30x | PASS |
-| `Metal Hardware RT` (`baselines/metal_rt/`) | Apple M5 / Suite v2 (9) | **42.280 ms** | — | — | — | — | — | REF |
-| `BVTT Front Tracking` (`baselines/bvtt_front/`) | Apple M5 / Suite v2 (9) | **64.675 ms** | — | — | — | — | — | REF |
-| `GIPC Morton LBVH` (`baselines/gipc_lbvh/`) | Tesla T4 / Suite v2 (9) | **299.354 ms** | exhaustive | exhaustive | — | — | — | REF |
+| `Metal Hardware RT` (`baselines/metal_rt/`, `4` slots) | Apple M5 / Suite v3 (13) | **53.161 ms** | 97.9% | 97.9% | 80.5% | 78.6% | 3620x (0.41x) | FAIL (bloat) |
+| `BVTT Front Tracking` (`baselines/bvtt_front/`, default caps) | Apple M5 / Suite v3 (13) | **30.669 ms** | 85.1% | 73.9–74.4% | 84.5% | 74.2–74.3% | 135–144x (2.64x) | FAIL (10/13 overflow) |
+| `BVTT Front Tracking` (`baselines/bvtt_front/ --overflow-free`) | Apple M5 / Suite v3 (13) | **82.177 ms** | 99.98% | 100.0% | 99.99% | 100.0% | 5397x (3.40x) | FAIL (bloat) |
+| `GIPC Morton LBVH` (`baselines/gipc_lbvh/`, overflow-free) | Tesla T4 / Suite v3 (13) | **401.5 ms** | 100.0% | 100.0% | 100.0% | 100.0% | 3622x | FAIL (bloat) |
 | `Newton / Warp` (default `16/32` slots, PR #68*) | Separate GPU / Suite v3 (12) | **33.781 ms*** | 68.8% | 87.9% | 72.0% | 90.5% | 3923x | FAIL |
 | `Newton / Warp` (overflow-free `201/351` slots*) | Separate GPU / Suite v3 (12) | **34.832 ms*** | 100.0% | 100.0% | 100.0% | 99.8% | 3923x | REF |
 
-*\*`Newton / Warp` (PR #68) ran `~18×` slower than `st-knn s=2` on that GPU; default `16/32` slots silently drop 95M VT / 435M EE entries.*
-
-*`Metal Hardware RT`, `BVTT Front Tracking`, and `GIPC Morton LBVH` now compile the canonical Suite v3 scenes (`bench/scenes.hpp` / `Sources/fcd-bench/SuiteScenes.swift`) instead of private Suite v2 copies. The REF numbers above were measured on Suite v2 (9 scenes) and need re-measurement on reference hardware before they are comparable to the Suite v3 tables.*
+*\*`Newton / Warp` (PR #68) ran `~18×` slower than `st-knn s=2` on that GPU; default `16/32` slots silently drop 95M VT / 435M EE entries. Full 13-scene Suite v3 A100 and Apple M5 external baseline measurements (matched `s >= 5` warm-up window, `fcd-bench --score-pairs`) are in **[docs/results/suite-v3-a100.md](docs/results/suite-v3-a100.md)** and **[docs/results/suite-v3-m5-baselines.md](docs/results/suite-v3-m5-baselines.md)**.*
 
 ---
 
