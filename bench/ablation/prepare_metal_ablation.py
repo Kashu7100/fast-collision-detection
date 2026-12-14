@@ -201,8 +201,9 @@ def make_operator_ablation_metal(base_src: str) -> str:
     old_ee_wing = """                if (kFastMode) {
                     uint seed = fcd_st_fast_wing_seed(own.x, top.id0, top.id1);
                     if (seed != INVALID_ID) {
+                        const uint4 wings = loadAdj8Lo4(edgeAdj8, seed);
                         for (uint k = 0u; k < 4u; k++) {
-                            uint ne = loadAdj8Elem(edgeAdj8, seed, k);
+                            uint ne = wings[k];
                             if (ne == INVALID_ID) continue;
                             uint extNe = kRemap ? edgePerm[ne] : ne;
                             if (extNe < extE) {
@@ -225,8 +226,9 @@ def make_operator_ablation_metal(base_src: str) -> str:
                         if (seed == INVALID_ID) break;
                         if (j == 0u) exp0 = seed;
                         else if (j == 1u) exp1 = seed;
+                        const uint4 wings = loadAdj8Lo4(edgeAdj8, seed);
                         for (uint k = 0u; k < 4u; k++) {
-                            uint ne = loadAdj8Elem(edgeAdj8, seed, k);
+                            uint ne = wings[k];
                             if (ne == INVALID_ID) continue;
                             uint extNe = kRemap ? edgePerm[ne] : ne;
                             if (extNe < extE) {
@@ -240,8 +242,9 @@ def make_operator_ablation_metal(base_src: str) -> str:
     new_ee_wing = """                if (kFastMode) {
                     uint seed = (FCD_ABL_EE_WINGS > 0) ? fcd_st_fast_wing_seed(own.x, top.id0, top.id1) : INVALID_ID;
                     if (seed != INVALID_ID) {
+                        const uint4 wings = loadAdj8Lo4(edgeAdj8, seed);
                         for (uint k = 0u; k < 4u; k++) {
-                            uint ne = loadAdj8Elem(edgeAdj8, seed, k);
+                            uint ne = wings[k];
                             if (ne == INVALID_ID) continue;
                             uint extNe = kRemap ? edgePerm[ne] : ne;
                             if (extNe < extE) {
@@ -268,8 +271,9 @@ def make_operator_ablation_metal(base_src: str) -> str:
                         if (j == 0u) exp0 = seed;
                         else if (j == 1u) exp1 = seed;
                         else if (j == 2u) exp2 = seed;
+                        const uint4 wings = loadAdj8Lo4(edgeAdj8, seed);
                         for (uint k = 0u; k < 4u; k++) {
-                            uint ne = loadAdj8Elem(edgeAdj8, seed, k);
+                            uint ne = wings[k];
                             if (ne == INVALID_ID) continue;
                             uint extNe = kRemap ? edgePerm[ne] : ne;
                             if (extNe < extE) {

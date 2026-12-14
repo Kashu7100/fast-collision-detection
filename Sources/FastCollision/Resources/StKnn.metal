@@ -508,6 +508,22 @@ inline uint loadAdj8Elem(device const uint* raw, uint baseIdx, uint k) {
     return raw[baseIdx * 8u + k];
 }
 
+inline uint4 loadAdj8Lo4(device const uint* raw, uint baseIdx) {
+    if (kCompactTopo) {
+        short4 d = ((device const short4*)raw)[baseIdx * 2u];
+        return decodeDelta16x4(d, baseIdx);
+    }
+    return ((device const uint4*)raw)[baseIdx * 2u];
+}
+
+inline uint2 loadAdj8Mid2(device const uint* raw, uint baseIdx) {
+    if (kCompactTopo) {
+        short2 d = ((device const short2*)raw)[baseIdx * 4u + 2u];
+        return select(uint2(int2(int(baseIdx)) + int2(d)), uint2(INVALID_ID), d == short2(-32768));
+    }
+    return ((device const uint2*)raw)[baseIdx * 4u + 2u];
+}
+
 inline uint4 loadFaceAdj4(device const uint* raw, uint f) {
     if (kCompactTopo) {
         short4 d = ((device const short4*)raw)[f];
@@ -910,9 +926,12 @@ inline void wideCellScan(
         uint h = hashCell3(int3(floor(cellPos)), u.hashMask);
         uint cnt = min(faceHashCount[h], HASH_SLOTS_VT);
         for (uint s = lane & 3u; s < cnt; s += 4u) {
-            uint feBase = faceHashSlots[h * 8u + s] * 3u;
+            uint f = faceHashSlots[h * 8u + s];
+            uint3 es = uint3(((device const packed_uint3*)faceEdges)[f]);
             for (uint k = 0u; k < 3u; k++) {
-                evalEdgeCand(extWe, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, faceEdges[feBase + k], edgeGeo, edgePerm, bodyIds, t);
+                uint fe = es[k];
+                if (fe == INVALID_ID) continue;
+                evalEdgeCand(extWe, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, fe, edgeGeo, edgePerm, bodyIds, t);
             }
         }
     }
@@ -966,6 +985,18 @@ inline void storeEeList(
     if (top.id3 != INVALID_ID) { uint ex = kRemap ? edgePerm[top.id3] : top.id3; if (ex > extE) emitE[emitCnt++] = ex; }
 }
 #endif
+
+// Endpoint lists are individually unique. Keep the first occurrence
+// in the existing xy/xy/zw/zw visitation order.
+inline uint stEeFaceMask(uint4 a, uint4 b) {
+    bool4 keepA = a != INVALID_ID;
+    bool4 keepB = (b != INVALID_ID) & (b != a.x) & (b != a.y);
+    keepA.zw = keepA.zw & (a.zw != b.x) & (a.zw != b.y);
+    keepB.zw = keepB.zw & (b.zw != a.z) & (b.zw != a.w);
+    uint4 bits = select(uint4(0u), uint4(1u, 2u, 16u, 32u), keepA)
+               | select(uint4(0u), uint4(4u, 8u, 64u, 128u), keepB);
+    return bits.x | bits.y | bits.z | bits.w;
+}
 
 // ---------- Kernel 3a: Short-Edge VT-Face-Derived + Graph-JFA EE Propagation ----------
 kernel void st_prop_ee(
@@ -1103,8 +1134,10 @@ kernel void st_prop_ee(
                         evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, secondary, edgeGeo, edgePerm, bodyIds, top);
                     }
                 } else {
+                    const uint4 jfaLo = loadAdj8Lo4(edgeAdj8, e);
+                    const uint2 jfaHi = (jfaLo.w != INVALID_ID) ? loadAdj8Mid2(edgeAdj8, e) : uint2(INVALID_ID);
                     for (uint k = 0u; k < 6u; k++) {
-                        uint ne = loadAdj8Elem(edgeAdj8, e, k);
+                        uint ne = (k < 4u) ? jfaLo[k] : jfaHi[k - 4u];
                         if (ne == INVALID_ID) break;
 #if FCD_ST_TOP_K == 8
                         uint4 seeds = ((device const uint4*)eeCandIn)[ne * 2u];
@@ -1123,18 +1156,17 @@ kernel void st_prop_ee(
                 bool sentReverse = false;
                 // VT-derived EE: every face in both endpoints' VT lists, in both budgets (paper Sec. 4.4).
                 if (vt0.x != INVALID_ID || vt1.x != INVALID_ID) {
-                    uint candFaces[8] = { vt0.x, vt0.y, vt1.x, vt1.y, vt0.z, vt0.w, vt1.z, vt1.w };
-                    for (uint i = 0u; i < 8u; i++) {
-                        uint f = candFaces[i];
-                        if (f == INVALID_ID) continue;
-                        bool dup = false;
-                        for (uint j = 0u; j < i; j++) {
-                            if (candFaces[j] == f) { dup = true; break; }
-                        }
-                        if (dup) continue;
-                        uint feBase = f * 3u;
+                    uint4 lo = uint4(vt0.xy, vt1.xy);
+                    uint4 hi = uint4(vt0.zw, vt1.zw);
+                    uint pending = stEeFaceMask(vt0, vt1);
+                    while (pending != 0u) {
+                        uint i = ctz(pending);
+                        pending &= pending - 1u;
+                        uint f = i < 4u ? lo[i & 3u] : hi[i & 3u];
+                        uint3 es = uint3(((device const packed_uint3*)faceEdges)[f]);
                         for (uint k = 0u; k < 3u; k++) {
-                            uint fe = faceEdges[feBase + k];
+                            uint fe = es[k];
+                            if (fe == INVALID_ID) continue;
                             uint extFe = kRemap ? edgePerm[fe] : fe;
                             if (extFe < extE) {
                                 sentReverse = true;
@@ -1162,9 +1194,11 @@ kernel void st_prop_ee(
                         uint h = hashCell3(int3(floor(cellPos)), u.hashMask);
                         uint cnt = min(activeHashCount[h], HASH_SLOTS_VT);
                         for (uint s = 0u; s < cnt; s++) {
-                            uint feBase = faceHashSlots[h * 8u + s] * 3u;
+                            uint f = faceHashSlots[h * 8u + s];
+                            uint3 es = uint3(((device const packed_uint3*)faceEdges)[f]);
                             for (uint k = 0u; k < 3u; k++) {
-                                uint fe = faceEdges[feBase + k];
+                                uint fe = es[k];
+                                if (fe == INVALID_ID) continue;
                                 uint extFe = kRemap ? edgePerm[fe] : fe;
                                 if (extFe < extE) {
                                     if (openSlot) {
@@ -1190,8 +1224,9 @@ kernel void st_prop_ee(
                 if (kFastMode) {
                     uint seed = fcd_st_fast_wing_seed(own.x, top.id0, top.id1);
                     if (seed != INVALID_ID) {
+                        const uint4 wings = loadAdj8Lo4(edgeAdj8, seed);
                         for (uint k = 0u; k < 4u; k++) {
-                            uint ne = loadAdj8Elem(edgeAdj8, seed, k);
+                            uint ne = wings[k];
                             if (ne == INVALID_ID) continue;
                             uint extNe = kRemap ? edgePerm[ne] : ne;
                             if (extNe < extE) {
@@ -1214,8 +1249,9 @@ kernel void st_prop_ee(
                         if (seed == INVALID_ID) break;
                         if (j == 0u) exp0 = seed;
                         else if (j == 1u) exp1 = seed;
+                        const uint4 wings = loadAdj8Lo4(edgeAdj8, seed);
                         for (uint k = 0u; k < 4u; k++) {
-                            uint ne = loadAdj8Elem(edgeAdj8, seed, k);
+                            uint ne = wings[k];
                             if (ne == INVALID_ID) continue;
                             uint extNe = kRemap ? edgePerm[ne] : ne;
                             if (extNe < extE) {
