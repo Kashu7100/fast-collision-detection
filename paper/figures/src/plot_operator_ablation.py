@@ -5,8 +5,8 @@ Reads the committed ablation artifacts under bench/ablation/results/ (Apple M5 M
 NVIDIA RTX 5080 Markdown, and NVIDIA Tesla T4 Markdown), cross-checks them against
 Table tab:ablation-summary in paper/sections/06_evaluation.tex and Appendix Tables
 tab:operator-ablation-cuda / tab:operator-ablation-t4, and writes a 3-panel vector PDF:
-  (a) Single-operator GPU time delta (%) across M5, T4, and RTX 5080 with critical recall loss
-  (b) Wing-frontier expansion sweep (0..4), showing saturation at K - 1 = 3 (Corollary 1)
+  (a) Single-operator GPU time delta (%) across M5, T4, and RTX 5080 with 3-GPU worst critical-recall drop
+  (b) Frontier expansion sweep (0..4: M5 EE-only at VT=4 vs. CUDA joint VT+EE), approaching a plateau around K - 1 = 3
   (c) Apple M5 5-stage hardware timestamp breakdown across Suite v3 regimes
 
   python3 paper/figures/src/plot_operator_ablation.py
@@ -167,27 +167,29 @@ def main():
     ax_a.barh(y - h, rtx_dt, height=h, color=figstyle.ORANGE, edgecolor="none", label="RTX 5080 (CUDA)", zorder=3)
 
     for yi, (_, m_k, c_k) in zip(y, ops):
-        worst_m5 = min(m5[m_k]["d_vt_crit"], m5[m_k]["d_ee_crit"])
-        worst_cu = min(rtx[c_k]["d_vt_crit"], rtx[c_k]["d_ee_crit"])
-        if abs(worst_m5 - worst_cu) >= 0.4:
-            tag = f"{worst_m5:.1f}/{worst_cu:.1f} pp"
-        else:
-            tag = f"{min(worst_m5, worst_cu):.1f} pp"
+        worst_all = min(
+            m5[m_k]["d_vt_crit"], m5[m_k]["d_ee_crit"],
+            t4[c_k]["d_vt_crit"], t4[c_k]["d_ee_crit"],
+            rtx[c_k]["d_vt_crit"], rtx[c_k]["d_ee_crit"],
+        )
+        tag = "0.0 pp" if abs(worst_all) < 0.05 else f"{worst_all:.1f} pp"
         right_x = max(0.0, m5[m_k]["pct_ms"], t4[c_k]["pct_ms"], rtx[c_k]["pct_ms"])
-        ax_a.text(right_x + 0.8, yi, tag, va="center", ha="left", fontsize=5.8, color=figstyle.INK)
+        ax_a.text(right_x + 1.2, yi, tag, va="center", ha="left", fontsize=5.8, color=figstyle.INK)
 
     ax_a.set_yticks(y)
     ax_a.set_yticklabels([label for label, _, _ in ops], fontsize=6.4)
-    ax_a.set_xlim(-29.0, 21.5)
+    ax_a.set_xlim(-29.0, 22.8)
     ax_a.set_xticks([-25, -15, -5, 0, 10])
     ax_a.set_xlabel(r"$\Delta$ GPU time vs. full build (%)")
-    ax_a.text(7.6, y[0] + 0.45, r"$\Delta$Crit", ha="left", va="bottom", fontsize=5.9,
+    ax_a.text(6.3, y[0] + 0.45, r"worst $\Delta$Crit", ha="left", va="bottom", fontsize=5.7,
               color=figstyle.INK2, style="italic")
     ax_a.legend(loc="lower left", bbox_to_anchor=(-0.03, 1.02), ncol=2, fontsize=5.8,
                 handlelength=1.15, columnspacing=0.65, handletextpad=0.35)
 
     # ------------------------------------------------------------------
-    # Panel (b): Wing-frontier saturation (0 -> 1 -> 2 -> 3 -> 4)
+    # Panel (b): Frontier expansion plateau (0 -> 1 -> 2 -> 3 -> 4)
+    #   M5 series varies EE wing depth only (VT fixed at 4; full_s2 at depth 3).
+    #   CUDA wing0..wing4 varies VT and EE target-frontier depth jointly vs. full (VT=4, EE=3).
     # ------------------------------------------------------------------
     depths = np.array([0, 1, 2, 3, 4])
     m5_wing_keys = ["ee_wings_0", "ee_wings_1", "ee_wings_2", "full_s2", "ee_wings_4"]
@@ -205,32 +207,32 @@ def main():
         ax.axvline(3, color=figstyle.INK2, ls="--", lw=0.7, zorder=1)
 
     ax_b1.plot(depths, m5_ee_crit, marker="^", ms=3.3, color=figstyle.INK, lw=0.95, ls=":",
-               label="EE Crit (M5)")
+               label="EE Crit (M5, EE)")
     ax_b1.plot(depths, m5_ee_top4, marker="o", ms=3.5, color=figstyle.BLUE, lw=1.1,
-               label="EE Top-4 (M5)")
+               label="EE Top-4 (M5, EE)")
     ax_b1.plot(depths, rtx_ee_top4, marker="s", ms=3.2, mfc="white", mec=figstyle.ORANGE,
-               color=figstyle.ORANGE, lw=1.0, ls="--", label="EE Top-4 (CUDA)")
+               color=figstyle.ORANGE, lw=1.0, ls="--", label="EE Top-4 (RTX 5080, VT+EE)")
     ax_b1.set_ylabel("EE recall (%)", fontsize=6.8)
     ax_b1.set_ylim(98.25, 100.05)
     ax_b1.set_yticks([98.5, 99.0, 99.5, 100.0])
     ax_b1.tick_params(labelbottom=False)
     ax_b1.text(3.08, 98.38, "$K{-}1{=}3$", fontsize=5.8, color=figstyle.INK, ha="left", va="bottom")
-    ax_b1.legend(loc="lower left", bbox_to_anchor=(-0.03, 1.03), ncol=2, fontsize=5.6,
-                 handlelength=1.25, columnspacing=0.55, handletextpad=0.3)
+    ax_b1.legend(loc="lower left", bbox_to_anchor=(-0.06, 1.03), ncol=2, fontsize=5.2,
+                 handlelength=1.15, columnspacing=0.45, handletextpad=0.28)
 
     ax_b2.axhline(0.0, color=figstyle.INK, lw=0.55, zorder=1)
-    ax_b2.plot(depths, m5_w_dt, marker="o", ms=3.3, color=figstyle.BLUE, lw=1.05, label="M5")
-    ax_b2.plot(depths, t4_w_dt, marker="D", ms=3.0, color=figstyle.AQUA, lw=1.0, ls="-.", label="T4")
+    ax_b2.plot(depths, m5_w_dt, marker="o", ms=3.3, color=figstyle.BLUE, lw=1.05, label="M5 (EE-only)")
+    ax_b2.plot(depths, t4_w_dt, marker="D", ms=3.0, color=figstyle.AQUA, lw=1.0, ls="-.", label="T4 (VT+EE)")
     ax_b2.plot(depths, rtx_w_dt, marker="s", ms=3.0, mfc="white", mec=figstyle.ORANGE,
-               color=figstyle.ORANGE, lw=1.0, ls="--", label="RTX 5080")
+               color=figstyle.ORANGE, lw=1.0, ls="--", label="RTX 5080 (VT+EE)")
     ax_b2.set_xticks(depths)
     ax_b2.set_xlim(-0.25, 4.45)
     ax_b2.set_ylim(-22.5, 6.0)
     ax_b2.set_yticks([-20, -10, 0, 5])
     ax_b2.set_ylabel(r"$\Delta$ time (%)", fontsize=6.8)
-    ax_b2.set_xlabel("Wing expansions per step")
-    leg_b2 = ax_b2.legend(loc="lower right", bbox_to_anchor=(1.02, 0.01), ncol=1, fontsize=5.3,
-                          handlelength=1.2, labelspacing=0.18, handletextpad=0.3,
+    ax_b2.set_xlabel("Frontier expansions per step")
+    leg_b2 = ax_b2.legend(loc="lower right", bbox_to_anchor=(1.02, 0.01), ncol=1, fontsize=5.1,
+                          handlelength=1.15, labelspacing=0.16, handletextpad=0.28,
                           frameon=True, facecolor="white", framealpha=0.92, edgecolor="none")
     leg_b2.set_zorder(5)
 
@@ -280,7 +282,7 @@ def main():
 
     for x, title in [
         (0.015, "(a) Single-operator cost & recall loss"),
-        (0.450, "(b) Wing-frontier saturation"),
+        (0.450, "(b) Frontier expansion plateau"),
         (0.728, "(c) M5 GPU kernel breakdown"),
     ]:
         fig.text(x, 0.945, title, fontsize=7.6, fontweight="bold", color=figstyle.INK)
