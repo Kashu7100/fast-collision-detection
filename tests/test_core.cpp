@@ -394,6 +394,20 @@ static void testGpuMathPrimitives() {
         EXPECT_NEAR(fcd_tri_dist_sq(tri[0], tri[1], tri[2], cp), 1.0e-6f, 1e-8f);
         EXPECT_NEAR(fcd_tri_dist_sq_branchless(tri[0], tri[1], tri[2], cp), 1.0e-6f, 1e-8f);
         EXPECT_NEAR(fcd_tri_dist_sq_bounded(tri[0], tri[1], tri[2], cp, 1.0e-4f), 1.0e-6f, 1e-8f);
+        EXPECT_NEAR(fcd_tri_dist_sq_bounded_branchless(tri[0], tri[1], tri[2], cp, 1.0e-4f), 1.0e-6f, 1e-8f);
+    }
+
+    // A fused cross product of identical diagonal vectors can be nonzero.
+    // The closest point is the midpoint, with offset (0.3, -0.3, 0) mm.
+    const FcdF3 diagonal = fcd_f3(0.02f, 0.02f, 0.02f);
+    const FcdF3 query = fcd_f3(0.0103f, 0.0097f, 0.0100f);
+    const FcdF3 collapsed[6][3] = {
+        {c0, c0, diagonal}, {c0, diagonal, c0}, {diagonal, c0, c0},
+        {diagonal, diagonal, c0}, {diagonal, c0, diagonal}, {c0, diagonal, diagonal},
+    };
+    for (const auto& tri : collapsed) {
+        const float d = fcd_tri_dist_sq_bounded_branchless(tri[0], tri[1], tri[2], query, 1.0e-6f);
+        EXPECT_TRUE(std::fabs(d - 1.8e-7f) < 1.0e-11f);
     }
 
     // Nearly parallel 5mm cloth edges separated by 1mm at ~0.5 deg (PR #10/#15) + large world offset (PR #40)

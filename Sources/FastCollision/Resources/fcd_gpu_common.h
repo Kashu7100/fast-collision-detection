@@ -430,7 +430,9 @@ FCD_GPU_FN float fcd_tri_dist_sq_bounded_branchless(FcdF3 a, FcdF3 b, FcdF3 c, F
     const FcdF3 ac = c - a;
     const FcdF3 n = fcd_cross(ab, ac);
     const float nn = fcd_dot(n, n);
-    if (nn <= 0.0f) {
+    // If b == c, a fused cross product can leave a rounding residual
+    // even though ab == ac. If a matches either corner, one operand is zero.
+    if (fcd_eq3(b, c) || nn <= 0.0f) {
         float collapsedD2;
         if (fcd_collapsed_tri_dist_sq(a, b, c, p, collapsedD2)) return collapsedD2;
     }
