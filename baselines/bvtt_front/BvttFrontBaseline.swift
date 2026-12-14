@@ -373,7 +373,15 @@ struct BvttFrontBaseline {
         let psoRefit = try device.makeComputePipelineState(function: lib.makeFunction(name: "bvtt_refit_level")!)
         let psoFront = try device.makeComputePipelineState(function: lib.makeFunction(name: "bvtt_update_front")!)
 
-        let scenarios = makeScenarios()
+        let allScenarios = makeScenarios()
+        let maxScenes: Int = interchangeOption("--max-scenes").map { val in
+            guard let n = Int(val), n > 0 else {
+                fputs("ERROR: Invalid --max-scenes value \(val).\n", stderr)
+                exit(2)
+            }
+            return min(n, allScenarios.count)
+        } ?? allScenarios.count
+        let scenarios = Array(allScenarios.prefix(maxScenes))
         let includeWarmup = CommandLine.arguments.contains("--include-warmup")
         let warmupSteps = includeWarmup ? 0 : 5
         let overflowFree = CommandLine.arguments.contains("--overflow-free")
@@ -452,9 +460,8 @@ struct BvttFrontBaseline {
 
                 let frames = (0..<sc.steps).map { sc.makeFrame($0) }
 
-                func seedInitialFront(_ bvh: BinaryBvhLayout, buf: MTLBuffer) -> UInt32 {
-                    // Seed front at depth 5 (up to 32x32/2 = 528 pairs) so GPU has parallelism on cold start
-                    var pairs = [SIMD2<UInt32>]()
+                func buildInitialFrontSeed(_ bvh: BinaryBvhLayout) -> [SIMD2<UInt32>] {
+                    // Seed front at depth 5 (up to 32x32/2 + 32/2 = 528 pairs) so GPU has parallelism on cold start
                     var cur = [SIMD2<UInt32>(bvh.rootIdx, bvh.rootIdx)]
                     for _ in 0..<5 {
                         var nxt = [SIMD2<UInt32>]()
@@ -477,16 +484,39 @@ struct BvttFrontBaseline {
                         }
                         cur = nxt
                     }
-                    pairs = cur
-                    pairs.withUnsafeBytes { buf.contents().copyMemory(from: $0.baseAddress!, byteCount: pairs.count * 8) }
+                    return cur
+                }
+
+                func copyInitialFront(_ pairs: [SIMD2<UInt32>], into buf: MTLBuffer) -> UInt32 {
+                    let entryStride = MemoryLayout<SIMD2<UInt32>>.stride
+                    precondition(pairs.count <= buf.length / entryStride,
+                                 "Initial BVTT seed (\(pairs.count) entries) exceeds front buffer capacity (\(buf.length / entryStride) entries)")
+                    if !pairs.isEmpty {
+                        pairs.withUnsafeBytes {
+                            buf.contents().copyMemory(from: $0.baseAddress!, byteCount: pairs.count * entryStride)
+                        }
+                    }
                     return UInt32(pairs.count)
                 }
 
-                let baseFront = customFrontCap ?? max(2_000_000, (fCount + eCount) * 32)
+                let fSeed = buildInitialFrontSeed(fBvh)
+                let eSeed = buildInitialFrontSeed(eBvh)
+                let requiredSeedCap = max(fSeed.count, eSeed.count)
+                let maxEntries = Int(device.maxBufferLength / MemoryLayout<SIMD2<UInt32>>.stride)
+                if requiredSeedCap > maxEntries {
+                    fputs("ERROR: Initial BVTT seed (\(requiredSeedCap) entries) on \"\(sc.name)\" exceeds Metal maxBufferLength.\n", stderr)
+                    exit(3)
+                }
+                if !overflowFree, let cap = customFrontCap, cap < requiredSeedCap {
+                    fputs("ERROR: --front-cap \(cap) is smaller than the initial depth-5 BVTT seed (\(requiredSeedCap) entries: face=\(fSeed.count), edge=\(eSeed.count)) on \"\(sc.name)\"; truncating the seed would drop subtrees.\n", stderr)
+                    exit(2)
+                }
+
+                let rawBaseFront = customFrontCap ?? max(2_000_000, (fCount + eCount) * 32)
+                let baseFront = overflowFree ? max(requiredSeedCap, rawBaseFront) : rawBaseFront
                 let basePairs = customPairCap ?? max(2_000_000, (vCount + eCount) * 32)
                 var frontScale = (overflowFree && customFrontCap == nil) ? 8 : 1
                 var pairScale = (overflowFree && customPairCap == nil) ? 8 : 1
-                let maxEntries = Int(device.maxBufferLength / 8)
 
                 // Scene-agnostic preflight escalation under --overflow-free: double front/pair caps
                 // until a full trajectory pass completes with zero dropped front or pair entries.
@@ -508,8 +538,8 @@ struct BvttFrontBaseline {
                             let pVO = device.makeBuffer(length: curPairs * 8, options: .storageModePrivate)!
                             let pEEO = device.makeBuffer(length: curPairs * 8, options: .storageModePrivate)!
 
-                            var fFrontCnt = seedInitialFront(fBvh, buf: pFA)
-                            var eFrontCnt = seedInitialFront(eBvh, buf: pEA)
+                            var fFrontCnt = copyInitialFront(fSeed, into: pFA)
+                            var eFrontCnt = copyInitialFront(eSeed, into: pEA)
                             var ping = true
                             for s in 0..<sc.steps {
                                 frames[s].withUnsafeBytes { bufPos.contents().copyMemory(from: $0.baseAddress!, byteCount: vCount * 12) }
@@ -613,13 +643,25 @@ struct BvttFrontBaseline {
                             fputs("Error: \(sc.name) exceeds Metal maxBufferLength under --overflow-free.\n", stderr)
                             exit(3)
                         }
-                        // Escalate both front and pair scales together by powers of two (matches #94/#122 8x -> 64x sizing).
-                        var nextScale = max(frontScale, pairScale) * 2
-                        while baseFront * nextScale < needFront || basePairs * nextScale < needPairs {
-                            nextScale *= 2
+                        // Escalate front and pair scales independently by powers of two so a small custom
+                        // starting --front-cap (e.g. --front-cap 1 --overflow-free) does not inflate pair buffers
+                        // to Metal maxBufferLength.
+                        let curFrontNow = min(maxEntries, baseFront * frontScale)
+                        let curPairsNow = min(maxEntries, basePairs * pairScale)
+                        if needFront > curFrontNow {
+                            var nextFrontScale = max(1, frontScale * 2)
+                            while min(maxEntries, baseFront * nextFrontScale) < needFront {
+                                nextFrontScale *= 2
+                            }
+                            frontScale = nextFrontScale
                         }
-                        frontScale = nextScale
-                        pairScale = nextScale
+                        if needPairs > curPairsNow {
+                            var nextPairScale = max(1, pairScale * 2)
+                            while min(maxEntries, basePairs * nextPairScale) < needPairs {
+                                nextPairScale *= 2
+                            }
+                            pairScale = nextPairScale
+                        }
                     }
                 }
 
@@ -649,8 +691,8 @@ struct BvttFrontBaseline {
                 var lastVt: UInt32 = 0, lastEe: UInt32 = 0
 
                 for run in 0..<3 {
-                    var fFrontCnt = seedInitialFront(fBvh, buf: bufFFrontA)
-                    var eFrontCnt = seedInitialFront(eBvh, buf: bufEFrontA)
+                    var fFrontCnt = copyInitialFront(fSeed, into: bufFFrontA)
+                    var eFrontCnt = copyInitialFront(eSeed, into: bufEFrontA)
                     var ping = true
                     var rSum = 0.0, fSum = 0.0
 
