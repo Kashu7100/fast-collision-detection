@@ -241,6 +241,13 @@ use 16-edge leaves. Discovery first tests a parent box for every eight blocks,
 then checks leaves against the tightening bound. The threshold depends only on
 the number of unique edges. Spatial mode skips the unused VT reuse launch.
 
+For K=8, the spatial VT scan rechecks each masked face's bounding box
+just before insertion. The cutoff may have tightened since the mask was
+built, and a rounded triangle distance can be slightly smaller than its
+box distance. Deferring the check avoids rereading boxes for candidates
+already rejected by distance or topology. History and adjacent faces
+still use the early check.
+
 Only the grouped K=8 EE discovery kernel limits CUDA registers to 128 per
 thread. This increased the number of blocks that can reside on a Tesla T4
 SM while preserving the near-edge distance correction. The trade-off with

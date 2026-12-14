@@ -385,3 +385,23 @@ def test_meshlet_direct_spatial_last_leaf_bit(k):
     crossed[[a, b, third]] = [[0, -.02, .001], [0, .02, .001], [.003, -.02, .001]]
     _, ee = d.detect(crossed)
     assert np.count_nonzero((ee[:, 0] == 0) & (ee[:, 1] == tail)) == 1
+
+
+def test_spatial_k8_mask_rechecks_tightened_cutoff():
+    # All nine candidate faces pass the initial mask. The first seven
+    # are closer, then two coplanar faces tie for the final slot.
+    points, faces = layers(10)
+    detector = WarpMeshletCollisionDetector(points, faces, top_k=8, spatial_discovery=True)
+    order = detector.slot_faces.numpy()[:, 3]
+    positions = points.copy()
+    for slot, face in enumerate(order[:9]):
+        # A power-of-two side gives an exact projection for slot 7.
+        # For slot 8, FP32 can round the squared distance one ULP
+        # below its box distance, which equals the tightened cutoff.
+        side = 1.0 / 256 if slot == 7 else .003
+        z = .00025 * (slot + 1) if slot < 7 else 0.0
+        positions[faces[face]] = [[0, 0, z], [side, 0, z], [0, side, z]]
+    query = faces[order[9], 0]
+    positions[query] = [.00075, .00075, .003]
+    vt, _ = detector.detect(positions)
+    np.testing.assert_array_equal(np.sort(vt[vt[:, 0] == query, 1]), np.sort(order[:8]))
