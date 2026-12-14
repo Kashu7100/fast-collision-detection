@@ -2,16 +2,16 @@
 """A sheet dropped onto a sheet lying on the floor, in Newton VBD, with K chosen per detector (#160).
 
 Uses the solver, materials, detector swap and penetration counter of bench/closed_loop/closed_loop.py
-unchanged. Only the scene and the slot count differ. See README.md.
+unchanged. Only the scene and the detector settings (K, split searches, Meshlet spatial discovery) differ.
+See README.md.
 
     bash bench/failure_modes/crowded_slots/build_k.sh
-    python bench/failure_modes/crowded_slots/crowded_slots.py --arm bvh8:4 bvh8:8 meshlet:4 hash-s2:4 newton
+    python bench/failure_modes/crowded_slots/crowded_slots.py --arm bvh8:4 bvh8:8 meshlet:4 split-hash-s2:4 newton
 """
 
 import argparse
 import json
 import math
-import os
 import sys
 from pathlib import Path
 
@@ -71,7 +71,7 @@ class Recorder:
 
     def __init__(self, swapped):
         self.q, self.vt, self.ee, self.overflow = [], [], [], 0
-        det, search = swapped.det, swapped.search_host
+        det, search = swapped.det, swapped.search
 
         def search_host(q):
             search(q)
@@ -82,7 +82,7 @@ class Recorder:
             self.vt.append(np.stack([a.numpy()[:n_vt].copy() for a in swapped.vt], 1))
             self.ee.append(np.stack([a.numpy()[:n_ee].copy() for a in swapped.ee], 1))
 
-        swapped.search_host = search_host
+        swapped.search = search_host  # closed_loop.SwappedDetector.detect calls self.search
 
 
 class NativeRecorder:
@@ -103,16 +103,20 @@ def run(arm, opt):
     name, _, k = arm.partition(":")
     k = int(k or 4)
     cl.SCENES["drop"] = lambda: Drop(opt)
-    if name in kdet.BACKENDS:
-        kwargs, var = kdet.BACKENDS[name]
-        cl.ARMS[arm] = kwargs
-        if var:
-            os.environ[var] = str(k)
+    base = name.removeprefix("split-")
+    if base in kdet.BACKENDS:
+        # closed_loop.SwappedDetector builds its detector through cl.CollisionDetector: hand it one at this K.
+        def factory(rest, faces, query_radius, **_):
+            if name.startswith("split-"):  # sheet A's vertices come first
+                return kdet.Split(base, k, rest, faces, query_radius, len(rest) // 2)
+            return kdet.make(base, k, rest, faces, query_radius)
+
+        cl.ARMS[arm], saved = dict(backend=base), cl.CollisionDetector
+        cl.CollisionDetector = factory
         try:
             sim = cl.Simulation("drop", arm, opt)
         finally:
-            if var:
-                os.environ.pop(var, None)
+            cl.CollisionDetector = saved
         rec = Recorder(sim.swapped)
         caps = (sim.swapped.det.max_vt_pairs, sim.swapped.det.max_ee_pairs)
     else:
@@ -133,6 +137,8 @@ def run(arm, opt):
         sim.frame()
         pens.append(count(sim.state.particle_q))
     dropped = dropped[0]
+    if isinstance(rec, Recorder) and not rec.q:
+        raise RuntimeError("the recorder saw no search: closed_loop.SwappedDetector changed")
     res = dict(arm=arm, mesh=opt.mesh, n=opt.n, h=opt.h, v0=opt.v0, gap0=opt.gap0, turn=opt.turn, frames=opt.frames,
                radius=cl.MARGIN + opt.gap, first_frame=next((i for i, c in enumerate(pens) if c), None),
                worst=max(pens), final=pens[-1], dropped_rows=dropped, penetrations=pens,
@@ -160,7 +166,9 @@ def run(arm, opt):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--arm", nargs="+", default=["bvh8:4", "bvh8:8", "newton"],
-                   help="detector[:K]: bvh8, hash-s2, hash-s1, meshlet, meshlet-high, grid-hash; or newton, none")
+                   help="detector[:K]: bvh8, hash-s2, hash-s1, meshlet, meshlet-high, meshlet-spatial, grid-hash; "
+                        "split-<hash-s1|hash-s2|meshlet|meshlet-high|meshlet-spatial>:K for K same-sheet + K "
+                        "other-sheet slots; or newton, none")
     p.add_argument("--mesh", default="equilateral", choices=["equilateral", "right"])
     p.add_argument("--n", type=int, default=30, help="vertices along a side (closed_loop.sheet)")
     p.add_argument("--h", type=float, default=0.0026, help="edge spacing [m]")

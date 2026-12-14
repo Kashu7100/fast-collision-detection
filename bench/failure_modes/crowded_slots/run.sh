@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reproduces every number in README.md on an Apple GPU (about 15 minutes on an M5). Rewrites
+# Reproduces every number in README.md on an Apple GPU (about 30 minutes on an M5). Rewrites
 # crowded_slots.png, trace.csv and trace_split.txt next to this script.
 #   bash bench/failure_modes/crowded_slots/run.sh [python]     # default python3; needs newton 1.8.0, warp-lang 1.20.0
 set -euo pipefail
@@ -14,17 +14,26 @@ c++ -std=c++17 -O2 -ffp-contract=off -Wall -Wextra -Iinclude -Icore/include -Ico
 rm -rf "$OUT" && mkdir -p "$OUT"
 
 # 1. Same positions through the first crossing: record every search of frame 0 and score it.
+#    split-X:4 runs X twice, four same-sheet slots plus four other-sheet slots (#180).
 $SIM --frames 1 --record --out "$OUT/trace" --arm bvh8:4 bvh8:8 bvh8:16 grid-hash hash-s1:4 hash-s1:8 \
-    hash-s2:4 hash-s2:8 meshlet:4 meshlet:8 >/dev/null
+    hash-s2:4 hash-s2:8 meshlet:4 meshlet:8 meshlet-spatial:4 meshlet-spatial:8 \
+    split-hash-s1:4 split-hash-s2:4 split-meshlet:4 >/dev/null
 for f in "$OUT"/trace/*.npz; do $PY "$HERE/score.py" "$f" > "${f%.npz}.csv"; done
 $PY "$HERE/trace.py" "$OUT/trace" bvh8k4 6 | tee "$OUT/trace/split.txt"
 $PY "$HERE/verify.py" "$OUT/trace/bvh8k4.npz" > "$OUT/trace/verify_bvh8k4.txt"
+$PY "$HERE/reuse.py" "$OUT/trace/bvh8k4.npz" | tee "$OUT/trace/reuse.txt"
 
-# 2. Closed loop, three frames, three repeats per detector.
-for r in 0 1 2; do
-    $SIM --frames 3 --tag "r$r" --out "$OUT/loop" --arm bvh8:4 bvh8:8 bvh8:16 grid-hash hash-s1:4 hash-s1:8 \
-        hash-s2:4 hash-s2:8 meshlet:4 meshlet:8 meshlet-high:4 meshlet-high:8 none >/dev/null
-    $SIM --frames 3 --tag "r$r" --out "$OUT/loop" --arm newton --rows 512 >/dev/null
+# 2. Closed loop, three frames: three repeats per detector, nine for STNC-Hash (it varies from run to run).
+HASH="hash-s1:4 hash-s1:8 hash-s2:4 hash-s2:8 split-hash-s1:4 split-hash-s2:4"
+for r in 0 1 2 3 4 5 6 7 8; do
+    if [ "$r" -lt 3 ]; then
+        $SIM --frames 3 --tag "r$r" --out "$OUT/loop" --arm bvh8:4 bvh8:8 bvh8:16 grid-hash $HASH \
+            meshlet:4 meshlet:8 meshlet-high:4 meshlet-high:8 meshlet-spatial:4 meshlet-spatial:8 \
+            split-meshlet:4 split-meshlet-high:4 none >/dev/null
+        $SIM --frames 3 --tag "r$r" --out "$OUT/loop" --arm newton --rows 512 >/dev/null
+    else
+        $SIM --frames 3 --tag "r$r" --out "$OUT/loop" --arm $HASH >/dev/null
+    fi
 done
 $SIM --frames 3 --out "$OUT/rows128" --arm newton >/dev/null  # why the reference uses 512 rows
 

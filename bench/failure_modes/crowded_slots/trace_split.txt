@@ -5,9 +5,14 @@ bvh8k4: search 6 -> 7: 1401 VT and 4473 EE sign changes between the sheets; 1401
   bvh8k4           VT queries listing the other sheet    0/1401, EE owners    5/2145
   bvh8k8           VT queries listing the other sheet 1401/1401, EE owners 2134/2145
   grid-hash        VT queries listing the other sheet    0/1401, EE owners    5/2145
-  hash-s1k4        VT queries listing the other sheet    0/1401, EE owners    5/2145
-  hash-s1k8        VT queries listing the other sheet 1401/1401, EE owners 2135/2145
-  hash-s2k4        VT queries listing the other sheet   45/1401, EE owners    9/2145
-  hash-s2k8        VT queries listing the other sheet 1393/1401, EE owners 2134/2145
+  hash-s1k4        VT queries listing the other sheet    3/1401, EE owners    5/2145
+  hash-s1k8        VT queries listing the other sheet 1401/1401, EE owners 2137/2145
+  hash-s2k4        VT queries listing the other sheet   33/1401, EE owners    5/2145
+  hash-s2k8        VT queries listing the other sheet 1377/1401, EE owners 2133/2145
+  meshlet-spatialk4 VT queries listing the other sheet    0/1401, EE owners    5/2145
+  meshlet-spatialk8 VT queries listing the other sheet 1401/1401, EE owners 2134/2145
   meshletk4        VT queries listing the other sheet    0/1401, EE owners    0/2145
   meshletk8        VT queries listing the other sheet    0/1401, EE owners    0/2145
+  split-hash-s1k4  VT queries listing the other sheet 1401/1401, EE owners 2145/2145
+  split-hash-s2k4  VT queries listing the other sheet 1401/1401, EE owners 2145/2145
+  split-meshletk4  VT queries listing the other sheet 1401/1401, EE owners 2145/2145

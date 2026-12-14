@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
-# Builds a copy of the Metal C library whose fcd_create also reads the slot count from the
-# environment, so one Python process can compare K = 4, 8 and 16 on the same positions.
-#   FCDK_ST_TOPK   st-knn and meshlet-knn slots (4 or 8; CollisionConfig.stTopK)
-#   FCDK_BVH_TOPK  bvh8 slots (4...16; CollisionConfig.bvhTopK)
-# The copy lives in .build/crowded-slots; tracked sources, kernels and the public header are unchanged.
+# Builds a copy of the Metal C library whose fcd_create also reads these settings from the
+# environment, so one Python process can compare them on the same positions:
+#   FCDK_ST_TOPK           st-knn and meshlet-knn slots (4 or 8; CollisionConfig.stTopK)
+#   FCDK_BVH_TOPK          bvh8 slots (4...16; CollisionConfig.bvhTopK)
+#   FCDK_MESHLET_SPATIAL   1 = opt-in Meshlet direct edge discovery (CollisionConfig.meshletSpatialDiscovery,
+#                          #233/#241; implies high recall)
+#   FCDK_BODY_FILTER       1 = same-body pairs only, 2 = cross-body pairs only (CollisionConfig.bodyFilter,
+#                          #180; st-knn and meshlet-knn only), with
+#   FCDK_BODY_SPLIT        vertices [0, n) are body 0 and the rest body 1
+# The public C header exposes none of these on Metal. The copy lives in .build/crowded-slots;
+# tracked sources, kernels and the public header are unchanged.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 PKG="$ROOT/.build/crowded-slots"
@@ -16,13 +22,24 @@ import sys
 path = sys.argv[1]
 src = open(path).read()
 anchor = "        cfg.meshletHighRecall = c.meshlet_high_recall != 0\n    }\n"
-assert src.count(anchor) == 1, "FastCollisionC.swift changed; update build_k.sh"
+create = "    guard let engine = try? FastCollisionEngine(device: device, mesh: mesh, config: cfg) else {\n"
+for a in (anchor, create):
+    assert src.count(a) == 1, "FastCollisionC.swift changed; update build_k.sh"
 extra = (
     '    let env = ProcessInfo.processInfo.environment\n'
     '    if let k = env["FCDK_ST_TOPK"].flatMap(Int.init) { cfg.stTopK = k }\n'
     '    if let k = env["FCDK_BVH_TOPK"].flatMap(Int.init) { cfg.bvhTopK = k }\n'
+    '    if env["FCDK_MESHLET_SPATIAL"] == "1" { cfg.meshletSpatialDiscovery = true }\n'
+    '    var fcdkBodyIds: [UInt32]? = nil\n'
+    '    if let f = env["FCDK_BODY_FILTER"].flatMap(Int32.init), let filter = CollisionBodyFilter(rawValue: f),\n'
+    '       let split = env["FCDK_BODY_SPLIT"].flatMap(Int.init) {\n'
+    '        cfg.bodyFilter = filter\n'
+    '        fcdkBodyIds = (0..<Int(vertexCount)).map { $0 < split ? 0 : 1 }\n'
+    '    }\n'
 )
-open(path, "w").write(src.replace(anchor, anchor + extra))
+src = src.replace(anchor, anchor + extra)
+src = src.replace(create, create.replace("config: cfg)", "config: cfg, bodyIds: fcdkBodyIds)"))
+open(path, "w").write(src)
 PY
 swift build -c release --package-path "$PKG" --product FastCollisionC >&2
 echo "$PKG/.build/release/libFastCollisionC.dylib"

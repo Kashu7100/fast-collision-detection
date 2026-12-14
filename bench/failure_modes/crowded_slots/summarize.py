@@ -44,7 +44,7 @@ def main():
               f"{r['searches']} searches ({r['worst']} frame-end crossings, {r['swept_vt']} swept).")
 
     print("\n## First divergence, searches 3 to 8 (positions identical in every arm through search 6)\n")
-    for a in ("bvh8k4", "bvh8k8", "hash-s1k4", "meshletk4"):
+    for a in ("bvh8k4", "bvh8k8", "hash-s1k4", "meshletk4", "meshletk8"):
         p = out / f"trace/{a}.csv"
         if not p.exists():
             continue
@@ -73,6 +73,9 @@ def main():
                 w.writerow({"detector": p.stem, **row})
     if (out / "trace/split.txt").exists():
         (here / "trace_split.txt").write_text((out / "trace/split.txt").read_text())
+    if (out / "trace/reuse.txt").exists():
+        print("## Meshlet at K=8: replayed positions\n")
+        print((out / "trace/reuse.txt").read_text())
 
     print("## Starting height (exact BVH8)\n")
     print("| Start (mm) | Height of B above A at the last search before they meet (mm) | K=4 | K=8 |")
