@@ -93,6 +93,14 @@ run fails validation.
 - The M3 group contains three consecutive Metal runs at the pinned revision
   using `bash scripts/score.sh --json` on AC power with low-power mode off.
   Orca desktop was open. The benchmark process check passed before each run.
+- The Tesla T4 group is an independent three-run replication from the
+  pinned revision (`git archive` of `85b612a9297ec6c8bf7c4688f48cd4074d34f036`),
+  built with `scripts/build_cuda.sh` (architecture from `nvidia-smi`, `sm_75`)
+  and run with `fcd-bench-cuda --device-only --json`. The host was a rented
+  single-T4 Linux container (Ubuntu 22.04, driver 580.178.04, CUDA 12.4.1,
+  GCC 11.4) at the default 70 W limit. The runs were consecutive, and the GPU
+  was idle with no other compute process before each one. No porting fixes
+  were needed. The paper's T4 reference column comes from an earlier revision.
 - The BVH8 mode called `exact` performs a full traversal at every step.
   The displayed 100.0% hides small disagreements with the CPU reference.
   On 32K Two-Layer Shear, for example, the first M5 run has 99.9856% critical

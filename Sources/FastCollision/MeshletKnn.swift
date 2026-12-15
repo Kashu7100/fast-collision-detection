@@ -1,6 +1,5 @@
 import Foundation
 import Metal
-import simd
 import FastCollisionCore
 
 /// Fixed parameters for meshlet-knn (kept in sync with MeshletKnn.metal).
@@ -299,39 +298,10 @@ final class MeshletKnn {
         params.reuseVtTg = UInt32(max(1, (totalQ + MeshletConfig.reuseVtTgSize - 1) / MeshletConfig.reuseVtTgSize))
         params.vtTg = UInt32(max(1, (clusterCount + MeshletConfig.vtSimdGroupsPerTg - 1) / MeshletConfig.vtSimdGroupsPerTg))
         params.eeTg = UInt32(max(1, (e + MeshletConfig.eeTgSize - 1) / MeshletConfig.eeTgSize))
-        var anchorRv: UInt32 = 0
-        if v > 0, let r2o = view.reord_to_orig_v {
-            let bestOrig = UInt32(Self.centralVertex(mesh.restPositions, count: v))
-            for rv in 0..<v where r2o[rv] == bestOrig {
-                anchorRv = UInt32(rv)
-                break
-            }
-        }
-        params.anchorRv = anchorRv
+        params.anchorRv = view.anchor_rv
         params.checkRelativeMotion = direct ? 1 : 0
 
         reset()
-    }
-
-    /// The vertex nearest the centre of the rest-pose bounds (lowest index on ties). Its current position
-    /// anchors the FP16 box frame far from the world origin (#79), keeping box coordinates small.
-    private static func centralVertex(_ restPos: [Float], count v: Int) -> Int {
-        guard v > 0 else { return 0 }
-        var lo = SIMD3<Float>(restPos[0], restPos[1], restPos[2])
-        var hi = lo
-        for i in 1..<v {
-            let p = SIMD3<Float>(restPos[i * 3], restPos[i * 3 + 1], restPos[i * 3 + 2])
-            lo = simd_min(lo, p)
-            hi = simd_max(hi, p)
-        }
-        let centre = (lo + hi) * 0.5
-        var best = 0, bestD = Float.greatestFiniteMagnitude
-        for i in 0..<v {
-            let p = SIMD3<Float>(restPos[i * 3], restPos[i * 3 + 1], restPos[i * 3 + 2])
-            let o = p - centre, d = o.x * o.x + o.y * o.y + o.z * o.z
-            if d < bestD { bestD = d; best = i }
-        }
-        return best
     }
 
     func reset() {
