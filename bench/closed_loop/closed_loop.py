@@ -3,7 +3,7 @@
 
 Newton's VBD cloth solver runs unmodified; only its contact list changes. Each detection is answered by one of
 our backends, or by Newton's own BVH, so a missed contact feeds back into the physics. Penetrations are counted
-by a separate float64 edge-triangle test that shares no code with any detector. See README.md.
+by a separate float64 edge-triangle test with exact confirmation of positive hits. See README.md.
 
     bash scripts/build.sh                  # or scripts/build_cuda.sh on NVIDIA
     pip install newton==1.8.0 warp-lang==1.20.0 numpy
@@ -186,6 +186,7 @@ def count_crossings(
     edges: wp.array2d[wp.int32],
     tris: wp.array2d[wp.int32],
     total: wp.array[wp.int32],
+    hits: wp.array2d[wp.vec3],
 ):
     e = wp.tid()
     i, j = edges[e, 2], edges[e, 3]
@@ -204,7 +205,13 @@ def count_crossings(
             continue
         u, v, w = orient(P, R, A, B), orient(P, R, B, C), orient(P, R, C, A)
         if (u > zero and v > zero and w > zero) or (u < zero and v < zero and w < zero):
-            wp.atomic_add(total, 0, 1)
+            k = wp.atomic_add(total, 0, 1)
+            if k < hits.shape[0]:
+                hits[k, 0] = p
+                hits[k, 1] = r
+                hits[k, 2] = q[a]
+                hits[k, 3] = q[b]
+                hits[k, 4] = q[c]
 
 
 @wp.kernel
@@ -215,6 +222,28 @@ def tri_bounds(q: wp.array[wp.vec3], tris: wp.array2d[wp.int32], lo: wp.array[wp
     hi[t] = wp.max(wp.max(a, b), c)
 
 
+def _orient_int(a, b, c, d):
+    x, y, z = ([v[i] - a[i] for i in range(3)] for v in (b, c, d))
+    return (
+        (x[1] * y[2] - x[2] * y[1]) * z[0]
+        + (x[2] * y[0] - x[0] * y[2]) * z[1]
+        + (x[0] * y[1] - x[1] * y[0]) * z[2]
+    )
+
+
+def _strict_crossing(points):
+    """Repeat the five sign tests exactly for a hit reported by the float64 kernel."""
+    # All binary float denominators are powers of two. Scaling by the largest
+    # gives integer coordinates without rounding or a scene-dependent epsilon.
+    ratios = [[float(t).as_integer_ratio() for t in row] for row in points]
+    scale = max(d for row in ratios for _, d in row)
+    p, r, a, b, c = [[n * (scale // d) for n, d in row] for row in ratios]
+    if _orient_int(a, b, c, p) * _orient_int(a, b, c, r) >= 0:
+        return False
+    u, v, w = _orient_int(p, r, a, b), _orient_int(p, r, b, c), _orient_int(p, r, c, a)
+    return min(u, v, w) > 0 or max(u, v, w) < 0
+
+
 class PenetrationCounter:
     """Counts edges that pass through a triangle they share no vertex with."""
 
@@ -222,6 +251,7 @@ class PenetrationCounter:
         self.m = model
         self.lo, self.hi = (wp.zeros(model.tri_count, dtype=wp.vec3, device=model.device) for _ in range(2))
         self.total = wp.zeros(1, dtype=wp.int32, device=model.device)
+        self.hits = wp.empty((32, 5), dtype=wp.vec3, device=model.device)
         self.bvh = None
 
     def __call__(self, q):
@@ -231,10 +261,17 @@ class PenetrationCounter:
             self.bvh = wp.Bvh(self.lo, self.hi)
         else:
             self.bvh.rebuild()
-        self.total.zero_()
-        wp.launch(count_crossings, dim=m.edge_count, inputs=[self.bvh.id, q, m.edge_indices, m.tri_indices],
-                  outputs=[self.total], device=m.device)  # fmt: skip
-        return int(self.total.numpy()[0])
+        # Retry with the observed count if the first pass ran out of space.
+        while True:
+            self.total.zero_()
+            wp.launch(count_crossings, dim=m.edge_count, inputs=[self.bvh.id, q, m.edge_indices, m.tri_indices],
+                      outputs=[self.total, self.hits], device=m.device)  # fmt: skip
+            count = int(self.total.numpy()[0])
+            if count == 0:
+                return 0
+            if count <= self.hits.shape[0]:
+                return sum(_strict_crossing(hit) for hit in self.hits[:count].numpy())
+            self.hits = wp.empty((count, 5), dtype=wp.vec3, device=m.device)
 
 
 # ----------------------------------------------------------------------- scenes
