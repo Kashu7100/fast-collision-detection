@@ -32,6 +32,14 @@ This count gives no tie or temporal credit, its denominator can exceed $K$ per q
 Both \STNCHash{} and exact BVH8 at $K=4$ nevertheless finish 5/5 runs without crossings ($8.76$ vs.\ $9.32$\,ms/frame for the whole substep loop), in a slow, frictionless pull with peak vertex motion of about $0.08r$ per substep.
 Window recall is therefore a detector-side diagnostic: whether a solver crosses depends on refresh timing relative to closing speed and on which pairs occupy the $K$ slots, which only closed-loop counts (Section~\ref{sec:closed-loop}) measure.
 
+\paragraph{Distinguishing late discovery from slot saturation.}
+Two prescribed Warp controls isolate these failure modes (Appendix~\ref{sec:warp-width}).
+For two closing triangles, doubling $K$ from four to eight leaves all 15 critical pairs missing at the last sample before crossing with default \STNCMeshlet{}.
+Refreshing every step recovers all 15 at $K=4$.
+Conversely, on a static patch with four closer same-sheet faces, refreshing every step still omits the opposing face at $K=4$.
+All tested configurations return it at $K=8$.
+The first case calls for earlier discovery and the second for more slots or a different ranking policy.
+
 \paragraph{Boundary queries.}
 The closed solid boundaries in Section~\ref{sec:rigid-deformable} retain triangle adjacency. The experiments establish neither interior coverage nor solver stability.
 With a global budget, same-body candidates can occupy all $K$ slots even with exact search.

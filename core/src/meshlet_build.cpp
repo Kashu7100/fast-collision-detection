@@ -27,6 +27,7 @@ struct FcdCoreMeshletData {
     uint32_t virtSampleCount = 0u;
     uint32_t totalQueryCount = 0u;
     uint32_t highRecall = 0u;
+    uint32_t anchorRv = 0u;
 
     std::vector<uint32_t> reordToOrigV;
     std::vector<uint32_t> meshletReordVerts;
@@ -62,6 +63,26 @@ static constexpr uint32_t MS_LOCAL_BIT             = 0x80000000u;
 
 static inline const uint32_t* vecDataOrNull(const std::vector<uint32_t>& v) {
     return v.empty() ? nullptr : v.data();
+}
+
+// The vertex nearest the centre of the rest-pose bounds (lowest index on ties). Its current position
+// anchors the FP16 box frame far from the world origin (#79), keeping box coordinates small.
+static uint32_t centralVertex(const std::vector<Vec3f>& restP) {
+    if (restP.empty()) return 0u;
+    Vec3f lo = restP[0], hi = restP[0];
+    for (const Vec3f& p : restP) {
+        lo = { std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z) };
+        hi = { std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z) };
+    }
+    const Vec3f centre{ (lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f, (lo.z + hi.z) * 0.5f };
+    uint32_t best = 0u;
+    float bestD = std::numeric_limits<float>::max();
+    for (uint32_t i = 0u; i < static_cast<uint32_t>(restP.size()); ++i) {
+        const float dx = restP[i].x - centre.x, dy = restP[i].y - centre.y, dz = restP[i].z - centre.z;
+        const float d = dx * dx + dy * dy + dz * dz;
+        if (d < bestD) { bestD = d; best = i; }
+    }
+    return best;
 }
 
 static int bvh8LevelsFor(uint32_t count) {
@@ -428,6 +449,10 @@ FcdCoreMeshletData* fcd_core_meshlet_build(
             appendClusters(clusterSpans, baseStart, n, maxClusterDiag,
                            [&](uint32_t k) { return restP[reordToOrigV[baseStart + k]]; },
                            [](uint32_t) { return 0u; });
+        }
+        if (v > 0u) {
+            const uint32_t anchor = origToReordV[centralVertex(restP)];
+            out->anchorRv = (anchor < v) ? anchor : 0u;
         }
 
         auto& reordVertAdj8 = out->reordVertAdj8;
@@ -875,6 +900,7 @@ FcdCoreMeshletView fcd_core_meshlet_view(const FcdCoreMeshletData* data) {
     view.virt_sample_count        = data->virtSampleCount;
     view.total_query_count        = data->totalQueryCount;
     view.high_recall              = data->highRecall;
+    view.anchor_rv                = data->anchorRv;
     view.reord_to_orig_v          = vecDataOrNull(data->reordToOrigV);
     view.meshlet_reord_verts      = vecDataOrNull(data->meshletReordVerts);
     view.meshlet_face_count       = vecDataOrNull(data->meshletFaceCount);
