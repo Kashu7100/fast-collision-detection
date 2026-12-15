@@ -57,8 +57,32 @@ outside the Top-$K$ throughout the preceding steps.
 Two motion scales therefore matter. Normal approach spends the
 distance margin at a rate set by $\mu/r$. Tangential sliding can
 change the nearest feature even at constant separation, on the scale
-of $\mu/h$ for a typical edge length $h$. We next ask when adjacency
-alone can recover those changes within one update.
+of $\mu/h$ for a typical edge length $h$.
+
+\paragraph{Turnover and delay by regime.}
+The two scales act on different factors of Eq.~\eqref{eq:littles}.
+Normal approach of disjoint sheets across empty space mainly costs
+delay. Adjacency cannot propose a sheet that no nearby query has
+cached, so the first targets on an arriving sheet wait for $\Omega_t$.
+Let $t$ be the first substep of a run with $d_t<r/2$. By
+Eq.~\eqref{eq:slack}, the preceding $\lfloor r/(4\mu)\rfloor$
+substeps, where they exist, have $d<r$, and those within the run lie
+in $[r/2,r)$. If the run covers them and $s\le\lfloor
+r/(4\mu)\rfloor$, an eligible query receives a scheduled probe inside
+this interval; the CFL gate requests an earlier one when fast motion
+shrinks it. A probe that proposes the target ends the run's missed
+prefix before the pair turns critical, so this regime costs Top-$K$
+recall rather than critical recall. Tangential sliding instead raises
+$\beta$ at constant separation, since each change of nearest feature
+starts a run. The entering target may be a wing or face neighbor of a
+cached target, a target cached by an adjacent query, or a reverse
+hint. Then $F_t$, $N_Q$ or $R_{t-1}$ can propose it on the substep it
+enters $T_t^*(q)$. Such a run has $\tau_i=0$; it counts in $\beta$ but
+adds nothing to $\sum_i\tau_i$, whatever the stride. Accordingly, at
+fixed $s=2$, replacing four rotating probes with three wing expansions
+cuts misses on EE targets aged one to three substeps by $74\%$
+(Table~\ref{tab:wing_ablation}). We next ask when adjacency alone can
+recover entering targets within one update.
 
 \begin{lemma}[Wing Lemma for triangulated sheets]
 \label{lem:wing}
@@ -98,11 +122,48 @@ and supplies the last member after $K-1$ expansions.
 \paragraph{Kernel scope.}
 The standard $K=4$ \STNCHash{} EE frontier takes at most three
 expansions, capped by the number of entries at its start. It can stop
-short of the corollary's budget. It evaluates larger canonical IDs
+short of the corollary's budget. Each expansion takes the closest
+unexpanded entry of the current list, so a wing proposed by one
+expansion can seed the next. It evaluates larger canonical IDs
 directly and routes smaller ones through reverse hints for a later
 step. Incident and local exclusions can also cut a path.
 On folded or nonconvex sheets, separate components of a distance
 sublevel set may each need a seed.
+
+\STNCMeshlet{} has no best-first loop. Its cluster hierarchy, searched
+every $s=6$ substeps or on a CFL trigger, discovers VT targets, and EE
+candidates derive from them. Between discoveries, an EE query rechecks
+its own entries and pending reverse hints, tests the three edges of
+every triangle cached by its endpoints and, on long edges, by interior
+samples, and pulls entries cached by adjacent query edges. It then
+tests the wings of a snapshot of its closest entry and one rotating
+entry, or of all entries on sampled edges, without expanding the wings
+it finds. The default preset runs this round only when the closest
+cached edge lies within about $0.85r$ or the edge is sampled. The
+\code{high} preset adds reverse hints on every substep and rotates
+over eight adjacent query edges; the opt-in spatial preset instead
+discovers edges directly in a two-level edge hierarchy. Discovery
+substeps apply the same incidence rule and single wing round to the
+fresh VT lists, with a 2-ring fallback while slots remain open. VT
+reuse takes the leading targets of neighboring vertices and checks the
+nearby faces listed in \code{faceAdj4} (edge-adjacent first, then
+two-hop) of each surviving cached triangle once.
+
+These rules avoid chains of dependent wing loads but do not meet the
+corollary's conditions. Wing reach grows by at most one hop per
+substep from the inspected seeds, so a target several hops from them
+waits several substeps unless incidence or an adjacent query supplies
+it, which can raise $\tau_i$ under sliding. Zero-hop incidence
+suffices for a target edge that bounds a triangle already cached by an
+endpoint or sample, as when an opposing sheet occupies an inspected VT
+slot. It loses the corollary's reach when structural faces of the
+query's own sheet fill those slots, or when an edge--edge approach is
+closest away from the vertex projections, so that no inspected
+triangle contains the target edge. Consistent with this, default
+\STNCMeshlet{} recovers $57.2\%$ of the nonstructural EE Top-4 slots
+on \emph{12K Irregular Sleeve}, against $64.8\%$ for \STNCHash{}
+\code{fast, s=6} and $77.6\%$ at \code{s=2}
+(Section~\ref{sec:ablation}, Figure~\ref{fig:contact-audit}).
 
 \begin{figure*}[t]
   \centering
