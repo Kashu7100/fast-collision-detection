@@ -1,0 +1,53 @@
+k,scene,backend,invalid,vt_crit,ee_crit,vt_topk,ee_topk,bloat,vt_crit_1step,ee_crit_1step,vt_topk_1step,ee_topk_1step
+4,8K Two-Layer Shear,meshlet-warp-spatial,0,1.0,1.0,1.0,1.0,0.33915857635334035,1.0,1.0,1.0,1.0
+4,8K Two-Layer Shear,warp-bvh8,0,1.0,1.0,1.0,1.0,0.33915857635334035,1.0,1.0,1.0,1.0
+4,8K Folding Impact,meshlet-warp-spatial,0,1.0,1.0,1.0,1.0,0.4252988953996815,1.0,1.0,1.0,1.0
+4,8K Folding Impact,warp-bvh8,0,1.0,1.0,1.0,1.0,0.4252988953996815,1.0,1.0,1.0,1.0
+4,8K Single-Layer Fold,meshlet-warp-spatial,0,1.0,1.0,1.0,1.0,0.41618642840691855,1.0,1.0,1.0,1.0
+4,8K Single-Layer Fold,warp-bvh8,0,1.0,1.0,1.0,1.0,0.41618642840691855,1.0,1.0,1.0,1.0
+4,8K Rotated Crossing,meshlet-warp-spatial,0,1.0,1.0,1.0,1.0,0.3720300827966865,1.0,1.0,1.0,1.0
+4,8K Rotated Crossing,warp-bvh8,0,1.0,0.9999350185197219,1.0,0.9999698985581409,0.3720300827966865,1.0,0.9999350185197219,1.0,0.9999698985581409
+4,32K Two-Layer Shear,meshlet-warp-spatial,0,1.0,1.0,1.0,1.0,0.21188729112705726,1.0,1.0,1.0,1.0
+4,32K Two-Layer Shear,warp-bvh8,0,1.0,1.0,1.0,1.0,0.21188729112705726,1.0,1.0,1.0,1.0
+4,32K Single-Layer Fold,meshlet-warp-spatial,0,1.0,1.0,1.0,1.0,0.070368810379373,1.0,1.0,1.0,1.0
+4,32K Single-Layer Fold,warp-bvh8,0,1.0,1.0,1.0,1.0,0.070368810379373,1.0,1.0,1.0,1.0
+4,8K Tight Twist,meshlet-warp-spatial,0,1.0,1.0,1.0,1.0,0.16054764835301732,1.0,1.0,1.0,1.0
+4,8K Tight Twist,warp-bvh8,0,1.0,1.0,1.0,1.0,0.16054764835301732,1.0,1.0,1.0,1.0
+4,8K Fast Flick,meshlet-warp-spatial,0,1.0,1.0,1.0,1.0,0.08762148647013751,1.0,1.0,1.0,1.0
+4,8K Fast Flick,warp-bvh8,0,1.0,1.0,1.0,1.0,0.08762148647013751,1.0,1.0,1.0,1.0
+4,Coarse X-Crossing,meshlet-warp-spatial,0,1.0,1.0,1.0,1.0,0.6844516013671899,1.0,1.0,1.0,1.0
+4,Coarse X-Crossing,warp-bvh8,0,1.0,1.0,1.0,1.0,0.6844516013671899,1.0,1.0,1.0,1.0
+4,10K Unstructured Fold,meshlet-warp-spatial,0,1.0,1.0,1.0,1.0,0.28641490284352394,1.0,1.0,1.0,1.0
+4,10K Unstructured Fold,warp-bvh8,0,1.0,1.0,1.0,1.0,0.28641490284352394,1.0,1.0,1.0,1.0
+4,12K Irregular Sleeve,meshlet-warp-spatial,0,1.0,1.0,1.0,1.0,0.0958682767665035,1.0,1.0,1.0,1.0
+4,12K Irregular Sleeve,warp-bvh8,0,1.0,1.0,1.0,1.0,0.0958682767665035,1.0,1.0,1.0,1.0
+4,Coarse-on-Fine Contact,meshlet-warp-spatial,0,1.0,1.0,1.0,1.0,0.5494170709203944,1.0,1.0,1.0,1.0
+4,Coarse-on-Fine Contact,warp-bvh8,0,1.0,1.0,1.0,1.0,0.5494170709203944,1.0,1.0,1.0,1.0
+4,8K Approaching Impact,meshlet-warp-spatial,0,1.0,1.0,1.0,1.0,0.2597087202798051,1.0,1.0,1.0,1.0
+4,8K Approaching Impact,warp-bvh8,0,1.0,1.0,1.0,1.0,0.2597087202798051,1.0,1.0,1.0,1.0
+8,8K Two-Layer Shear,meshlet-warp-spatial,0,1.0,1.0,1.0,1.0,0.6358138917575515,1.0,1.0,1.0,1.0
+8,8K Two-Layer Shear,warp-bvh8,0,1.0,1.0,1.0,1.0,0.6358138917575515,1.0,1.0,1.0,1.0
+8,8K Folding Impact,meshlet-warp-spatial,0,1.0,1.0,1.0,1.0,0.7741519888018502,1.0,1.0,1.0,1.0
+8,8K Folding Impact,warp-bvh8,0,1.0,1.0,1.0,1.0,0.7741519888018502,1.0,1.0,1.0,1.0
+8,8K Single-Layer Fold,meshlet-warp-spatial,0,1.0,1.0,1.0,1.0,0.7019113548420188,1.0,1.0,1.0,1.0
+8,8K Single-Layer Fold,warp-bvh8,0,1.0,1.0,1.0,1.0,0.7019113548420188,1.0,1.0,1.0,1.0
+8,8K Rotated Crossing,meshlet-warp-spatial,0,1.0,1.0,1.0,1.0,0.6844861809447008,1.0,1.0,1.0,1.0
+8,8K Rotated Crossing,warp-bvh8,0,1.0,1.0,1.0,1.0,0.6844861809447008,1.0,1.0,1.0,1.0
+8,32K Two-Layer Shear,meshlet-warp-spatial,0,1.0,1.0,1.0,1.0,0.34241357399451916,1.0,1.0,1.0,1.0
+8,32K Two-Layer Shear,warp-bvh8,0,1.0,1.0,1.0,1.0,0.34241357399451916,1.0,1.0,1.0,1.0
+8,32K Single-Layer Fold,meshlet-warp-spatial,0,1.0,1.0,1.0,1.0,0.14064187039573184,1.0,1.0,1.0,1.0
+8,32K Single-Layer Fold,warp-bvh8,0,1.0,1.0,1.0,1.0,0.14064187039573184,1.0,1.0,1.0,1.0
+8,8K Tight Twist,meshlet-warp-spatial,0,1.0,1.0,1.0,1.0,0.3142517209952767,1.0,1.0,1.0,1.0
+8,8K Tight Twist,warp-bvh8,0,1.0,1.0,1.0,1.0,0.3142517209952767,1.0,1.0,1.0,1.0
+8,8K Fast Flick,meshlet-warp-spatial,0,1.0,1.0,1.0,1.0,0.161072912045812,1.0,1.0,1.0,1.0
+8,8K Fast Flick,warp-bvh8,0,1.0,1.0,1.0,1.0,0.161072912045812,1.0,1.0,1.0,1.0
+8,Coarse X-Crossing,meshlet-warp-spatial,0,1.0,1.0,1.0,1.0,0.947215098035755,1.0,1.0,1.0,1.0
+8,Coarse X-Crossing,warp-bvh8,0,1.0,1.0,1.0,1.0,0.947215098035755,1.0,1.0,1.0,1.0
+8,10K Unstructured Fold,meshlet-warp-spatial,0,1.0,1.0,1.0,1.0,0.513957296001384,1.0,1.0,1.0,1.0
+8,10K Unstructured Fold,warp-bvh8,0,1.0,1.0,1.0,1.0,0.513957296001384,1.0,1.0,1.0,1.0
+8,12K Irregular Sleeve,meshlet-warp-spatial,0,1.0,1.0,1.0,1.0,0.1860037613472808,1.0,1.0,1.0,1.0
+8,12K Irregular Sleeve,warp-bvh8,0,1.0,1.0,1.0,1.0,0.1860037613472808,1.0,1.0,1.0,1.0
+8,Coarse-on-Fine Contact,meshlet-warp-spatial,0,1.0,1.0,1.0,1.0,0.7612012301424876,1.0,1.0,1.0,1.0
+8,Coarse-on-Fine Contact,warp-bvh8,0,1.0,1.0,1.0,1.0,0.7612012301424876,1.0,1.0,1.0,1.0
+8,8K Approaching Impact,meshlet-warp-spatial,0,1.0,1.0,1.0,1.0,0.5157029237926598,1.0,1.0,1.0,1.0
+8,8K Approaching Impact,warp-bvh8,0,1.0,1.0,1.0,1.0,0.5157029237926598,1.0,1.0,1.0,1.0

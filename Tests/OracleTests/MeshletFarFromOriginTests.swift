@@ -9,6 +9,15 @@ import FastCollision
 /// in both modes on Metal and CUDA.
 final class MeshletFarFromOriginTests: XCTestCase {
     func testFoldedClothMatchesOracleAndKeepsDiscoveryCostFarFromOrigin() throws {
+        try runFoldedCloth(topK: 4)
+    }
+
+    /// The Top-8 cache (`stTopK: 8`) compiles its own `ms_query_vt`, which must use the same box frame.
+    func testFoldedClothTop8MatchesOracleAndKeepsDiscoveryCostFarFromOrigin() throws {
+        try runFoldedCloth(topK: 8)
+    }
+
+    private func runFoldedCloth(topK: Int) throws {
         guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("Requires a Metal device") }
         // A 96x96 cloth folded back onto itself 3 mm apart, translated along x, y and z.
         let n = 96, size: Float = 0.6, bend: Float = 0.0015, radius: Float = 0.0075
@@ -44,15 +53,15 @@ final class MeshletFarFromOriginTests: XCTestCase {
         var cases = try [Float(0), 64, 512, 16_384, 70_000].map { offset -> Case in
             let mesh = CollisionMesh(restPositions: rest.map { $0 + offset }, faces: faces)
             let engine = try FastCollisionEngine(device: device, mesh: mesh,
-                                                 config: CollisionConfig(backend: .meshletKnn, queryRadius: radius))
+                                                 config: CollisionConfig(backend: .meshletKnn, queryRadius: radius, stTopK: topK))
             return Case(offset: offset, mesh: mesh, frame: folded.map { $0 + offset }, engine: engine)
         }
 
         // Grade a 3-step window against the oracle on the same translated input: far out, FP32 positions
         // themselves snap to a coarse grid, so the origin run is not the reference there.
-        var recalls = [(vtTop4: Double, vtCrit: Double, eeCrit: Double)]()
+        var recalls = [(vtTopK: Double, vtCrit: Double, eeCrit: Double)]()
         for c in cases {
-            let oracle = ExactCpuOracle.evaluate(mesh: c.mesh, pos: c.frame, queryRadius: radius)
+            let oracle = ExactCpuOracle.evaluate(mesh: c.mesh, pos: c.frame, queryRadius: radius, topK: topK)
             var vt = Set<UInt64>(), ee = Set<UInt64>()
             c.engine.reset()
             for _ in 0..<3 {
@@ -88,13 +97,13 @@ final class MeshletFarFromOriginTests: XCTestCase {
         let base = try XCTUnwrap(cases[0].times.min())
         for (k, c) in cases.enumerated() {
             let ms = try XCTUnwrap(c.times.min())
-            let label = String(format: "+%.0f m: %.3f ms (%.2fx), VT Top-4 %.2f%%, VT crit %.2f%%, EE crit %.2f%%",
-                               c.offset, ms, ms / base, recalls[k].vtTop4, recalls[k].vtCrit, recalls[k].eeCrit)
+            let label = String(format: "Top-%d, +%.0f m: %.3f ms (%.2fx), VT Top-%d %.2f%%, VT crit %.2f%%, EE crit %.2f%%",
+                               topK, c.offset, ms, ms / base, topK, recalls[k].vtTopK, recalls[k].vtCrit, recalls[k].eeCrit)
             print(label)
             // Loose enough for CI's virtualised GPUs; without the fix it is 14x or more past +64 m.
             // scripts/test_meshlet_far_origin.cpp holds 1.5x on the full-size case.
             XCTAssertLessThanOrEqual(ms, 4 * base, label)
-            XCTAssertGreaterThanOrEqual(recalls[k].vtTop4, recalls[0].vtTop4 - 0.01, label)
+            XCTAssertGreaterThanOrEqual(recalls[k].vtTopK, recalls[0].vtTopK - 0.01, label)
             XCTAssertGreaterThanOrEqual(recalls[k].vtCrit, recalls[0].vtCrit - 0.01, label)
             // EE is held with a margin only while FP32 still separates the layers (at 70 km its 7.8 mm grid
             // merges them): FP32 rounding reorders many exact ties far out.
