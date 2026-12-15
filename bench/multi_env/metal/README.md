@@ -120,7 +120,9 @@ World-count columns use min(worlds, 8) queues. Each side is its results.csv (med
   (STNC-Meshlet 16–17%, ST-kNN 12–14%, BVH8 5–9%, grid 3%): 50–547 MiB at 256 worlds.
   Buffers the selected backend never binds hold 23–67%; that is the Metal side of what #155 did
   for CUDA. Both together would take STNC-Meshlet at 8,192 vertices from 12.89 to 3.30 MiB per
-  world. Since `fff2efb` the audit found the same buffers in the same classes; only three of
+  world. The engine now builds each backend's buffers on first use, which removes that 23–67%:
+  STNC-Meshlet at 8,192 vertices goes from 12.89 to 5.45 MiB per world on an Apple M5
+  (`run.sh meshlet 64 2 1 --audit audit.csv` before and after that change). Since `fff2efb` the audit found the same buffers in the same classes; only three of
   STNC-Meshlet's reordered topology tables halved in size, so its topology share fell from 19%.
 - **Worlds stay isolated.** BVH8 (exact and amortized) returns pair sets identical to
   single-world replays in every sampled world and batching variant, `interleaved` included.
