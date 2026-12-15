@@ -17,6 +17,9 @@
 extern "C" void fcd_test_fail_grid_hash_alloc(int32_t enabled);
 extern "C" uint32_t fcd_test_grid_hash_buffer_count(const FcdDetector* det);
 
+extern "C" int32_t fcd_test_seed_ee_history(
+    FcdDetector* det, const uint32_t* prev, const uint32_t* older, uint32_t count);
+
 namespace {
 
 int g_failures = 0;
@@ -1629,6 +1632,82 @@ void testDirectedVtRadiusShrinkAndGrow() {
     }
 }
 
+void testStK8FanRecovery() {
+    std::printf("[test] CUDA st-knn K=8 shared-endpoint recovery and neighboring query isolation\n");
+    constexpr float radius = 0.0075f;
+    for (float height : {1.8f, 3.0f}) {
+        // Two query edges, a fan of eight spokes and two other sheets. The
+        // hidden edge is closer than the previous leader only at 1.8 mm.
+        std::vector<float> p = {
+            -1,0,0, 1,0,0, 0,-1,0, -1,0,.1f, 1,0,.1f, 0,1,.1f, 0,0,3.5f};
+        std::vector<uint32_t> faces = {0,1,2, 3,4,5};
+        for (uint32_t i = 0; i < 8; ++i) {
+            const float t = 0.7853981634f * i;
+            p.insert(p.end(), {std::cos(t), std::sin(t), 4.5f});
+            faces.insert(faces.end(), {6u, 7u+i, 7u+(i+1u)%8u});
+        }
+        p.insert(p.end(), {0,-3.9f,2.4f, 0,3.9f,2.4f, 0,0,9,
+                           0,4,height, 0,2,height, 0,-2,height, 4,1,height});
+        faces.insert(faces.end(), {15,16,17, 18,19,21, 19,20,21});
+        for (auto& x : p) x *= .001f;
+        FcdConfig cfg{};
+        fcd_default_config(FCD_BACKEND_ST_KNN, radius, &cfg);
+        cfg.hash_stride = 0u;
+        FcdDetector* det = fcd_create(p.data(), uint32_t(p.size()/3), faces.data(),
+                                      uint32_t(faces.size()/3), &cfg);
+        CHECK(det, "create ST fan detector");
+        if (!det) return;
+        const uint32_t n = fcd_edge_count(det);
+        std::vector<uint32_t> edges(n*2u);
+        fcd_get_edges(det, edges.data());
+        auto edge = [&](uint32_t a, uint32_t b) {
+            for (uint32_t i = 0; i < n; ++i) {
+                const uint32_t x = edges[2*i], y = edges[2*i+1];
+                if ((x == a && y == b) || (x == b && y == a)) return i;
+            }
+            CHECK(false, "missing fixture edge");
+            return 0u;
+        };
+        const auto x = edge(0,1), y = edge(3,4), leader = edge(15,16);
+        const auto link = edge(18,19), hidden = edge(19,20);
+        CHECK(x / 8u == y / 8u, "the neighboring query must occupy the same warp");
+        uint32_t nv = 0, ne = 0;
+        fcd_get_pair_capacity(det, &nv, &ne);
+        std::vector<uint32_t> vt(nv), vf(nv), a(ne), b(ne);
+        for (uint32_t slot = 0; slot < 8; ++slot) {
+            for (int mode = 0; mode < 3; ++mode) {
+                std::vector<uint32_t> prev(n*8u, UINT32_MAX), older(prev);
+                for (uint32_t j = 0; j < 8; ++j)
+                    prev[x*8+j] = prev[y*8+j] = edge(6,7+j);
+                prev[y*8+7] = edge(7,8); // break only the neighboring fan
+                older[x*8+4] = older[y*8+4] = leader;
+                if (mode != 1) prev[prev[x*8+slot]*8] = link;
+                if (mode == 2) prev[x*8+7] = UINT32_MAX;
+                fcd_reset(det);
+                const int rc = fcd_test_seed_ee_history(det, prev.data(), older.data(), n);
+                CHECK(rc == 0, "seed EE histories");
+                if (rc) { fcd_destroy(det); return; }
+                FcdDetectStats stats{};
+                CHECK(fcd_detect(det, p.data(), radius, vt.data(), vf.data(), a.data(),
+                                  b.data(), &stats) == 0, "fan detection");
+                for (auto owner : {x, y}) {
+                    std::vector<uint32_t> row;
+                    for (uint32_t j = 0; j < stats.ee_count; ++j)
+                        if (a[j] == owner) row.push_back(b[j]);
+                    CHECK(!row.empty() && row.front() == leader && row.size() <= 8, "leader or width");
+                    const bool expected = owner == x && mode == 0 && height < 2.4f;
+                    CHECK((std::find(row.begin(), row.end(), hidden) != row.end()) == expected,
+                          "unexpected recovery decision");
+                    if (expected) CHECK(row.size() == 8 && row.back() == hidden, "only replace the tail");
+                    std::sort(row.begin(), row.end());
+                    CHECK(std::adjacent_find(row.begin(), row.end()) == row.end(), "duplicate EE pair");
+                }
+            }
+        }
+        fcd_destroy(det);
+    }
+}
+
 void testMeshletK8UpperSlotVtToEeSeeding() {
     std::printf("[test] CUDA meshlet-knn K=8 upper-slot VT-to-EE seeding on discovery and reuse\n");
     CHECK(fcd_cuda_set_device(0) == 0, "fcd_cuda_set_device(0) failed");
@@ -2172,6 +2251,7 @@ int main(int argc, char** argv) {
     testMeshletApproachingSheetsNoTunneling();
     testMeshletVtUniqueAfterRediscovery();
     testMeshletK8UpperSlotVtToEeSeeding();
+    if (kMeshletSlots == 8u) testStK8FanRecovery();
     testMultiGpuDeviceIsolation();
     testFoundCountsExceedASmallPairCapacity();
     testSharedWorlds();

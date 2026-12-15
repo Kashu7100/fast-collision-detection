@@ -132,6 +132,7 @@ cudaError_t launchStKnn(
     bool compactAdj,
     bool ringMore,
     bool fastMode,
+    bool canHaveFullFan,
     const float* d_pos,
     float4* d_stPrevPos4,
     uint32_t* d_stDoHashFlag,
