@@ -174,6 +174,7 @@ public final class FastCollisionEngine {
 
     // Adaptive Morton spatial remapping and 16-bit delta topology buffers for ST-kNN.
     private let stRemap: Bool
+    private let stFanRecovery: Bool
     private let stCompactTopo: Bool
     private let bufStPos: MTLBuffer?
     private let bufStVertPerm: MTLBuffer?
@@ -537,6 +538,17 @@ public final class FastCollisionEngine {
         // Size for the larger regardless of the starting backend so a later backend
         // switch can't overflow; callers read the result via maxVtPairs / maxEePairs.
         let stK = normalizedConfig.resolvedStTopK
+        // A full fan needs eight incident edges. Count once per topology.
+        self.stFanRecovery = {
+            guard stK == 8 else { return false }
+            var degree = [UInt8](repeating: 0, count: v)
+            for endpoint in mesh.edges {
+                let i = Int(endpoint)
+                degree[i] += 1
+                if degree[i] == 8 { return true }
+            }
+            return false
+        }()
         let topK = UInt32(max(normalizedConfig.resolvedBvhTopK, stK))
         self.maxVtPairs = Int(fcd_core_resolve_max_pairs(UInt32(v), UInt32(max(0, normalizedConfig.maxVtPairs)), topK))
         self.maxEePairs = Int(fcd_core_resolve_max_pairs(UInt32(e), UInt32(max(0, normalizedConfig.maxEePairs)), topK))
@@ -1433,6 +1445,8 @@ public final class FastCollisionEngine {
         let doHashActive = (stU.doHash & FCD_ST_DO_HASH_MASK) != 0
         if config.fastBudget {
             stU.doHash |= FCD_ST_FLAG_FAST_BUDGET
+        } else if stFanRecovery {
+            stU.doHash |= FCD_ST_FLAG_FAN_RECOVERY
         }
         if preserveCounters {
             stU.doHash |= 8 // FCD_ST_FLAG_PRESERVE_COUNTERS

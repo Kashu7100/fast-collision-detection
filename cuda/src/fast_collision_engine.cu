@@ -181,6 +181,7 @@ struct StTopology {
     uint32_t* d_vertGraph8 = nullptr;
     uint4*    d_vertAdj8Compact = nullptr;
     bool      canCompactVertAdj8 = false;
+    bool      canHaveFullFan = false;
     uint32_t* d_faceAdj4 = nullptr;
     uint32_t* d_faceEdges = nullptr;
     uint32_t* d_edgeAdj8 = nullptr;
@@ -219,6 +220,17 @@ struct StTopology {
 
     bool upload(const CollisionMesh& mesh, const StRemap& remap, bool ringMore) {
         const uint32_t v = mesh.vertexCount;
+        // A full fan requires at least eight distinct edges at one vertex.
+        // Count incident edges once per topology, including repeated edges.
+        if constexpr (CAND_STRIDE == 8u) {
+            std::vector<uint8_t> degree(v, 0);
+            for (const uint32_t endpoint : mesh.edges) {
+                if (++degree[endpoint] == CAND_STRIDE) {
+                    canHaveFullFan = true;
+                    break;
+                }
+            }
+        }
         d_vertGraph8 = uploadDevice(stRemap ? remap.vertGraph8 : mesh.vertGraph8);
         d_faceAdj4   = uploadDevice(stRemap ? remap.faceAdj4 : mesh.faceAdj4);
         d_faceEdges  = uploadDevice(stRemap ? remap.faceEdges : mesh.faceEdges);
@@ -1168,7 +1180,7 @@ public:
             remap.pos = d_remapPos;
         }
         const cudaError_t err = launchStKnn(
-            stU, cflCheck, forgetBuild, st->canCompactVertAdj8, deviceMesh->ringMore, stFastBudget,
+            stU, cflCheck, forgetBuild, st->canCompactVertAdj8, deviceMesh->ringMore, stFastBudget, st->canHaveFullFan,
             d_pos, d_stPrevPos4, d_stDoHashFlag,
             d_stLongState, d_stLongEdgeQueue,
             st->stRemap ? st->d_remapFaces : deviceMesh->d_faces,
@@ -1561,6 +1573,27 @@ FCD_API int32_t fcd_cuda_set_device(int32_t device_id) {
 #else
 #define FCD_TEST_API FCD_API
 #endif
+
+// Seed the two EE histories for a single isolated K=8 propagation search.
+// This hook is available only to the native test executable.
+FCD_TEST_API int32_t fcd_test_seed_ee_history(
+    FcdDetector* det, const uint32_t* prev, const uint32_t* older, uint32_t count
+) {
+    if (!det || !det->engine || !prev || !older) return -1;
+    auto& e = *det->engine;
+    if (!e.st || e.st->stRemap || !e.d_eeCandA || !e.d_eeCandB ||
+        count != e.mesh.edgeCount || e.config.hash_stride != 0u) return -1;
+#if FCD_ST_KNN_SLOTS == 8
+    const size_t bytes = static_cast<size_t>(count) * 8u * sizeof(uint32_t);
+    if (cudaDeviceSynchronize() != cudaSuccess ||
+        cudaMemcpy(e.d_eeCandA, prev, bytes, cudaMemcpyHostToDevice) != cudaSuccess ||
+        cudaMemcpy(e.d_eeCandB, older, bytes, cudaMemcpyHostToDevice) != cudaSuccess) return -1;
+    e.stDetectCount = 2u;
+    return 0;
+#else
+    return -1;
+#endif
+}
 
 // While enabled, grid-hash workspace allocation fails partway through.
 FCD_TEST_API void fcd_test_fail_grid_hash_alloc(int32_t enabled) {

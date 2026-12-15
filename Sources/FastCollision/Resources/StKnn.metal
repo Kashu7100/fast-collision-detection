@@ -641,6 +641,19 @@ kernel void st_prop_vt(
             evalFaceCand(v, p, ring, own.z, faceGeo, bodyIds, top);
             evalFaceCand(v, p, ring, own.w, faceGeo, bodyIds, top);
 #if FCD_ST_TOP_K == 8
+            const bool recover = !kFastMode && (u.doHash & FCD_ST_FLAG_FAN_RECOVERY) != 0u;
+            uint keep = INVALID_ID;
+            if (recover && own.x != INVALID_ID) {
+                const uint earlier = vtCandOut[v * CAND_STRIDE];
+                const float limit = min(LOCAL_CREASE_R2, trackR2 * 0.0625f);
+                const uint4 ids(top.id0, top.id1, top.id2, top.id3);
+                const float4 ds(top.d0, top.d1, top.d2, top.d3);
+                for (uint i = 0u; i < 4u; ++i) {
+                    if (ids[i] == INVALID_ID || ds[i] >= limit || (top.locMask & (1u << i))) continue;
+                    if (ids[i] == earlier) { keep = earlier; break; }
+                    if (ids[i] == own.x) keep = own.x;
+                }
+            }
             if (ownHi.x != INVALID_ID) {
                 evalFaceCand(v, p, ring, ownHi.x, faceGeo, bodyIds, top);
                 evalFaceCand(v, p, ring, ownHi.y, faceGeo, bodyIds, top);
@@ -656,6 +669,13 @@ kernel void st_prop_vt(
                 evalFaceCand(v, p, ring, rev.w, faceGeo, bodyIds, top);
             }
 
+#if FCD_ST_TOP_K == 8
+            // The output row still holds this owner's seeds from two searches ago.
+            if (recover) {
+                for (uint i = 4u; i < CAND_STRIDE; ++i)
+                    evalFaceCand(v, p, ring, vtCandOut[v * CAND_STRIDE + i], faceGeo, bodyIds, top);
+            }
+#endif
             uint jfaCount = kFastMode ? 4u : 6u;
             for (uint k = 0u; k < jfaCount; k++) {
                 uint nv = loadAdj8Elem(vertGraph8, v, k);
@@ -737,6 +757,10 @@ kernel void st_prop_vt(
             top.promoteNonLocal();
 
 #if FCD_ST_TOP_K == 8
+            if (keep != INVALID_ID && top.id7 != INVALID_ID && !top.contains(keep)) {
+                top.id7 = keep;
+                top.locMask &= ~(1u << 7u);
+            }
             ((device uint4*)vtCandOut)[v * 2u] = uint4(top.id0, top.id1, top.id2, top.id3);
             ((device uint4*)vtCandOut)[v * 2u + 1u] = uint4(top.id4, top.id5, top.id6, top.id7);
 #else
@@ -998,6 +1022,79 @@ inline uint stEeFaceMask(uint4 a, uint4 b) {
     return bits.x | bits.y | bits.z | bits.w;
 }
 
+#if FCD_ST_TOP_K == 8
+// Called after the wide scan. Never change the seven leading entries.
+// Cross-owner reads use only the immutable input from the preceding search.
+inline void recoverEdgeTail(
+    uint e, uint extE, uint keep, device const StEdgeGeo* edgeGeo,
+    device const uint* edgeAdj8, device const uint* prev, device const uint* vertAdj8Raw,
+    device const uint* edgePerm, device const uint* bodyIds, thread StTop& top
+) {
+    if (top.id7 == INVALID_ID) return;
+    const bool displaced = keep != INVALID_ID && !top.contains(keep);
+    const bool tied = !kExternalBody && top.d0 < top.d1 && top.d7 <= top.d1 * 1.00001f;
+    if (!displaced && !tied) return;
+
+    const StEdgeGeo g = edgeGeo[e];
+    const float3 p0 = g.p0.xyz, p1 = g.p1.xyz, d1 = p1 - p0;
+    const float a = dot(d1, d1);
+    if (displaced) {
+        // Both unconstrained closest points must lie away from the endpoints.
+        const StEdgeGeo q = edgeGeo[keep];
+        const float3 d2 = q.p1.xyz - q.p0.xyz, r = p0 - q.p0.xyz;
+        const float3 n = cross(d1, d2);
+        const float den = dot(n, n), pad = den * 0.125f;
+        const float s = dot(cross(d2, r), n), t = dot(cross(d1, r), n);
+        if (den > 1.0e-12f * a * dot(d2, d2) && min(s, t) > pad && max(s, t) < den - pad)
+            top.id7 = keep;
+    }
+    if (!tied) return;
+    const uint row = e * CAND_STRIDE;
+    const uint lead = prev[row];
+    if (lead == INVALID_ID) return;
+    const uint v = as_type<uint>(edgeGeo[lead].p0.w);
+    const uint w = as_type<uint>(edgeGeo[lead].p1.w);
+    bool atV = true, atW = true;
+    for (uint i = 1u; i < CAND_STRIDE; ++i) {
+        const uint id = prev[row + i];
+        if (id == INVALID_ID) return;
+        const uint x = as_type<uint>(edgeGeo[id].p0.w), y = as_type<uint>(edgeGeo[id].p1.w);
+        atV = atV && (x == v || y == v);
+        atW = atW && (x == w || y == w);
+        if (!atV && !atW) return;
+    }
+    const uint u0 = as_type<uint>(g.p0.w), u1 = as_type<uint>(g.p1.w);
+    const float invA = a > 1.0e-12f ? 1.0f / a : 0.0f;
+    uint seed = INVALID_ID;
+    float best = INFINITY;
+    for (uint i = 0u; i < CAND_STRIDE; ++i) {
+        const uint link = prev[prev[row + i] * CAND_STRIDE];
+        if (link == INVALID_ID) continue;
+        const StEdgeGeo h = edgeGeo[link];
+        for (uint j = 0u; j < 2u; ++j) {
+            const float4 end = j ? h.p1 : h.p0;
+            const uint id = as_type<uint>(end.w);
+            if (id == u0 || id == u1) continue;
+            const float3 r = end.xyz - p0;
+            const float3 delta = r - d1 * saturate(dot(r, d1) * invA);
+            const float ds = dot(delta, delta);
+            if (ds < best || (ds == best && link < seed)) { best = ds; seed = link; }
+        }
+    }
+    if (seed == INVALID_ID) return;
+    const DirectNeighbors adj0 = loadVertAdj8(vertAdj8Raw, u0);
+    const DirectNeighbors adj1 = loadVertAdj8(vertAdj8Raw, u1);
+    StTop probe;
+    probe.init(top.d0 * 0.99999f);
+    for (uint i = 0u; i < 7u; ++i) {
+        const uint id = i == 6u ? seed : loadAdj8Elem(edgeAdj8, seed, i);
+        evalEdgeCand(extE, u0, u1, p0, d1, a, invA, min(p0, p1), max(p0, p1),
+                     adj0, adj1, id, edgeGeo, edgePerm, bodyIds, probe);
+    }
+    if (probe.id0 != INVALID_ID) top.id7 = probe.id0;
+}
+#endif
+
 // ---------- Kernel 3a: Short-Edge VT-Face-Derived + Graph-JFA EE Propagation ----------
 kernel void st_prop_ee(
     constant StMetalParams& u [[buffer(0)]],
@@ -1031,6 +1128,8 @@ kernel void st_prop_ee(
     uint4 emitE = uint4(INVALID_ID);
 #if FCD_ST_TOP_K == 8
     uint4 emitEHi = uint4(INVALID_ID);
+    const bool recover = !kFastMode && (u.doHash & FCD_ST_FLAG_FAN_RECOVERY) != 0u;
+    uint keep = INVALID_ID;
 #endif
     uint emitCnt = 0u;
     uint extE = e;
@@ -1095,6 +1194,10 @@ kernel void st_prop_ee(
                 top.init(trackR2);
 
                 evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.x, edgeGeo, edgePerm, bodyIds, top);
+#if FCD_ST_TOP_K == 8
+                if (recover && top.d0 < min(LOCAL_CREASE_R2, trackR2 * 0.0625f))
+                    keep = top.id0;
+#endif
                 evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.y, edgeGeo, edgePerm, bodyIds, top);
                 evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.z, edgeGeo, edgePerm, bodyIds, top);
                 evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, own.w, edgeGeo, edgePerm, bodyIds, top);
@@ -1115,6 +1218,13 @@ kernel void st_prop_ee(
                     evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, revE.w, edgeGeo, edgePerm, bodyIds, top);
                 }
 
+#if FCD_ST_TOP_K == 8
+                if (recover) {
+                    for (uint i = 4u; i < CAND_STRIDE; ++i)
+                        evalEdgeCand(extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1,
+                                     eeCandOut[e * CAND_STRIDE + i], edgeGeo, edgePerm, bodyIds, top);
+                }
+#endif
                 uint secondarySlot = fcd_st_ee_secondary_slot(u.edgeProbePhase, 4u, kFastMode);
                 if (kFastMode) {
                     uint r = u.edgeProbePhase % 3u;
@@ -1267,6 +1377,7 @@ kernel void st_prop_ee(
                     listOut = true;
                 } else {
 #if FCD_ST_TOP_K == 8
+                    if (recover) recoverEdgeTail(e, extE, keep, edgeGeo, edgeAdj8, eeCandIn, vertAdj8Raw, edgePerm, bodyIds, top);
                     storeEeList(eeCandOut, edgePerm, e, extE, top, emitE, emitEHi, emitCnt);
 #else
                     storeEeList(eeCandOut, edgePerm, e, extE, top, emitE, emitCnt);
@@ -1299,7 +1410,10 @@ kernel void st_prop_ee(
             if (lane == src) top = t;
         }
 #if FCD_ST_TOP_K == 8
-        if (listOut) storeEeList(eeCandOut, edgePerm, e, extE, top, emitE, emitEHi, emitCnt);
+        if (listOut) {
+            if (recover) recoverEdgeTail(e, extE, keep, edgeGeo, edgeAdj8, eeCandIn, vertAdj8Raw, edgePerm, bodyIds, top);
+            storeEeList(eeCandOut, edgePerm, e, extE, top, emitE, emitEHi, emitCnt);
+        }
 #else
         if (listOut) storeEeList(eeCandOut, edgePerm, e, extE, top, emitE, emitCnt);
 #endif
