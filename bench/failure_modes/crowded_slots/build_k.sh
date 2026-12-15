@@ -18,13 +18,15 @@ mkdir -p "$PKG"
 cp -R "$ROOT/Package.swift" "$ROOT/include" "$ROOT/core" "$ROOT/Sources" "$ROOT/Tests" "$PKG/"
 C="$PKG/Sources/FastCollisionC/FastCollisionC.swift"
 python3 - "$C" <<'PY'
+import re
 import sys
+import textwrap
 path = sys.argv[1]
 src = open(path).read()
-anchor = "        cfg.meshletHighRecall = c.meshlet_high_recall != 0\n    }\n"
-create = "    guard let engine = try? FastCollisionEngine(device: device, mesh: mesh, config: cfg) else {\n"
-for a in (anchor, create):
-    assert src.count(a) == 1, "FastCollisionC.swift changed; update build_k.sh"
+create = "guard let engine = try? FastCollisionEngine(device: device, mesh: mesh, config: cfg) else {"
+matches = list(re.finditer(r"^([ \t]*)" + re.escape(create) + r"$", src, re.MULTILINE))
+assert len(matches) == 1, "FastCollisionC.swift changed; update build_k.sh"
+site = matches[0]
 extra = (
     '    let env = ProcessInfo.processInfo.environment\n'
     '    if let k = env["FCDK_ST_TOPK"].flatMap(Int.init) { cfg.stTopK = k }\n'
@@ -37,8 +39,9 @@ extra = (
     '        fcdkBodyIds = (0..<Int(vertexCount)).map { $0 < split ? 0 : 1 }\n'
     '    }\n'
 )
-src = src.replace(anchor, anchor + extra)
-src = src.replace(create, create.replace("config: cfg)", "config: cfg, bodyIds: fcdkBodyIds)"))
+injection = textwrap.indent(textwrap.dedent(extra), site.group(1))
+call = site.group(0).replace("config: cfg)", "config: cfg, bodyIds: fcdkBodyIds)")
+src = src[:site.start()] + injection + call + src[site.end():]
 open(path, "w").write(src)
 PY
 swift build -c release --package-path "$PKG" --product FastCollisionC >&2
