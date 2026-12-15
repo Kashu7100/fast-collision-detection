@@ -118,10 +118,30 @@ struct DeviceDetectBuffers {
     }
 };
 
+// Grid Hash keeps four contacts per query even in a wider BVH8 build.
+// Ties can change which partners survive, but not the number of occupied slots.
+uint32_t countTop4(const std::vector<uint32_t>& owners, uint32_t count, uint32_t ownerCount) {
+    if (count > owners.size()) {
+        CHECK(false, "BVH8 count exceeds pair capacity");
+        return 0;
+    }
+    std::vector<uint32_t> slots(ownerCount);
+    uint32_t total = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (owners[i] >= ownerCount) {
+            CHECK(false, "BVH8 returned an out-of-range owner");
+            return 0;
+        }
+        if (++slots[owners[i]] <= 4u) ++total;
+    }
+    return total;
+}
+
 FcdDetectStats measureFreshBvh8(
     const std::vector<float>& pos,
     const std::vector<uint32_t>& faces,
-    float qR
+    float qR,
+    FcdDetectStats* top4 = nullptr
 ) {
     const uint32_t nv = static_cast<uint32_t>(pos.size() / 3);
     const uint32_t nf = static_cast<uint32_t>(faces.size() / 3);
@@ -131,8 +151,18 @@ FcdDetectStats measureFreshBvh8(
     CHECK(det != nullptr, "reference bvh8 create failed");
     FcdDetectStats stats{};
     if (det) {
-        CHECK(fcd_detect(det, pos.data(), qR, nullptr, nullptr, nullptr, nullptr, &stats) == 0,
-              "reference bvh8 detect failed");
+        if (top4) {
+            uint32_t maxVt = 0, maxEe = 0;
+            fcd_get_pair_capacity(det, &maxVt, &maxEe);
+            std::vector<uint32_t> vtV(maxVt), vtF(maxVt), ee0(maxEe), ee1(maxEe);
+            CHECK(fcd_detect(det, pos.data(), qR, vtV.data(), vtF.data(), ee0.data(), ee1.data(), &stats) == 0,
+                  "reference bvh8 detect failed");
+            top4->vt_count = countTop4(vtV, stats.vt_count, nv);
+            top4->ee_count = countTop4(ee0, stats.ee_count, fcd_edge_count(det));
+        } else {
+            CHECK(fcd_detect(det, pos.data(), qR, nullptr, nullptr, nullptr, nullptr, &stats) == 0,
+                  "reference bvh8 detect failed");
+        }
         fcd_destroy(det);
     }
     return stats;
@@ -368,7 +398,8 @@ void testCudaGraphCaptureAllBackends() {
     const uint32_t nf = static_cast<uint32_t>(faces.size() / 3);
     const float qR = 0.01f;
 
-    const FcdDetectStats refStats = measureFreshBvh8(pos, faces, qR);
+    FcdDetectStats gridRef{};
+    const FcdDetectStats refStats = measureFreshBvh8(pos, faces, qR, &gridRef);
     CHECKF(refStats.vt_count > 0u && refStats.ee_count > 0u,
            "expected non-zero reference contacts, got (%u, %u)", refStats.vt_count, refStats.ee_count);
 
@@ -449,9 +480,10 @@ void testCudaGraphCaptureAllBackends() {
                            "%s graph replay counts (%u, %u) below 95%% of ref (%u, %u)",
                            names[b], hCnt[0], hCnt[1], refStats.vt_count, refStats.ee_count);
                 } else {
-                    CHECKF(hCnt[0] == refStats.vt_count && hCnt[1] == refStats.ee_count,
+                    const auto& ref = backends[b] == FCD_BACKEND_GRID_HASH ? gridRef : refStats;
+                    CHECKF(hCnt[0] == ref.vt_count && hCnt[1] == ref.ee_count,
                            "%s graph replay counts (%u, %u) != ref (%u, %u)",
-                           names[b], hCnt[0], hCnt[1], refStats.vt_count, refStats.ee_count);
+                           names[b], hCnt[0], hCnt[1], ref.vt_count, ref.ee_count);
                 }
                 cudaGraphExecDestroy(exec);
             }
@@ -1146,8 +1178,7 @@ void testConcurrentMortonClones() {
 
 // ST-kNN renumbers a mesh with shuffled vertex IDs into Morton order (CollisionMesh::wantsStRemap:
 // at least 1024 vertices, edges far apart in ID order). Its pairs must still come back in the
-// caller's IDs: every VT pair lies within the radius of the caller's geometry, and the counts
-// match the same mesh with ordered IDs.
+// caller's IDs: VT pairs must be in radius and EE pairs must respect caller-space ownership.
 void testStKnnShuffledIds() {
     std::printf("[test] st-knn on shuffled vertex IDs returns the caller's IDs\n");
     CHECK(fcd_cuda_set_device(0) == 0, "fcd_cuda_set_device(0) failed");
@@ -1200,7 +1231,30 @@ void testStKnnShuffledIds() {
             CHECK(fcd_detect(det, p.data(), qR, out.vtV.data(), out.vtF.data(), out.ee0.data(), out.ee1.data(),
                              &out.stats) == 0, "st-knn detect failed");
         }
+        const uint32_t ne = fcd_edge_count(det);
         fcd_destroy(det);
+
+        const char* order = clone ? "shuffled" : "ordered";
+        if (out.stats.ee_count > maxEe || out.stats.vt_count > maxVt) {
+            CHECKF(false, "%s count exceeds pair capacity", order);
+            out.stats = {};
+            return;
+        }
+        std::vector<std::pair<uint32_t, uint32_t>> pairs;
+        pairs.reserve(out.stats.ee_count);
+        for (uint32_t i = 0; i < out.stats.ee_count; ++i) {
+            const uint32_t a = out.ee0[i], b = out.ee1[i];
+            CHECKF(validSpatialPair(a, b, ne), "%s invalid EE pair (%u, %u)", order, a, b);
+            pairs.emplace_back(a, b);
+        }
+        std::sort(pairs.begin(), pairs.end());
+        CHECKF(std::adjacent_find(pairs.begin(), pairs.end()) == pairs.end(), "%s duplicate EE pair", order);
+
+        // The lower caller edge ID owns each pair. Shuffling can change how many
+        // owners saturate at K, so compare against BVH8 in the same ID order.
+        const uint32_t ref = measureFreshBvh8(p, f, qR).ee_count;
+        CHECKF(ref > 0u && 10u * out.stats.ee_count >= 9u * ref && out.stats.ee_count <= ref,
+               "%s EE count %u outside 90-100%% of BVH8 (%u)", order, out.stats.ee_count, ref);
     };
     Run ordered, shuffled;
     run(pos, faces, ordered);
@@ -1218,17 +1272,11 @@ void testStKnnShuffledIds() {
     }
     CHECKF(bad == 0u, "%u of %u shuffled-mesh VT pairs are not in-radius pairs of the caller's mesh",
            bad, shuffled.stats.vt_count);
-    uint32_t selfEe = 0;
-    for (uint32_t i = 0; i < shuffled.stats.ee_count; ++i) {
-        if (shuffled.ee0[i] == shuffled.ee1[i]) { ++selfEe; }
-    }
-    CHECKF(selfEe == 0u, "%u shuffled-mesh EE pairs pair an edge with itself", selfEe);
     const FcdDetectStats& a = ordered.stats;
     const FcdDetectStats& b = shuffled.stats;
     CHECKF(a.vt_count > 0u && a.ee_count > 0u, "ordered mesh found (%u, %u) pairs", a.vt_count, a.ee_count);
-    CHECKF(10u * b.vt_count >= 9u * a.vt_count && 9u * b.vt_count <= 10u * a.vt_count &&
-           10u * b.ee_count >= 9u * a.ee_count && 9u * b.ee_count <= 10u * a.ee_count,
-           "shuffled (%u, %u) pairs far from ordered (%u, %u)", b.vt_count, b.ee_count, a.vt_count, a.ee_count);
+    CHECKF(10u * b.vt_count >= 9u * a.vt_count && 9u * b.vt_count <= 10u * a.vt_count,
+           "shuffled VT count %u far from ordered %u", b.vt_count, a.vt_count);
 }
 
 void makeSingleSheet(
