@@ -322,6 +322,16 @@ Splitting eight slots into two independent four-slot self and external caches (\
   \label{fig:rigid-deformable-recall}
 \end{figure*}
 
+\paragraph{When do body labels separate competing patches?}
+We replay the boundaries of deforming tetrahedral meshes on five trajectories (\path{bench/volumetric_softbody}, 25 frames each, $r=7.37$\,mm, Apple~M3) with 0 invalid pairs among 14,368,476 GPU-emitted pair-frames.
+We rank exterior Top-4 slots independently over cross-body pairs and same-body pairs separated by at least $r$ at rest.
+On two solids in opposing torsion, increasing the exact CPU budget from global $K=4$ to split $4+4$ raises exterior coverage from 2,049 to 3,037 of 3,037 VT slots and from 4,489 to 5,717 of 5,717 EE slots.
+On a connected three-lobe fold, all targets share one body label, so only the self cache can contribute.
+At $K=8$, exact CPU ranking and BVH8 each retain both flanks on 0 of 264 central vertex-frames where both are eligible.
+\STNCHash{} retains both on 4 of 264 with either global $K=8$ or split $8+8$.
+Appendix Table~\ref{tab:thinwall-pinch} varies cavity wall thickness and folded-ribbon pitch.
+Both benchmarks measure discrete proximity on prescribed poses and establish no guarantee of closed-loop force stability.
+
 \paragraph{Topology-free 3D particles and density--$K$ saturation.}
 \label{sec:particles}
 Without a rest triangle manifold, 2-hop walks over the dynamic cache graph $C_{t-1}(C_{t-1}(i)) \cup R_{t-1}(i)$ replace Wing expansion inside connected clouds~\cite{dong2011nndescent,ootomo2024cagra}, while periodic or CFL-gated ($0.45r$) spatial-hash reseeding bridges disjoint clusters approaching across empty space (\path{bench/particles}, Metal M5 and CUDA RTX~A6000, \code{Invalid == 0}).

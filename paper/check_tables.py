@@ -1,11 +1,13 @@
-"""Check the shape and scale tables against their committed raw results.
+"""Check manuscript tables and numerical claims against committed benchmarks.
 
 Run from any directory with Python 3.9+. No GPU, TeX or plotting dependencies.
 """
 import csv
 import json
+from math import sqrt
 from pathlib import Path
 import re
+import runpy
 
 PAPER = Path(__file__).resolve().parent
 BENCH = PAPER.parent / 'bench'
@@ -321,6 +323,125 @@ def m5_baselines(tex):
             raise ValueError(f'M5 baseline timing mismatch for {tex_row}: got {got}, expected {exp}')
 
 
+def ribbon_results():
+    """Read the two archived poses without requiring a C++ build for table checks."""
+    ribbon = BENCH / 'within_body_pinch'
+    cpp = (ribbon / 'main.cpp').read_text()
+    radius = float(re.search(r'kQueryRadius = ([\d.]+)f', cpp).group(1)) * 1000
+    width = 2 * float(re.search(r'kPadHalf = ([\d.]+)', cpp).group(1)) * 1000
+    oracle = (PAPER.parent / 'cuda/bench/oracle.hpp').read_text()
+    delta = float(re.search(r'CREASE_R2 = ([\d.]+)f', oracle).group(1)) * 1000
+    method = (PAPER / 'sections/03_method.tex').read_text()
+    if rf'$\delta={delta:g}$\,mm' not in method:
+        raise ValueError('Method crease threshold differs from the frozen oracle')
+
+    # The CPU runner additionally checks the unsheared off-center pose and both orders.
+    readme = (ribbon / 'README.md').read_text()
+    samples = {}
+    local = []
+    for pose in ('offcenter_sheared', 'symmetric'):
+        block = readme.split(f'### `{pose}`', 1)[1].split('\n### ', 1)[0]
+        for line in block.splitlines():
+            if not re.match(r'\| \d+ \|', line):
+                continue
+            fields = [v.strip() for v in line.strip('|').split('|')]
+            n, budget = int(fields[0]), fields[2].strip('`')
+            pitch = width / n
+            key = (pose, n, budget)
+            if key in samples or fields[1] != f'{pitch:.2f} mm':
+                raise ValueError(f'Duplicate or inconsistent ribbon row {key}')
+            both = fields[5].strip('*').split()[0]
+            samples[key] = both
+            owners = int(both.split('/')[1])
+            # Active-core VT columns: minus, plus, noncritical, same layer.
+            roles = [int(v.replace(',', '')) for v in fields[8].split('/')]
+            if pitch > delta and budget == 'K=8':
+                if pitch / sqrt(2) >= delta or roles != [6 * owners, 0, 0, 2 * owners]:
+                    raise ValueError(f'Unexpected coarse ribbon occupancy {key}')
+            if pitch < delta and budget == 'K=16':
+                local.append(roles[-1] / owners)
+
+    rows = {}
+    for n in (10, 12, 14, 16):
+        budgets = ('K=4', 'K=8', 'K=16')
+        values = [samples['offcenter_sheared', n, k] for k in budgets]
+        if values != [samples['symmetric', n, k] for k in budgets]:
+            raise ValueError(f'Bilateral counts differ across poses for n={n}')
+        rows[f'{width/n:.2f} ($n={n}$)'] = values + [samples['offcenter_sheared', n, 'All']]
+    claims = [
+        rf'$h={width:g}\,\mathrm{{mm}}/n$ (\path{{bench/within_body_pinch}}, $r={radius:g}$\,mm)',
+        r'two diagonal 1-ring faces at $h/\sqrt{2}<\delta$ and six faces of the nearer flap',
+        f'Same-layer faces then occupy {min(local):g}--{max(local):g} of the nearest 16 slots',
+    ]
+    return rows, claims
+
+
+def thinwall_pinch(tex):
+    rows = table(tex, 'thinwall-pinch', 4)
+    expected, claims = ribbon_results()
+    volume = BENCH / 'volumetric_softbody'
+    results = volume / 'results'
+    # Reuse the benchmark's frame completeness, pooling and timing checks.
+    verifier = runpy.run_path(str(volume / 'verify.py'))
+    report = verifier['verify']('metal', results)
+    if report != json.loads((results / 'summary.json').read_text()):
+        raise ValueError('Stale volumetric summary')
+    cells = {(r['scene'], r['k'], r['mode'], r['query']): r for r in report['rows']}
+
+    def counts(scene, k, mode, query='VT'):
+        return cells[scene, k, mode, query]['counts']
+
+    for scene in verifier['SCENES']:
+        if scene.startswith('wall_'):
+            ratio = float(scene.removeprefix('wall_').replace('p', '.'))
+            policies = [(4, 'cpu-nearest'), (8, 'cpu-nearest'), (4, 'cpu-split'), (4, 'split-hash')]
+            wall = [counts(scene, k, mode) for k, mode in policies]
+            expected[f'{ratio:.2f}'] = [f"{c['wall_filled']:,}/{c['external_owners']:,}" for c in wall]
+    for name in sorted(rows.keys() | expected.keys()):
+        if rows.get(name) != expected.get(name):
+            raise ValueError(f'thinwall-pinch {name}: got {rows.get(name)}, expected {expected.get(name)}')
+
+    def change(scene, query, metric, before, after):
+        a, b = [counts(scene, k, mode, query) for k, mode in (before, after)]
+        if a[metric + '_n'] != b[metric + '_n']:
+            raise ValueError(f'Inconsistent {metric} denominators')
+        return f"from {a[metric + '_hit']:,} to {b[metric + '_hit']:,} of {b[metric + '_n']:,}"
+
+    def bilateral(mode):
+        c = counts('fold', 8, mode)
+        return f"{c['bilateral_hit']} of {c['bilateral_n']}"
+
+    if (bilateral('cpu-nearest') != bilateral('cpu-split') or
+            bilateral('cpu-nearest') != bilateral('bvh8') or
+            bilateral('hash-s2') != bilateral('split-hash')):
+        raise ValueError('Fold bilateral counts differ between the reported policies')
+    gpu = [r['counts'] for r in report['rows'] if r['mode'] in verifier['GPU']]
+    scenes = runpy.run_path(str(volume / 'scenes.py'))
+    device = report['device'].replace(' ', '~')
+    hash_pair = [(8, 'hash-s2'), (4, 'split-hash')]
+    times = [cells['wall_0p2', k, mode, 'VT']['median_gpu_ms_per_step'] for k, mode in hash_pair]
+    claims += [
+        'on five trajectories',
+        rf"{scenes['STEPS']} frames each, $r={scenes['R']}$\,mm, {device}",
+        f"{sum(c['invalid'] for c in gpu)} invalid pairs among {sum(c['emitted'] for c in gpu):,}",
+        f"At $K=8$, exact CPU ranking and BVH8 each retain both flanks on {bilateral('bvh8')}",
+        rf"\STNCHash{{}} retains both on {bilateral('hash-s2')} with either global $K=8$ or split $8+8$",
+        'At thickness $0.20r$, we compare global $K=8$ with split $4+4$',
+        'Exact CPU selection raises EE recovery ' + change(
+            'wall_0p2', 'EE', 'exposed', (8, 'cpu-nearest'), (4, 'cpu-split')),
+        r'\STNCHash{} raises EE recovery ' + change('wall_0p2', 'EE', 'exposed', *hash_pair),
+        'VT recovery ' + change('wall_0p2', 'VT', 'exposed', *hash_pair),
+        rf"from ${times[0]:.3f}$ to ${times[1]:.3f}$\,ms/step over three replays",
+    ]
+    for q in ('VT', 'EE'):
+        twist = change('twist', q, 'exterior_top', (4, 'cpu-nearest'), (4, 'cpu-split'))
+        claims.append(f'{twist} {q} slots')
+
+    for claim in claims:
+        if claim not in tex:
+            raise ValueError(f'Missing or stale thinwall-pinch claim: {claim}')
+
+
 if __name__ == '__main__':
     source = (
         (PAPER / 'sections/06_evaluation.tex').read_text()
@@ -333,4 +454,6 @@ if __name__ == '__main__':
     directed_vt(source)
     directed_vt_scaling(source)
     m5_baselines(source)
+    thinwall_pinch(source)
     print('Verified 64 shape cells, 9 capacity trials, 64 GPU times, 32 scale ratios, 63 directed-VT cells, 90 scaling rows and 3 M5 baseline timings.')
+    print('Verified 28 thinwall-pinch cells and boundary-query claims.')
