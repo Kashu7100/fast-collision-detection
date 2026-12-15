@@ -1,6 +1,7 @@
 #include "fcd_internal.cuh"
 
 #include "body_filter.cuh"
+#include <type_traits>
 
 namespace fcd {
 
@@ -78,13 +79,30 @@ __device__ __forceinline__ uint32_t quadBallot(bool pred, uint32_t quadShift) {
     return (__ballot_sync(0xFFFFFFFFu, pred) >> quadShift) & 0xfu;
 }
 
+#if FCD_ST_KNN_SLOTS == 8
+// Each lane in a short-edge or vertex emission contributes zero or one pair.
+// A ballot gives both the warp total and the exclusive lane prefix.
+__device__ __forceinline__ uint32_t reserveStPair(bool emit, uint32_t* counter) {
+    const uint32_t mask = __ballot_sync(0xffffffffu, emit);
+    if (!mask) return 0u;
+    const uint32_t lane = threadIdx.x & 31u;
+    uint32_t base = 0u;
+    if (lane == 0u) base = atomicAdd(counter, __popc(mask));
+    return __shfl_sync(0xffffffffu, base, 0) + __popc(mask & ((1u << lane) - 1u));
+}
+#endif
+
 __device__ __forceinline__ uint32_t warpMaxU32(uint32_t val) {
+#if FCD_ST_KNN_SLOTS == 8 && defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+    return __reduce_max_sync(0xFFFFFFFFu, val);
+#else
     val = max(val, __shfl_xor_sync(0xFFFFFFFFu, val, 16));
     val = max(val, __shfl_xor_sync(0xFFFFFFFFu, val, 8));
     val = max(val, __shfl_xor_sync(0xFFFFFFFFu, val, 4));
     val = max(val, __shfl_xor_sync(0xFFFFFFFFu, val, 2));
     val = max(val, __shfl_xor_sync(0xFFFFFFFFu, val, 1));
     return val;
+#endif
 }
 
 __device__ __forceinline__ float triangleDistSq(float3 a, float3 b, float3 c, float3 p) {
@@ -779,7 +797,7 @@ struct StNearest {
     }
 };
 
-template <bool kMasked, int kWidth>
+template <bool kMasked, int kWidth, int kDepth = 8>
 __device__ __forceinline__ void mergeStNearest(StNearest<kMasked>& top, float r2) {
     StNearest<kMasked> cur = top;
     uint32_t o0 = INVALID_ID, o1 = INVALID_ID, o2 = INVALID_ID, o3 = INVALID_ID;
@@ -806,7 +824,47 @@ __device__ __forceinline__ void mergeStNearest(StNearest<kMasked>& top, float r2
         else                 { o7 = wid; d7 = wd; }
         if (rank < 7u) {
             if (!__any_sync(0xFFFFFFFFu, wid != INVALID_ID)) break;
-            if (wid != INVALID_ID) cur.erase(kMasked ? (wid & ID_MASK) : wid, r2);
+            // After choosing rank r, at most 7-r further heads can win.
+            // Compact only that prefix. Remove the winner wherever it appears,
+            // including behind another equal-distance ID in a different lane.
+            const uint32_t mask = kMasked ? ID_MASK : 0xffffffffu;
+            const uint32_t key = wid & mask;
+            bool shift = false;
+            if (rank < 7u) {
+                shift |= (cur.id0 & mask) == key;
+                cur.id0 = shift ? cur.id1 : cur.id0;
+                cur.d0 = shift ? cur.d1 : cur.d0;
+            }
+            if (rank < 6u) {
+                shift |= (cur.id1 & mask) == key;
+                cur.id1 = shift ? cur.id2 : cur.id1;
+                cur.d1 = shift ? cur.d2 : cur.d1;
+            }
+            if (kDepth > 2 && rank < 5u) {
+                shift |= (cur.id2 & mask) == key;
+                cur.id2 = shift ? cur.id3 : cur.id2;
+                cur.d2 = shift ? cur.d3 : cur.d2;
+            }
+            if (kDepth > 3 && rank < 4u) {
+                shift |= (cur.id3 & mask) == key;
+                cur.id3 = shift ? cur.id4 : cur.id3;
+                cur.d3 = shift ? cur.d4 : cur.d3;
+            }
+            if (kDepth > 4 && rank < 3u) {
+                shift |= (cur.id4 & mask) == key;
+                cur.id4 = shift ? cur.id5 : cur.id4;
+                cur.d4 = shift ? cur.d5 : cur.d4;
+            }
+            if (kDepth > 5 && rank < 2u) {
+                shift |= (cur.id5 & mask) == key;
+                cur.id5 = shift ? cur.id6 : cur.id5;
+                cur.d5 = shift ? cur.d6 : cur.d5;
+            }
+            if (kDepth > 6 && rank < 1u) {
+                shift |= (cur.id6 & mask) == key;
+                cur.id6 = shift ? cur.id7 : cur.id6;
+                cur.d6 = shift ? cur.d7 : cur.d6;
+            }
         }
     }
     top.id0 = o0; top.id1 = o1; top.id2 = o2; top.id3 = o3;
@@ -859,7 +917,7 @@ __device__ __forceinline__ bool evalFaceCand(
 }
 
 // ---------- Kernel 2: Adjacent 4-Lane Sub-Warp Cooperative VT Propagation ----------
-template <int kAdj, bool kAlwaysHash, bool kFastMode, bool kRemap>
+template <int kAdj, bool kAlwaysHash, bool kFastMode, bool kRemap, bool kRecover = false>
 FCD_ST_ENTRY(__launch_bounds__(128)) st_prop_vt_kernel(
     StCudaParams u,
     const float* __restrict__ pos,
@@ -894,6 +952,15 @@ FCD_ST_ENTRY(__launch_bounds__(128)) st_prop_vt_kernel(
 
     uint32_t myOwn[CAND_STRIDE / 4u], myRev[CAND_STRIDE / 4u];
     bool laneHasOwn = false, laneHasRev = false;
+    [[maybe_unused]] uint32_t earlier = INVALID_ID;
+    [[maybe_unused]] uint32_t retry = INVALID_ID;
+    if constexpr (kRecover) {
+        if (inBounds) retry = vtCandOut[v * CAND_STRIDE + sub + 4u];
+        // Read the previous leader from the same 32-byte sector, before
+        // any lane reuses the output row for this search.
+        if (inBounds && sub == 0u) earlier = vtCandOut[v * CAND_STRIDE];
+        earlier = __shfl_sync(0xFFFFFFFFu, earlier, quadShift);
+    }
     #pragma unroll
     for (uint32_t k = 0u; k < CAND_STRIDE / 4u; ++k) {
         const uint32_t i = v * CAND_STRIDE + sub + 4u * k;
@@ -955,23 +1022,67 @@ FCD_ST_ENTRY(__launch_bounds__(128)) st_prop_vt_kernel(
 
     // 1) Own temporal + reverse-neighbor candidates
     bool dirty = false;
+#if FCD_ST_KNN_SLOTS == 8
+    [[maybe_unused]] uint32_t recent = INVALID_ID;
+#endif
     if (active) {
         #pragma unroll
         for (uint32_t k = 0u; k < CAND_STRIDE / 4u; ++k) {
             dirty |= evalFaceCand<kAdj>(u, v, p, ring, vertAdj8Raw, myOwn[k], faceGeo, top);
+#if FCD_ST_KNN_SLOTS == 8
+            // Reuse the first temporal proposal's current filtered distance.
+            // Only a non-local leader inside a quarter radius can survive a dropout.
+            if (kRecover && k == 0u && (top.id0 & LOCAL_BIT) == 0u &&
+                top.d0 < fminf(LOCAL_CREASE_R2, trackR2 * 0.0625f))
+                recent = top.id0;
+#endif
             if (hasRev) {
                 dirty |= evalFaceCand<kAdj>(u, v, p, ring, vertAdj8Raw, myRev[k], faceGeo, top);
             }
         }
     }
     if (__any_sync(0xFFFFFFFFu, dirty)) {
+#if FCD_ST_KNN_SLOTS == 8
+        // At most two temporal and two reverse candidates per lane here.
+        mergeStNearest<true, 4, 4>(top, trackR2);
+#else
         mergeQuadVtTop(top, trackR2);
+#endif
     }
 
     // 2) Graph-JFA neighbor propagation across 4 lanes
     dirty = false;
     if (kStJfa && active) {
+        // This lane still owns the tail slot it wrote two searches ago.
+        // Retry after the first merge so the normal duplicate and distance
+        // checks see all current seeds. Fold it into the graph merge.
+        if constexpr (kRecover) {
+            const uint32_t prior = retry;
+            if (prior != INVALID_ID) {
+                dirty |= evalFaceCand<kAdj>(u, v, p, ring, vertAdj8Raw, prior, faceGeo, top);
+            }
+        }
         const uint32_t gBase = v * 8u;
+#if FCD_ST_KNN_SLOTS == 8
+        // Each lane reads one primary neighbor. The last two neighbors
+        // each supply one seed on a hash step and two on other steps.
+        const bool two = !kFastMode && !kAlwaysHash && effDoHash == 0u;
+        const uint32_t nv0 = __ldg(vertGraph8 + gBase + sub);
+        const uint32_t nv1 = (!kFastMode && (two || sub < 2u))
+            ? __ldg(vertGraph8 + gBase + 4u + (sub & 1u)) : INVALID_ID;
+        const uint32_t seed = nv1 != INVALID_ID
+            ? __ldg(vtCandIn + nv1 * CAND_STRIDE + (sub >> 1u)) : INVALID_ID;
+        if (nv0 != INVALID_ID) {
+            const uint2 heads = __ldg(reinterpret_cast<const uint2*>(vtCandIn + nv0 * CAND_STRIDE));
+            if (heads.x != INVALID_ID) {
+                dirty |= evalFaceCand<kAdj>(u, v, p, ring, vertAdj8Raw, heads.x, faceGeo, top);
+                if (two && heads.y != INVALID_ID)
+                    dirty |= evalFaceCand<kAdj>(u, v, p, ring, vertAdj8Raw, heads.y, faceGeo, top);
+            }
+        }
+        if (seed != INVALID_ID)
+            dirty |= evalFaceCand<kAdj>(u, v, p, ring, vertAdj8Raw, seed, faceGeo, top);
+#else
         const uint32_t nv0 = __ldg(vertGraph8 + gBase + sub);
         if (nv0 != INVALID_ID) {
             if constexpr (kFastMode || kAlwaysHash) {
@@ -1020,6 +1131,7 @@ FCD_ST_ENTRY(__launch_bounds__(128)) st_prop_vt_kernel(
                 }
             }
         }
+#endif
     }
     if (__any_sync(0xFFFFFFFFu, dirty)) {
         mergeQuadVtTop(top, trackR2);
@@ -1033,7 +1145,7 @@ FCD_ST_ENTRY(__launch_bounds__(128)) st_prop_vt_kernel(
         const int32_t c0z = static_cast<int32_t>(floorf(p.z * u.invHashCell - 0.5f));
         const int32_t dx = static_cast<int32_t>(sub & 1u);
         const int32_t dy = static_cast<int32_t>(sub >> 1u);
-        if constexpr (kFastMode) dirty = false;
+        if constexpr (kFastMode || kRecover) dirty = false;
         #pragma unroll
         for (int32_t dz = 0; dz <= 1; ++dz) {
             const bool qNeed = active && (top.worstDist() > 0.0f);
@@ -1055,7 +1167,7 @@ FCD_ST_ENTRY(__launch_bounds__(128)) st_prop_vt_kernel(
             const uint32_t h2 = __shfl_sync(0xFFFFFFFFu, myHash, quadShift + 2u);
             const uint32_t h3 = __shfl_sync(0xFFFFFFFFu, myHash, quadShift + 3u);
 
-            if constexpr (!kFastMode) dirty = false;
+            if constexpr (!kFastMode && !kRecover) dirty = false;
             if (qNeed && total > 0u) {
                 for (uint32_t idx = sub; idx < total; idx += 4u) {
                     if (top.worstDist() == 0.0f) break;
@@ -1068,13 +1180,13 @@ FCD_ST_ENTRY(__launch_bounds__(128)) st_prop_vt_kernel(
                     dirty |= evalFaceCand<kAdj>(u, v, p, ring, vertAdj8Raw, candF, faceGeo, top);
                 }
             }
-            if constexpr (!kFastMode) {
+            if constexpr (!kFastMode && !kRecover) {
                 if (__any_sync(0xFFFFFFFFu, dirty)) {
                     mergeQuadVtTop(top, trackR2);
                 }
             }
         }
-        if constexpr (kFastMode) {
+        if constexpr (kFastMode || kRecover) {
             if (__any_sync(0xFFFFFFFFu, dirty)) {
                 mergeQuadVtTop(top, trackR2);
             }
@@ -1142,15 +1254,20 @@ FCD_ST_ENTRY(__launch_bounds__(128)) st_prop_vt_kernel(
             }
         }
         if (__any_sync(0xFFFFFFFFu, candPacked != INVALID_ID)) {
+            // The quad already checked the common list before computing distances.
+            // Only an earlier lane in this batch can introduce the same ID.
+            uint32_t seen[3];
             #pragma unroll
             for (uint32_t s = 0u; s < 4u; ++s) {
-                const uint32_t sp = __shfl_sync(0xFFFFFFFFu, candPacked, quadShift + s);
+                const uint32_t key = __shfl_sync(0xFFFFFFFFu, candPacked, quadShift + s);
                 const float sd = __shfl_sync(0xFFFFFFFFu, candDist, quadShift + s);
-                if (active && sp != INVALID_ID) {
-                    const uint32_t raw = sp & ID_MASK;
-                    if (!top.containsRaw(raw)) {
-                        top.insert(raw, sd, (sp & LOCAL_BIT) != 0u);
-                    }
+                const uint32_t raw = key & ID_MASK;
+                bool repeated = false;
+                #pragma unroll
+                for (uint32_t h = 0u; h < s; ++h) repeated |= seen[h] == raw;
+                if (s < 3u) seen[s] = raw;
+                if (active && key != INVALID_ID && !repeated) {
+                    top.insert(raw, sd, (key & LOCAL_BIT) != 0u);
                 }
             }
         }
@@ -1182,6 +1299,19 @@ FCD_ST_ENTRY(__launch_bounds__(128)) st_prop_vt_kernel(
 
     // 5) Diversity-preserving promotion, output write, parallel reverse scatter, and coalesced emit
     if (active) top.promoteNonLocal();
+#if FCD_ST_KNN_SLOTS == 8
+    if constexpr (kRecover) {
+        // Fix the first seven slots. Keep at most one displaced leader
+        // for this search, after all merges and diversity promotion.
+        // A leader from two steps back is still at risk if it remained
+        // in the first half last step. Otherwise try the immediate leader.
+        const uint32_t mask = quadBallot(recent != INVALID_ID && recent == earlier, quadShift);
+        const uint32_t from = mask ? (__ffs(mask) - 1) : 0u;
+        const uint32_t keep = __shfl_sync(0xFFFFFFFFu, recent, quadShift + from);
+        if (keep != INVALID_ID && top.id7 != INVALID_ID && !top.containsRaw(keep))
+            top.id7 = keep;
+    }
+#endif
     uint32_t priorNonLocal = 0u;
     #pragma unroll
     for (uint32_t k = 0u; k < CAND_STRIDE / 4u; ++k) {
@@ -1235,8 +1365,12 @@ FCD_ST_ENTRY(__launch_bounds__(128)) st_prop_vt_kernel(
 
         priorNonLocal += __popc(nlMask);
         const uint32_t emitCnt = (active && outRaw != INVALID_ID) ? 1u : 0u;
+#if FCD_ST_KNN_SLOTS == 8
+        const uint32_t dst = reserveStPair(emitCnt != 0u, pairCounts + 0);
+#else
         uint32_t dst = 0u;
         warpReserveSlots(emitCnt, pairCounts + 0, dst);
+#endif
         if (emitCnt != 0u && dst < u.maxVtPairs) {
             vtPairV[dst] = callerId<kRemap>(vertPerm, v);
             vtPairF[dst] = callerId<kRemap>(facePerm, outRaw);
@@ -1253,7 +1387,7 @@ __device__ __forceinline__ bool evalEdgeCand(
     const RingCache<kAdj>& adjU0, const RingCache<kAdj>& adjU1,
     const void* __restrict__ vertAdj8Raw,
     uint32_t oe, const StEdgeGeo* __restrict__ edgeGeo, const uint32_t* __restrict__ edgePerm,
-    StEeTop& top
+    StEeTop& top, uint32_t* interiorLeader = nullptr
 ) {
 #ifdef FCD_EE_OBSERVE
     FCD_EE_OBSERVE(e, oe);
@@ -1286,6 +1420,19 @@ __device__ __forceinline__ bool evalEdgeCand(
 #ifdef FCD_EE_REDIRECT
         if (FCD_EE_REDIRECT(e, oe, dist2)) return false;
 #endif
+        // Only the first temporal candidate needs this test. Use the
+        // unconstrained closest points so endpoint contacts cannot qualify.
+        if (interiorLeader && dist2 < fminf(LOCAL_CREASE_R2, u.queryRadius * u.queryRadius * 0.0625f)) {
+            const float3 r = f3_sub(p0, q0);
+            const float3 n = fcd_cross(d1, d2);
+            const float denom = fcd_dot(n, n);
+            const float sNum = fcd_dot(fcd_cross(d2, r), n);
+            const float tNum = fcd_dot(fcd_cross(d1, r), n);
+            const float pad = 0.125f * denom;
+            if (denom > 1.0e-12f * aLenSq * eLenSq &&
+                fminf(sNum, tNum) > pad && fmaxf(sNum, tNum) < denom - pad)
+                *interiorLeader = oe;
+        }
         return top.insert(oe, dist2);
     }
     return false;
@@ -1362,8 +1509,8 @@ __device__ __forceinline__ bool matchesVtRow(const uint32_t* row, uint32_t f) {
 // ---------- Kernel 3: Adjacent 4-Lane Sub-Warp Cooperative EE Propagation (Short Edges Only) ----------
 // Non-fast mode (!kFastMode) runs the crowded-bucket wide scan (4b) and asks for 7 resident blocks
 // (28 warps/SM, the same as without the scan); kFastMode = true compiles it out with 0 min blocks.
-template <int kAdj, bool kAlwaysHash, bool kFastMode, bool kRemap>
-FCD_ST_ENTRY(__launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7 : 0)) st_prop_ee_kernel(
+template <int kAdj, bool kAlwaysHash, bool kFastMode, bool kRemap, bool kRecover = false>
+FCD_ST_ENTRY(__launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7 : ((!kFastMode && kAdj == kAdjCompact) ? 5 : 0))) st_prop_ee_kernel(
     StCudaParams u,
     const StEdgeGeo* __restrict__ edgeGeo,
     const uint32_t* __restrict__ edgeAdj8,
@@ -1422,6 +1569,10 @@ FCD_ST_ENTRY(__launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7 : 
 
     uint32_t myOwn[CAND_STRIDE / 4u], myRev[CAND_STRIDE / 4u];
     bool laneHasOwn = false, laneHasRev = false;
+    [[maybe_unused]] uint32_t retry = INVALID_ID;
+    if constexpr (kRecover) {
+        if (shortEdge) retry = eeCandOut[e * CAND_STRIDE + sub + 4u];
+    }
     #pragma unroll
     for (uint32_t k = 0u; k < CAND_STRIDE / 4u; ++k) {
         const uint32_t i = e * CAND_STRIDE + sub + 4u * k;
@@ -1490,10 +1641,17 @@ FCD_ST_ENTRY(__launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7 : 
 
     // 1) Own temporal candidates (+ early reverse feedback on off-hash steps when Step 3b is inactive)
     bool dirty = false;
+#if FCD_ST_KNN_SLOTS == 8
+    [[maybe_unused]] uint32_t recent = INVALID_ID;
+#endif
     if (active) {
         #pragma unroll
         for (uint32_t k = 0u; k < CAND_STRIDE / 4u; ++k) {
-            dirty |= evalEdgeCand<kAdj, kRemap>(u, e, extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, myOwn[k], edgeGeo, edgePerm, top);
+            uint32_t* leader = nullptr;
+#if FCD_ST_KNN_SLOTS == 8
+            if (kRecover && k == 0u) leader = &recent;
+#endif
+            dirty |= evalEdgeCand<kAdj, kRemap>(u, e, extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, myOwn[k], edgeGeo, edgePerm, top, leader);
             if constexpr (!kAlwaysHash) {
                 if (effDoHash == 0u && hasRevE) {
                     dirty |= evalEdgeCand<kAdj, kRemap>(u, e, extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, myRev[k], edgeGeo, edgePerm, top);
@@ -1502,12 +1660,30 @@ FCD_ST_ENTRY(__launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7 : 
         }
     }
     if (__any_sync(0xFFFFFFFFu, dirty)) {
+#if FCD_ST_KNN_SLOTS == 8
+        // At most two temporal and two reverse candidates per lane here.
+        // On a hash step reverse proposals are deferred to Step 3b.
+        if (kAlwaysHash || effDoHash != 0u)
+            mergeStNearest<false, 4, 2>(top, trackR2);
+        else
+            mergeStNearest<false, 4, 4>(top, trackR2);
+#else
         mergeQuadEeTop(top, trackR2);
+#endif
     }
 
     // 2) Graph-JFA (default: 6 neighbors x 2 seeds in 3 rounds; fast: rotating 2 neighbors x 2 seeds in 1 round)
     dirty = false;
     if (kStJfa && active) {
+        // This lane still owns the tail slot it wrote two searches ago.
+        // Retry after the first merge so the normal duplicate and distance
+        // checks see all current seeds. Fold it into the graph merge.
+        if constexpr (kRecover) {
+            const uint32_t prior = retry;
+            if (prior != INVALID_ID) {
+                dirty |= evalEdgeCand<kAdj, kRemap>(u, e, extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, prior, edgeGeo, edgePerm, top);
+            }
+        }
         const uint32_t secondarySlot = fcd_st_ee_secondary_slot(u.edgeProbePhase, CAND_STRIDE, kFastMode);
         const uint32_t gBase = e * 8u;
         const uint32_t nbrOffset = sub >> 1u;
@@ -1534,6 +1710,14 @@ FCD_ST_ENTRY(__launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7 : 
                 const uint32_t ne = __ldg(edgeAdj8 + gBase + r * 2u + nbrOffset);
                 if (ne == INVALID_ID) break;
                 const uint32_t neBase = ne * CAND_STRIDE;
+#if FCD_ST_KNN_SLOTS == 8
+                // The two lanes for a neighbor share an aligned row. Load the
+                // head and its fallback together while fetching the rotating slot.
+                const uint2 heads = __ldg(reinterpret_cast<const uint2*>(eeCandIn + neBase));
+                const uint32_t alternate = __ldg(eeCandIn + neBase + secondarySlot);
+                if (heads.x == INVALID_ID) continue;
+                const uint32_t cand = isSec ? (alternate == INVALID_ID ? heads.y : alternate) : heads.x;
+#else
                 const uint32_t s0 = __ldg(eeCandIn + neBase);
                 if (s0 == INVALID_ID) continue;
                 uint32_t cand = s0;
@@ -1541,6 +1725,7 @@ FCD_ST_ENTRY(__launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7 : 
                     cand = __ldg(eeCandIn + neBase + secondarySlot);
                     if (cand == INVALID_ID) cand = __ldg(eeCandIn + neBase + 1u);
                 }
+#endif
                 dirty |= evalEdgeCand<kAdj, kRemap>(u, e, extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP, adjU0, adjU1, vertAdj8Raw, cand, edgeGeo, edgePerm, top);
             }
         }
@@ -1568,9 +1753,21 @@ FCD_ST_ENTRY(__launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7 : 
                 const uint32_t f = (pass == 0u) ? myVt0 : (dupVt1 ? INVALID_ID : myVt1);
                 if (f == INVALID_ID) continue;
                 const uint32_t feBase = f * 3u;
+#if FCD_ST_KNN_SLOTS == 8
+                // Packed 12-byte rows have no padding. Read all three IDs before
+                // the first test without issuing an unaligned 16-byte load.
+                const uint3 edges = make_uint3(__ldg(faceEdges + feBase),
+                                               __ldg(faceEdges + feBase + 1u),
+                                               __ldg(faceEdges + feBase + 2u));
+#endif
                 #pragma unroll
                 for (uint32_t k = 0u; k < 3u; ++k) {
+#if FCD_ST_KNN_SLOTS == 8
+                    const uint32_t fe = k == 0u ? edges.x : (k == 1u ? edges.y : edges.z);
+                    if (fe == INVALID_ID) continue;
+#else
                     const uint32_t fe = __ldg(faceEdges + feBase + k);
+#endif
                     const uint32_t extFe = callerId<kRemap>(edgePerm, fe);
                     if (extFe < extE) {
                         laneSentRev = true;
@@ -1632,7 +1829,7 @@ FCD_ST_ENTRY(__launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7 : 
                 }
             }
         }
-        if constexpr (!kFastMode) {
+        if constexpr (!kFastMode && !kRecover) {
             if (__any_sync(0xFFFFFFFFu, dirty)) {
                 mergeQuadEeTop(top, trackR2);
             }
@@ -1744,12 +1941,20 @@ FCD_ST_ENTRY(__launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7 : 
                 }
             }
             if (__any_sync(0xFFFFFFFFu, candOe != INVALID_ID)) {
+                // The quad already checked the common list before computing distances.
+                // Only an earlier lane in this batch can introduce the same ID.
+                uint32_t seen[3];
                 #pragma unroll
                 for (uint32_t s = 0u; s < 4u; ++s) {
-                    const uint32_t soe = __shfl_sync(0xFFFFFFFFu, candOe, quadShift + s);
+                    const uint32_t key = __shfl_sync(0xFFFFFFFFu, candOe, quadShift + s);
                     const float sd = __shfl_sync(0xFFFFFFFFu, candDist, quadShift + s);
-                    if (active && soe != INVALID_ID && !top.contains(soe)) {
-                        top.insert(soe, sd);
+                    const uint32_t raw = key;
+                    bool repeated = false;
+                    #pragma unroll
+                    for (uint32_t h = 0u; h < s; ++h) repeated |= seen[h] == raw;
+                    if (s < 3u) seen[s] = raw;
+                    if (active && key != INVALID_ID && !repeated) {
+                        top.insert(raw, sd);
                     }
                 }
             }
@@ -1827,6 +2032,109 @@ FCD_ST_ENTRY(__launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7 : 
         }
     }
 
+#if FCD_ST_KNN_SLOTS == 8
+    if constexpr (kRecover) {
+        // A displaced interior crossing can occupy only the final slot.
+        const uint32_t keep = __shfl_sync(0xFFFFFFFFu, recent, quadShift);
+        if (keep != INVALID_ID && top.id7 != INVALID_ID && !top.containsRaw(keep))
+            top.id7 = keep;
+    }
+    // Reserve both halves in a single atomic. Each warp emits the lower
+    // four slots of all its queries first, then the upper four.
+    const uint32_t first = active ? top.slotId(sub) : INVALID_ID;
+    uint32_t last = active ? top.slotId(sub + 4u) : INVALID_ID;
+    if constexpr (kRecover) {
+        // A single new leader in front of seven tied contacts can leave the
+        // search stuck at one vertex. Confirm the previous fan before walking
+        // beyond it. Only read the immutable previous buffer across owners.
+        if (active && !bodyFilter(u).external && top.id7 != INVALID_ID &&
+            top.d0 < top.d1 && top.d7 <= top.d1 * 1.00001f) {
+            const unsigned mask = 15u << quadShift;
+            const uint32_t base = e * CAND_STRIDE + sub;
+            const uint32_t a = __ldg(eeCandIn + base);
+            const uint32_t b = __ldg(eeCandIn + base + 4u);
+            const bool full = ((__ballot_sync(mask, a != INVALID_ID && b != INVALID_ID) & mask) == mask);
+            if (full) {
+                const uint32_t a0 = __float_as_uint(__ldg(&edgeGeo[a].p0.w));
+                const uint32_t a1 = __float_as_uint(__ldg(&edgeGeo[a].p1.w));
+                const uint32_t b0 = __float_as_uint(__ldg(&edgeGeo[b].p0.w));
+                const uint32_t b1 = __float_as_uint(__ldg(&edgeGeo[b].p1.w));
+                const uint32_t v = __shfl_sync(mask, a0, 0, 4);
+                const uint32_t w = __shfl_sync(mask, a1, 0, 4);
+                const bool atV = ((__ballot_sync(mask, (a0 == v || a1 == v) && (b0 == v || b1 == v)) & mask) == mask);
+                const bool atW = ((__ballot_sync(mask, (a0 == w || a1 == w) && (b0 == w || b1 == w)) & mask) == mask);
+                if (atV || atW) {
+                    // Find the closest endpoint of a contact reached via the fan.
+                    float best = __int_as_float(0x7f800000);
+                    uint32_t seed = INVALID_ID;
+                    #pragma unroll
+                    for (int i = 0; i < 2; ++i) {
+                        const uint32_t linked = __ldg(eeCandIn + (i ? b : a) * CAND_STRIDE);
+                        if (linked == INVALID_ID) continue;
+                        #pragma unroll
+                        for (int j = 0; j < 2; ++j) {
+                            const float4 g = j ? __ldg(&edgeGeo[linked].p1) : __ldg(&edgeGeo[linked].p0);
+                            const uint32_t end = __float_as_uint(g.w);
+                            if (end == u0 || end == u1) continue;
+                            const float3 r = f3_sub(make_float3(g.x, g.y, g.z), p0);
+                            const float3 z = f3_fma(d1, -__saturatef(f3_dot(r, d1) * invA), r);
+                            const float ds = f3_dot(z, z);
+                            if (ds < best) { best = ds; seed = linked; }
+                        }
+                    }
+                    #pragma unroll
+                    for (int delta = 2; delta; delta >>= 1) {
+                        const float ds = __shfl_xor_sync(mask, best, delta, 4);
+                        const uint32_t id = __shfl_xor_sync(mask, seed, delta, 4);
+                        if (ds < best || (ds == best && id < seed)) { best = ds; seed = id; }
+                    }
+                    if (seed != INVALID_ID) {
+                        // Reuse the six one-hop neighbors already in edgeAdj8.
+                        // The emitted tail can change only for a new closest pair.
+                        StEeTop probe;
+                        probe.init(top.d0 * 0.99999f);
+                        #pragma unroll 1
+                        for (unsigned k = sub; k < 7u; k += 4u) {
+                            const uint32_t id = k == 6u ? seed : __ldg(edgeAdj8 + seed * 8u + k);
+                            evalEdgeCand<kAdj, kRemap>(u, e, extE, u0, u1, p0, d1, aLenSq, invA, loP, hiP,
+                                adjU0, adjU1, vertAdj8Raw, id, edgeGeo, edgePerm, probe);
+                        }
+                        float score = probe.d0;
+                        uint32_t pick = probe.id0;
+                        #pragma unroll
+                        for (int delta = 2; delta; delta >>= 1) {
+                            const float ds = __shfl_xor_sync(mask, score, delta, 4);
+                            const uint32_t id = __shfl_xor_sync(mask, pick, delta, 4);
+                            if (ds < score || (ds == score && id < pick)) { score = ds; pick = id; }
+                        }
+                        if (sub == 3u && pick != INVALID_ID) last = pick;
+                    }
+                }
+            }
+        }
+    }
+    if (active) {
+        eeCandOut[e * CAND_STRIDE + sub] = first;
+        eeCandOut[e * CAND_STRIDE + sub + 4u] = last;
+    }
+    const uint32_t a = callerId<kRemap>(edgePerm, first);
+    const uint32_t b = callerId<kRemap>(edgePerm, last);
+    const bool takeA = first != INVALID_ID && (EE_BOTH_SIDES || a > extE);
+    const bool takeB = last != INVALID_ID && (EE_BOTH_SIDES || b > extE);
+    const unsigned low = __ballot_sync(0xffffffffu, takeA);
+    const unsigned high = __ballot_sync(0xffffffffu, takeB);
+    if (low | high) {
+        uint32_t dst = 0u;
+        const uint32_t n = __popc(low);
+        if (!lane) dst = atomicAdd(pairCounts + 1, n + __popc(high));
+        dst = __shfl_sync(0xffffffffu, dst, 0);
+        const uint32_t prior = (1u << lane) - 1u;
+        const uint32_t i = dst + __popc(low & prior);
+        const uint32_t j = dst + n + __popc(high & prior);
+        if (takeA && i < u.maxEePairs) { eePair0[i] = extE; eePair1[i] = a; }
+        if (takeB && j < u.maxEePairs) { eePair0[j] = extE; eePair1[j] = b; }
+    }
+#else
     // 5) Write eeCandOut and coalesced 1-pair-per-lane emit
     #pragma unroll
     for (uint32_t k = 0u; k < CAND_STRIDE / 4u; ++k) {
@@ -1846,6 +2154,7 @@ FCD_ST_ENTRY(__launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7 : 
             eePair1[dst] = extOut;
         }
     }
+#endif
 
 }
 
@@ -2181,7 +2490,7 @@ FCD_ST_ENTRY(__launch_bounds__(128)) st_prop_ee_long_kernel(
 #else
 template <int kAdj, bool kFastMode, bool kRemap>
 static void dispatchStProp(
-    const StCudaParams& params,
+    const StCudaParams& params, bool canHaveFullFan,
     const float* d_pos,
     float4* d_stPrevPos4,
     uint32_t* d_stDoHashFlag,
@@ -2216,10 +2525,24 @@ static void dispatchStProp(
     cudaStream_t stream
 ) {
     const bool alwaysHash = ((params.doHash & FCD_ST_DO_HASH_MASK) != 0u);
+    // A full set of eight contacts at a common endpoint can crowd both
+    // the edge list and the vertex seeds feeding it. Restrict the extra
+    // history and alternate merge schedule to topologies at risk. On
+    // other meshes, preserve the usual proposal set and merge order.
+    auto dispatch = [&](auto launch, auto hash) {
+        if constexpr (!kFastMode && CAND_STRIDE == 8u && kStTemporal && kStJfa) {
+            if (canHaveFullFan) {
+                launch(hash, std::true_type{});
+                return;
+            }
+        }
+        launch(hash, std::false_type{});
+    };
     const uint32_t vtBlocks = (params.vertexCount * 4u + 127u) / 128u;
     if (vtBlocks > 0u) {
-        if (alwaysHash) {
-            st_prop_vt_kernel<kAdj, true, kFastMode, kRemap><<<vtBlocks, 128, 0, stream>>>(
+        auto launch = [&](auto hash, auto recover) {
+            st_prop_vt_kernel<kAdj, decltype(hash)::value, kFastMode, kRemap, decltype(recover)::value>
+                <<<vtBlocks, 128, 0, stream>>>(
                 params, d_pos, d_stFaceGeo, d_vertGraph8, d_vertAdj8, d_faceAdj4,
                 d_faceHashCount, d_faceHashSlots,
                 d_vtCandIn, d_vtCandOut,
@@ -2227,16 +2550,9 @@ static void dispatchStProp(
                 d_stPrevPos4, d_stDoHashFlag,
                 d_vertFace2, d_vtRevIn, d_vtRevOut, d_vertPerm, d_facePerm
             );
-        } else {
-            st_prop_vt_kernel<kAdj, false, kFastMode, kRemap><<<vtBlocks, 128, 0, stream>>>(
-                params, d_pos, d_stFaceGeo, d_vertGraph8, d_vertAdj8, d_faceAdj4,
-                d_faceHashCount, d_faceHashSlots,
-                d_vtCandIn, d_vtCandOut,
-                d_pairCounts, d_vtPairV, d_vtPairF,
-                d_stPrevPos4, d_stDoHashFlag,
-                d_vertFace2, d_vtRevIn, d_vtRevOut, d_vertPerm, d_facePerm
-            );
-        }
+        };
+        if (alwaysHash) dispatch(launch, std::true_type{});
+        else dispatch(launch, std::false_type{});
     }
 
     const uint32_t eeBlocks = (params.edgeCount * 4u + 127u) / 128u;
@@ -2256,8 +2572,9 @@ static void dispatchStProp(
             d_stLongState, d_stLongEdgeQueue, d_edgePerm
         );
 
-        if (alwaysHash) {
-            st_prop_ee_kernel<kAdj, true, kFastMode, kRemap><<<eeBlocks, 128, 0, stream>>>(
+        auto launch = [&](auto hash, auto recover) {
+            st_prop_ee_kernel<kAdj, decltype(hash)::value, kFastMode, kRemap, decltype(recover)::value>
+                <<<eeBlocks, 128, 0, stream>>>(
                 params, d_stEdgeGeo, d_edgeAdj8,
                 d_vtCandOut, d_faceEdges,
                 d_eeCandIn, d_eeCandOut,
@@ -2266,17 +2583,9 @@ static void dispatchStProp(
                 d_stDoHashFlag,
                 d_eeRevIn, d_eeRevOut, d_stLongState, d_edgePerm
             );
-        } else {
-            st_prop_ee_kernel<kAdj, false, kFastMode, kRemap><<<eeBlocks, 128, 0, stream>>>(
-                params, d_stEdgeGeo, d_edgeAdj8,
-                d_vtCandOut, d_faceEdges,
-                d_eeCandIn, d_eeCandOut,
-                d_pairCounts, d_eePair0, d_eePair1,
-                d_vertAdj8, d_faceHashCount, d_faceHashSlots,
-                d_stDoHashFlag,
-                d_eeRevIn, d_eeRevOut, d_stLongState, d_edgePerm
-            );
-        }
+        };
+        if (alwaysHash) dispatch(launch, std::true_type{});
+        else dispatch(launch, std::false_type{});
     }
 }
 
@@ -2287,6 +2596,7 @@ cudaError_t launchStKnn(
     bool compactAdj,
     bool ringMore,
     bool fastMode,
+    bool canHaveFullFan,
     const float* d_pos,
     float4* d_stPrevPos4,
     uint32_t* d_stDoHashFlag,
@@ -2359,7 +2669,7 @@ cudaError_t launchStKnn(
     }
 
     #define DISPATCH_ST(COMP, FAST, REMAP) dispatchStProp<COMP, FAST, REMAP>( \
-        params, stPos, d_stPrevPos4, d_stDoHashFlag, d_stLongState, d_stLongEdgeQueue, \
+        params, canHaveFullFan, stPos, d_stPrevPos4, d_stDoHashFlag, d_stLongState, d_stLongEdgeQueue, \
         d_vertGraph8, d_vertAdj8, d_faceAdj4, d_faceEdges, d_edgeAdj8, d_vertFace2, \
         d_faceHashCount, d_faceHashSlots, d_stFaceGeo, d_stEdgeGeo, \
         d_vtCandIn, d_vtCandOut, d_eeCandIn, d_eeCandOut, \
