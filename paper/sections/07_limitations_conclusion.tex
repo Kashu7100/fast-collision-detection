@@ -15,6 +15,23 @@ There, EE Top-4 falls to $89.9\%$ for the Tier-3 fast budget, $96.7\%$ for \STNC
 \emph{Topology-free 3D particles.} As measured in Section~\ref{sec:particles} (\path{bench/particles}), 2-hop cache-graph propagation maintains $99.2$--$99.99\%$ critical recall on connected particle clouds without a rest mesh, but periodic or CFL-gated reseeding is strictly required to bridge disjoint clusters approaching across empty space ($0.00\%$ inter-cluster recall without it).
 In dense 3D packing, per-query saturation occurs whenever an individual particle's degree $d_i$ exceeds $K$: exact directed all-neighbor coverage is bounded by $\sum_i \min(K, d_i) / \sum_i d_i$ (with $K/\bar{d}(r)$ only an upper bound), so even when $K$ exceeds the mean degree $\bar{d}(r)$, tail queries with $d_i > K$ can still saturate and require larger $K$ to preserve critical recall.
 
+\paragraph{Window recall versus solver crossings.}
+Suite~v3 credits a slot whose pair appears anywhere in $[t-2,t]$ (Section~\ref{sec:eval}), so a Tier-1 or Tier-2 score ($\ge 99.5\%$) bounds neither the current list nor the solver outcome.
+Four probes separate the two in both directions.
+\emph{Missed returns.} In \path{bench/failure_modes/returning_fold} (prescribed through search~3, then one released Newton VBD substep; RTX~3080~Ti Laptop), two disjoint triangles separate to $1.02r$ at search~2 and return to $0.24r$ at search~3.
+Each vertex moves $0.39r$, below \STNCHash{}'s $0.5r$ CFL trigger, while the gap closes by $0.78r$, so stride-2 \STNCHash{} emits none of the 15 pairs ($0\%$ current recall) yet keeps $100\%$ three-step Top-4 and critical recall, credited by the identical IDs it emitted at search~1.
+The released substep then crosses in 5/5 trials at both $K=4$ and $K=8$, against 0/5 for exact BVH8 and stride-1 \STNCHash{}.
+On Apple~M3, \path{bench/failure_modes/meshlet_closing_fold} isolates the gate timing for \STNCMeshlet{} with prescribed rigid wings and a one-degree-of-freedom normal release, not a cloth simulation.
+Closing at $0.22r$ per wing per substep accumulates $0.44r$ over two reuse updates, just below the cumulative $0.45r$ gate, so both Metal presets miss all 15 critical pairs (6~VT, 9~EE) at the last search before crossing at $K=4$ and $K=8$; at $0.24r$ per wing ($0.48r$) discovery fires in time.
+In its return control, the search before the critical one scores full trailing-three Top-4 coverage with 0/6 VT and 0/9 EE current hits.
+\emph{Complete but redundant slots.} In \path{bench/failure_modes/top4_twist}, each detector's list drives a one-step position-projection solve from a shared CPU $K=4$ trajectory.
+On a fast closing fold ($0.70r$ peak displacement per step), exact BVH8 fills all 1{,}203 VT and 1{,}854 EE slots at step~5 in both single-step and three-step scores, yet leaves the same three end-of-step edge--face piercings as \STNCHash{} (\code{fast, s=6}) and the CPU reference.
+In the list of one piercing edge, three target edges sharing a vertex tie at ranks 2--4 with identical closest points, while the two edges that cross it rank fifth and sixth; swapping any tied slot for either one clears all three piercings at the same 3{,}039 solver pairs.
+\emph{Low recall without crossings.} Conversely, in a closed-loop position-based pull of a sleeve over a rigid shoulder (\path{bench/sleeve}, 144 frames, RTX~3080~Ti Laptop), a replay on the untruncated solver's positions shows that $K=4$ recovers only $63.88\%$ of critical cross-body VT pairs and $38.35\%$ of EE pairs.
+This count gives no tie or temporal credit, its denominator can exceed $K$ per query, and same-body candidates can occupy slots.
+Both \STNCHash{} and exact BVH8 at $K=4$ nevertheless finish 5/5 runs without crossings ($8.76$ vs.\ $9.32$\,ms/frame for the whole substep loop), in a slow, frictionless pull with peak vertex motion of about $0.08r$ per substep.
+Window recall is therefore a detector-side diagnostic: whether a solver crosses depends on refresh timing relative to closing speed and on which pairs occupy the $K$ slots, which only closed-loop counts (Section~\ref{sec:closed-loop}) measure.
+
 \paragraph{Distinguishing late discovery from slot saturation.}
 Two prescribed Warp controls isolate these failure modes (Appendix~\ref{sec:warp-width}).
 For two closing triangles, doubling $K$ from four to eight leaves all 15 critical pairs missing at the last sample before crossing with default \STNCMeshlet{}.
