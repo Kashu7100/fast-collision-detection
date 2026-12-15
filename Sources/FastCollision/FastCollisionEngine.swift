@@ -869,6 +869,23 @@ public final class FastCollisionEngine {
         return built
     }
 
+    #if DEBUG
+    // Match the CUDA regression's history with discovery disabled. A synchronous
+    // detect after this reset reads A and retries the older tail in B.
+    internal func seedStEdgeHistoryForTesting(previous: [UInt32], older: [UInt32]) {
+        precondition(config.backend == .stKnn && config.hashStride == 0 && pipelines.stTopK == 8 && !stRemap)
+        reset()
+        for (ids, buffer) in [(previous, bufEeCandA), (older, bufEeCandB)] {
+            precondition(ids.count == mesh.edgeCount * 8 && !ids.isEmpty)
+            precondition(ids.allSatisfy { $0 == UInt32.max || Int($0) < mesh.edgeCount })
+            ids.withUnsafeBytes { bytes in
+                buffer.contents().copyMemory(from: bytes.baseAddress!, byteCount: bytes.count)
+            }
+        }
+        stDetectCount = 2
+    }
+    #endif
+
     /// Reset temporal candidate caches (call on simulation reset / teleport).
     public func reset() {
         lastFoundVtCount = 0
