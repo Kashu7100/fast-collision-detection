@@ -160,39 +160,17 @@ public final class FastCollisionEngine {
         device: device, topK: pipelines.topK, stTopK: pipelines.stTopK, swept: !pipelines.swept, bodyFilter: pipelines.bodyFilter)
 
     private let bodyIds: [UInt32]?
-    private let bufStBodyIds: MTLBuffer?
 
-    // Static topology buffers
-    private let bufFaces: MTLBuffer
-    private let bufEdges: MTLBuffer
-    private let bufVertGraph8: MTLBuffer
-    private let bufVertAdj8: MTLBuffer
-    private let bufFaceAdj4: MTLBuffer
-    private let bufFaceEdges: MTLBuffer
-    private let bufEdgeAdj8: MTLBuffer
-    private let bufVertFace2: MTLBuffer
+    // Original-order topology, uploaded on first use: grid-hash binds all three, BVH8 binds
+    // vertAdj8, and ST-kNN binds those it neither remaps nor packs to 16 bits.
+    private lazy var bufFaces = Self.makeBuf(device, mesh.faces)
+    private lazy var bufEdges = Self.makeBuf(device, mesh.edges)
+    private lazy var bufVertAdj8 = Self.makeBuf(device, mesh.vertAdj8)
 
-    // Adaptive Morton spatial remapping and 16-bit delta topology buffers for ST-kNN.
-    private let stRemap: Bool
     private let stFanRecovery: Bool
-    private let stCompactTopo: Bool
-    private let bufStPos: MTLBuffer?
-    private let bufStVertPerm: MTLBuffer?
-    private let bufStFacePerm: MTLBuffer?
-    private let bufStEdgePerm: MTLBuffer?
-    private let bufStFaces: MTLBuffer
-    private let bufStEdges: MTLBuffer
-    private let bufStFaceEdges: MTLBuffer
-    private let bufStVertFace2: MTLBuffer
-    private let bufStVertGraph8: MTLBuffer
-    private let bufStVertAdj8: MTLBuffer
-    private let bufStFaceAdj4: MTLBuffer
-    private let bufStEdgeAdj8: MTLBuffer
-
-    // ST-kNN state buffers
+    // ST-kNN state buffers (built on first use)
     private let hashBuckets: UInt32
-    private let bufFaceHashCount: MTLBuffer
-    private let bufFaceHashSlots: MTLBuffer
+    private var stKnn: StKnnWorkspace?
     /// Per-step packed geometry: 48 bytes per face, 32 per edge (StFaceGeo / StEdgeGeo in StKnn.metal).
     /// Only the GPU touches it and every ST-kNN step rewrites all of it, so the storage is private,
     /// left uninitialised, and allocated when ST-kNN first runs.
@@ -200,22 +178,10 @@ public final class FastCollisionEngine {
         device.makeBuffer(length: max(1, mesh.faceCount) * 48, options: .storageModePrivate)!,
         device.makeBuffer(length: max(1, mesh.edgeCount) * 32, options: .storageModePrivate)!
     )
-    /// `bufStDoHashFlag` may still hold a CFL-triggered refresh, or the record of a hash build,
+    /// `stKnn.doHashFlag` may still hold a CFL-triggered refresh, or the record of a hash build,
     /// from an earlier step.
     private var stHashStateMayBeSet = false
     private var lastStRadius: Float = 0
-    private let bufVtCandA: MTLBuffer
-    private let bufVtCandB: MTLBuffer
-    private let bufEeCandA: MTLBuffer
-    private let bufEeCandB: MTLBuffer
-    private let bufVtRevA: MTLBuffer
-    private let bufVtRevB: MTLBuffer
-    private let bufEeRevA: MTLBuffer
-    private let bufEeRevB: MTLBuffer
-    private let bufStPrevPos4: MTLBuffer
-    private let bufStDoHashFlag: MTLBuffer
-    private let bufStIndirectArgs: MTLBuffer
-    private let bufStLongEdgeQueue: MTLBuffer
     private var stU = FcdStParams()
 
     // BVH8 state buffers
@@ -346,13 +312,13 @@ public final class FastCollisionEngine {
     // meshlet-knn state (built lazily on first use)
     private var meshletKnn: MeshletKnn?
 
-    // Standalone (CPU/Python/C) scratch buffers
-    private let bufStandalonePos: MTLBuffer
-    private let bufStandaloneVtV: MTLBuffer
-    private let bufStandaloneVtF: MTLBuffer
-    private let bufStandaloneEe0: MTLBuffer
-    private let bufStandaloneEe1: MTLBuffer
-    private let bufStandaloneCounters: MTLBuffer
+    // Standalone (CPU/Python/C) scratch buffers, allocated by the first `detect` / `detectRaw`.
+    private lazy var bufStandalonePos = Self.makeBuf(device, mesh.restPositions)
+    private lazy var bufStandaloneVtV = Self.makeZeroBuf(device, resultVtCapacity * 4)
+    private lazy var bufStandaloneVtF = Self.makeZeroBuf(device, resultVtCapacity * 4)
+    private lazy var bufStandaloneEe0 = Self.makeZeroBuf(device, resultEeCapacity * 4)
+    private lazy var bufStandaloneEe1 = Self.makeZeroBuf(device, resultEeCapacity * 4)
+    private lazy var bufStandaloneCounters = Self.makeZeroBuf(device, 64)
 
     public private(set) var stepCounter: UInt32 = 0
     private var stDetectCount: UInt32 = 0
@@ -473,6 +439,296 @@ public final class FastCollisionEngine {
         }
     }
 
+    /// Everything only ST-kNN binds: its topology (Morton-remapped for spatially incoherent meshes,
+    /// 16-bit deltas when every neighbor offset fits), the lossy hash table, the temporal candidate
+    /// ping-pong buffers and their per-step scratch. Built on the first ST-kNN step, or at creation
+    /// when ST-kNN is selected, and kept across backend switches. Tables it keeps in the original
+    /// order and that other backends also bind (faces, edges, vertAdj8) are the engine's copies.
+    private final class StKnnWorkspace {
+        let vertexCount: Int
+        let edgeCount: Int
+        let topK: Int
+        let hashBuckets: UInt32
+
+        // Adaptive Morton spatial remapping and 16-bit delta topology buffers.
+        let remap: Bool
+        let compactTopo: Bool
+        let pos: MTLBuffer?
+        let vertPerm: MTLBuffer?
+        let facePerm: MTLBuffer?
+        let edgePerm: MTLBuffer?
+        let faces: MTLBuffer
+        let edges: MTLBuffer
+        let faceEdges: MTLBuffer
+        let vertFace2: MTLBuffer
+        let vertGraph8: MTLBuffer
+        let vertAdj8: MTLBuffer
+        let faceAdj4: MTLBuffer
+        let edgeAdj8: MTLBuffer
+        let bodyIds: MTLBuffer?
+
+        // Hash table and temporal state
+        let faceHashCount: MTLBuffer
+        let faceHashSlots: MTLBuffer
+        let vtCandA: MTLBuffer
+        let vtCandB: MTLBuffer
+        let eeCandA: MTLBuffer
+        let eeCandB: MTLBuffer
+        let vtRevA: MTLBuffer
+        let vtRevB: MTLBuffer
+        let eeRevA: MTLBuffer
+        let eeRevB: MTLBuffer
+        let prevPos4: MTLBuffer
+        let doHashFlag: MTLBuffer
+        let indirectArgs: MTLBuffer
+        let longEdgeQueue: MTLBuffer
+
+        /// A new workspace holds the state `reset()` restores.
+        init(device: MTLDevice, mesh: CollisionMesh, bodyIds: [UInt32]?, topK stK: Int, hashBuckets hb: UInt32,
+             faces origFaces: () -> MTLBuffer, edges origEdges: () -> MTLBuffer, vertAdj8 origVertAdj8: () -> MTLBuffer) {
+            let v = mesh.vertexCount
+            let f = mesh.faceCount
+            let e = mesh.edgeCount
+            vertexCount = v
+            edgeCount = e
+            topK = stK
+            hashBuckets = hb
+
+            faceHashCount = FastCollisionEngine.makeZeroBuf(device, Int(hb) * 2 * 4)
+            faceHashSlots = FastCollisionEngine.makeZeroBuf(device, Int(hb) * 8 * 4)
+            vtCandA       = FastCollisionEngine.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, v * stK)))
+            vtCandB       = FastCollisionEngine.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, v * stK)))
+            eeCandA       = FastCollisionEngine.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, e * stK)))
+            eeCandB       = FastCollisionEngine.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, e * stK)))
+            vtRevA        = FastCollisionEngine.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, v * 4)))
+            vtRevB        = FastCollisionEngine.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, v * 4)))
+            eeRevA        = FastCollisionEngine.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, e * 4)))
+            eeRevB        = FastCollisionEngine.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, e * 4)))
+            prevPos4      = FastCollisionEngine.makeZeroBuf(device, max(1, v) * 16)
+            // [0..1] ping-pong CFL flags, [2] last build step, [3] its 1/cell (bits), [4] prev hash buf, [5] cur hash buf.
+            doHashFlag    = FastCollisionEngine.makeZeroBuf(device, 24)
+            // [0..1] ping-pong st_prop_ee_long indirect args.
+            indirectArgs = FastCollisionEngine.makeBuf(device, [
+                UInt32(0), 1, 1, 0,
+                UInt32(0), 1, 1, 0
+            ])
+            longEdgeQueue = device.makeBuffer(length: max(1, e) * 4, options: .storageModePrivate)!
+
+            // Adaptive Morton re-indexing for spatially incoherent (ID-shuffled / unstructured)
+            // single-scale meshes. Coherent meshes reuse the input arrays directly; heterogeneous
+            // multi-scale meshes also skip remapping so wide faces remain spread across SIMDgroups.
+            let longEdgeThresh = mesh.avgEdgeLen * 2.5
+            let longEdgeThreshSq = longEdgeThresh * longEdgeThresh
+            let rp = mesh.restPositions
+            var edgeSpanSum: Double = 0
+            var longEdgeCount = 0
+            for i in 0..<e {
+                let u0 = Int(mesh.edges[i * 2])
+                let u1 = Int(mesh.edges[i * 2 + 1])
+                edgeSpanSum += Double(abs(u0 - u1))
+                let dx = rp[u0 * 3] - rp[u1 * 3]
+                let dy = rp[u0 * 3 + 1] - rp[u1 * 3 + 1]
+                let dz = rp[u0 * 3 + 2] - rp[u1 * 3 + 2]
+                if dx * dx + dy * dy + dz * dz > longEdgeThreshSq {
+                    longEdgeCount += 1
+                }
+            }
+            let avgEdgeSpan = e > 0 ? edgeSpanSum / Double(e) : 0.0
+            let multiScale = e > 0 && longEdgeCount * 100 >= e
+            let incoherent = v >= 1024 && !multiScale && avgEdgeSpan > 4.0 * sqrt(Double(v))
+            remap = incoherent
+
+            let workVertAdj8: [UInt32]
+            let workVertGraph8: [UInt32]
+            let workFaceAdj4: [UInt32]
+            let workEdgeAdj8: [UInt32]
+
+            if incoherent {
+                @inline(__always)
+                func expandBits(_ x0: UInt32) -> UInt32 {
+                    var x = x0 & 0x3FF
+                    x = (x | (x << 16)) & 0x030000FF
+                    x = (x | (x << 8))  & 0x0300F00F
+                    x = (x | (x << 4))  & 0x030C30C3
+                    x = (x | (x << 2))  & 0x09249249
+                    return x
+                }
+                @inline(__always)
+                func morton3D(_ x: Float, _ y: Float, _ z: Float) -> UInt32 {
+                    let ix = UInt32(Float.minimum(Float.maximum(x * 1023.0, 0.0), 1023.0))
+                    let iy = UInt32(Float.minimum(Float.maximum(y * 1023.0, 0.0), 1023.0))
+                    let iz = UInt32(Float.minimum(Float.maximum(z * 1023.0, 0.0), 1023.0))
+                    return (expandBits(ix) << 2) | (expandBits(iy) << 1) | expandBits(iz)
+                }
+                var minX = Float.greatestFiniteMagnitude, minY = minX, minZ = minX
+                var maxX = -Float.greatestFiniteMagnitude, maxY = maxX, maxZ = maxX
+                for i in 0..<v {
+                    let x = rp[i * 3], y = rp[i * 3 + 1], z = rp[i * 3 + 2]
+                    if x < minX { minX = x }; if x > maxX { maxX = x }
+                    if y < minY { minY = y }; if y > maxY { maxY = y }
+                    if z < minZ { minZ = z }; if z > maxZ { maxZ = z }
+                }
+                let invX = 1.0 / max(maxX - minX, 1.0e-6)
+                let invY = 1.0 / max(maxY - minY, 1.0e-6)
+                let invZ = 1.0 / max(maxZ - minZ, 1.0e-6)
+
+                var vKeys = [(UInt64, UInt32)]()
+                vKeys.reserveCapacity(v)
+                for i in 0..<v {
+                    let code = morton3D((rp[i * 3] - minX) * invX, (rp[i * 3 + 1] - minY) * invY, (rp[i * 3 + 2] - minZ) * invZ)
+                    let key = (UInt64(mesh.compIds[i]) << 32) | UInt64(code)
+                    vKeys.append((key, UInt32(i)))
+                }
+                vKeys.sort { $0.0 < $1.0 }
+                let vPerm = vKeys.map { $0.1 }
+                var vInv = [UInt32](repeating: 0, count: v)
+                for newId in 0..<v { vInv[Int(vPerm[newId])] = UInt32(newId) }
+
+                var fKeys = [(UInt64, UInt32)]()
+                fKeys.reserveCapacity(f)
+                for i in 0..<f {
+                    let a = Int(mesh.faces[i * 3]), b = Int(mesh.faces[i * 3 + 1]), c = Int(mesh.faces[i * 3 + 2])
+                    let cx = (rp[a * 3] + rp[b * 3] + rp[c * 3]) * (1.0 / 3.0)
+                    let cy = (rp[a * 3 + 1] + rp[b * 3 + 1] + rp[c * 3 + 1]) * (1.0 / 3.0)
+                    let cz = (rp[a * 3 + 2] + rp[b * 3 + 2] + rp[c * 3 + 2]) * (1.0 / 3.0)
+                    let code = morton3D((cx - minX) * invX, (cy - minY) * invY, (cz - minZ) * invZ)
+                    let key = (UInt64(mesh.compIds[a]) << 32) | UInt64(code)
+                    fKeys.append((key, UInt32(i)))
+                }
+                fKeys.sort { $0.0 < $1.0 }
+                let fPerm = fKeys.map { $0.1 }
+                var fInv = [UInt32](repeating: 0, count: f)
+                for newId in 0..<f { fInv[Int(fPerm[newId])] = UInt32(newId) }
+
+                var eKeys = [(UInt64, UInt32)]()
+                eKeys.reserveCapacity(e)
+                for i in 0..<e {
+                    let a = Int(mesh.edges[i * 2]), b = Int(mesh.edges[i * 2 + 1])
+                    let mx = 0.5 * (rp[a * 3] + rp[b * 3])
+                    let my = 0.5 * (rp[a * 3 + 1] + rp[b * 3 + 1])
+                    let mz = 0.5 * (rp[a * 3 + 2] + rp[b * 3 + 2])
+                    let code = morton3D((mx - minX) * invX, (my - minY) * invY, (mz - minZ) * invZ)
+                    let key = (UInt64(mesh.compIds[a]) << 32) | UInt64(code)
+                    eKeys.append((key, UInt32(i)))
+                }
+                eKeys.sort { $0.0 < $1.0 }
+                let ePerm = eKeys.map { $0.1 }
+                var eInv = [UInt32](repeating: 0, count: e)
+                for newId in 0..<e { eInv[Int(ePerm[newId])] = UInt32(newId) }
+
+                func remapTable(_ src: [UInt32], perm: [UInt32], valInv: [UInt32], stride: Int) -> [UInt32] {
+                    let n = perm.count
+                    var dst = [UInt32](repeating: UInt32.max, count: n * stride)
+                    for newI in 0..<n {
+                        let oldI = Int(perm[newI])
+                        let sBase = oldI * stride
+                        let dBase = newI * stride
+                        for k in 0..<stride {
+                            let val = src[sBase + k]
+                            if val != UInt32.max { dst[dBase + k] = valInv[Int(val)] }
+                        }
+                    }
+                    return dst
+                }
+
+                let mFaces     = remapTable(mesh.faces,      perm: fPerm, valInv: vInv, stride: 3)
+                let mEdges     = remapTable(mesh.edges,      perm: ePerm, valInv: vInv, stride: 2)
+                let mFaceEdges = remapTable(mesh.faceEdges,  perm: fPerm, valInv: eInv, stride: 3)
+                let mVertFace2 = remapTable(mesh.vertFace2,  perm: vPerm, valInv: fInv, stride: 2)
+                workVertAdj8   = remapTable(mesh.vertAdj8,   perm: vPerm, valInv: vInv, stride: 8)
+                workVertGraph8 = remapTable(mesh.vertGraph8, perm: vPerm, valInv: vInv, stride: 8)
+                workFaceAdj4   = remapTable(mesh.faceAdj4,   perm: fPerm, valInv: fInv, stride: 4)
+                workEdgeAdj8   = remapTable(mesh.edgeAdj8,   perm: ePerm, valInv: eInv, stride: 8)
+
+                pos       = FastCollisionEngine.makeZeroBuf(device, max(1, v) * 12)
+                vertPerm  = FastCollisionEngine.makeBuf(device, vPerm)
+                facePerm  = FastCollisionEngine.makeBuf(device, fPerm)
+                edgePerm  = FastCollisionEngine.makeBuf(device, ePerm)
+                faces     = FastCollisionEngine.makeBuf(device, mFaces)
+                edges     = FastCollisionEngine.makeBuf(device, mEdges)
+                faceEdges = FastCollisionEngine.makeBuf(device, mFaceEdges)
+                vertFace2 = FastCollisionEngine.makeBuf(device, mVertFace2)
+                if let ids = bodyIds {
+                    var remappedBodies = [UInt32](repeating: 0, count: max(1, v))
+                    for newI in 0..<v { remappedBodies[newI] = ids[Int(vPerm[newI])] }
+                    self.bodyIds = FastCollisionEngine.makeBuf(device, remappedBodies)
+                } else {
+                    self.bodyIds = nil
+                }
+            } else {
+                workVertAdj8   = mesh.vertAdj8
+                workVertGraph8 = mesh.vertGraph8
+                workFaceAdj4   = mesh.faceAdj4
+                workEdgeAdj8   = mesh.edgeAdj8
+
+                pos       = nil
+                vertPerm  = nil
+                facePerm  = nil
+                edgePerm  = nil
+                faces     = origFaces()
+                edges     = origEdges()
+                faceEdges = FastCollisionEngine.makeBuf(device, mesh.faceEdges)
+                vertFace2 = FastCollisionEngine.makeBuf(device, mesh.vertFace2)
+                self.bodyIds = bodyIds.map { FastCollisionEngine.makeBuf(device, $0) }
+            }
+
+            // Compact 16-bit delta-encoded topology tables when all neighbor offsets fit in Int16.
+            func tryPackDelta16(_ src: [UInt32], count: Int, stride: Int) -> [Int16]? {
+                var dst = [Int16](repeating: Int16.min, count: max(1, count * stride))
+                for i in 0..<count {
+                    let base = i * stride
+                    for k in 0..<stride {
+                        let val = src[base + k]
+                        if val == UInt32.max { continue }
+                        let diff = Int(val) - i
+                        if diff < -32767 || diff > 32767 { return nil }
+                        dst[base + k] = Int16(diff)
+                    }
+                }
+                return dst
+            }
+            if let va16 = tryPackDelta16(workVertAdj8, count: v, stride: 8),
+               let vg16 = tryPackDelta16(workVertGraph8, count: v, stride: 8),
+               let fa16 = tryPackDelta16(workFaceAdj4, count: f, stride: 4),
+               let ea16 = tryPackDelta16(workEdgeAdj8, count: e, stride: 8) {
+                compactTopo = true
+                vertAdj8   = FastCollisionEngine.makeBuf(device, va16)
+                vertGraph8 = FastCollisionEngine.makeBuf(device, vg16)
+                faceAdj4   = FastCollisionEngine.makeBuf(device, fa16)
+                edgeAdj8   = FastCollisionEngine.makeBuf(device, ea16)
+            } else {
+                compactTopo = false
+                vertAdj8   = incoherent ? FastCollisionEngine.makeBuf(device, workVertAdj8) : origVertAdj8()
+                vertGraph8 = FastCollisionEngine.makeBuf(device, workVertGraph8)
+                faceAdj4   = FastCollisionEngine.makeBuf(device, workFaceAdj4)
+                edgeAdj8   = FastCollisionEngine.makeBuf(device, workEdgeAdj8)
+            }
+        }
+
+        func reset() {
+            let v = vertexCount
+            let e = edgeCount
+            let stK = topK
+            memset(vtCandA.contents(), 0xFF, v * stK * 4)
+            memset(vtCandB.contents(), 0xFF, v * stK * 4)
+            memset(eeCandA.contents(), 0xFF, e * stK * 4)
+            memset(eeCandB.contents(), 0xFF, e * stK * 4)
+            memset(vtRevA.contents(), 0xFF, v * 4 * 4)
+            memset(vtRevB.contents(), 0xFF, v * 4 * 4)
+            memset(eeRevA.contents(), 0xFF, e * 4 * 4)
+            memset(eeRevB.contents(), 0xFF, e * 4 * 4)
+            memset(faceHashCount.contents(), 0, Int(hashBuckets) * 2 * 4)
+            memset(doHashFlag.contents(), 0, 24)
+            let indPtr = indirectArgs.contents().assumingMemoryBound(to: UInt32.self)
+            for slot in 0..<2 {
+                indPtr[slot * 4 + 0] = 0
+                indPtr[slot * 4 + 1] = 1
+                indPtr[slot * 4 + 2] = 1
+                indPtr[slot * 4 + 3] = 0
+            }
+        }
+    }
+
     private static func makeBuf<T>(_ device: MTLDevice, _ arr: [T]) -> MTLBuffer {
         let len = max(16, arr.count * MemoryLayout<T>.stride)
         let buf = device.makeBuffer(length: len, options: .storageModeShared)!
@@ -563,229 +819,9 @@ public final class FastCollisionEngine {
             swept: normalizedConfig.bvhStride > 1, bodyFilter: bodyFilter
         )
 
-        // Static mesh buffers
-        bufFaces      = Self.makeBuf(device, mesh.faces)
-        bufEdges      = Self.makeBuf(device, mesh.edges)
-        bufVertGraph8 = Self.makeBuf(device, mesh.vertGraph8)
-        bufVertAdj8   = Self.makeBuf(device, mesh.vertAdj8)
-        bufFaceAdj4   = Self.makeBuf(device, mesh.faceAdj4)
-        bufFaceEdges  = Self.makeBuf(device, mesh.faceEdges)
-        bufEdgeAdj8   = Self.makeBuf(device, mesh.edgeAdj8)
-        bufVertFace2  = Self.makeBuf(device, mesh.vertFace2)
-
-        // ST-kNN buffers
+        // ST-kNN hash table size; its buffers are built with the ST-kNN workspace.
         let hb = fcd_core_choose_hash_buckets(UInt32(f), UInt32(e))
         self.hashBuckets = hb
-
-        bufFaceHashCount = Self.makeZeroBuf(device, Int(hb) * 2 * 4)
-        bufFaceHashSlots = Self.makeZeroBuf(device, Int(hb) * 8 * 4)
-        bufVtCandA       = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, v * stK)))
-        bufVtCandB       = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, v * stK)))
-        bufEeCandA        = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, e * stK)))
-        bufEeCandB        = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, e * stK)))
-        bufVtRevA         = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, v * 4)))
-        bufVtRevB         = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, v * 4)))
-        bufEeRevA         = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, e * 4)))
-        bufEeRevB         = Self.makeBuf(device, [UInt32](repeating: UInt32.max, count: max(1, e * 4)))
-        bufStPrevPos4     = Self.makeZeroBuf(device, max(1, v) * 16)
-        // [0..1] ping-pong CFL flags, [2] last build step, [3] its 1/cell (bits), [4] prev hash buf, [5] cur hash buf.
-        bufStDoHashFlag   = Self.makeZeroBuf(device, 24)
-        // [0..1] ping-pong st_prop_ee_long indirect args.
-        bufStIndirectArgs = Self.makeBuf(device, [
-            UInt32(0), 1, 1, 0,
-            UInt32(0), 1, 1, 0
-        ])
-        bufStLongEdgeQueue = device.makeBuffer(length: max(1, e) * 4, options: .storageModePrivate)!
-
-        // Adaptive Morton re-indexing for spatially incoherent (ID-shuffled / unstructured)
-        // single-scale meshes. Coherent meshes reuse the input arrays directly; heterogeneous
-        // multi-scale meshes also skip remapping so wide faces remain spread across SIMDgroups.
-        let longEdgeThresh = mesh.avgEdgeLen * 2.5
-        let longEdgeThreshSq = longEdgeThresh * longEdgeThresh
-        let rp = mesh.restPositions
-        var edgeSpanSum: Double = 0
-        var longEdgeCount = 0
-        for i in 0..<e {
-            let u0 = Int(mesh.edges[i * 2])
-            let u1 = Int(mesh.edges[i * 2 + 1])
-            edgeSpanSum += Double(abs(u0 - u1))
-            let dx = rp[u0 * 3] - rp[u1 * 3]
-            let dy = rp[u0 * 3 + 1] - rp[u1 * 3 + 1]
-            let dz = rp[u0 * 3 + 2] - rp[u1 * 3 + 2]
-            if dx * dx + dy * dy + dz * dz > longEdgeThreshSq {
-                longEdgeCount += 1
-            }
-        }
-        let avgEdgeSpan = e > 0 ? edgeSpanSum / Double(e) : 0.0
-        let multiScale = e > 0 && longEdgeCount * 100 >= e
-        let incoherent = v >= 1024 && !multiScale && avgEdgeSpan > 4.0 * sqrt(Double(v))
-        self.stRemap = incoherent
-
-        let workVertAdj8: [UInt32]
-        let workVertGraph8: [UInt32]
-        let workFaceAdj4: [UInt32]
-        let workEdgeAdj8: [UInt32]
-
-        if incoherent {
-            @inline(__always)
-            func expandBits(_ x0: UInt32) -> UInt32 {
-                var x = x0 & 0x3FF
-                x = (x | (x << 16)) & 0x030000FF
-                x = (x | (x << 8))  & 0x0300F00F
-                x = (x | (x << 4))  & 0x030C30C3
-                x = (x | (x << 2))  & 0x09249249
-                return x
-            }
-            @inline(__always)
-            func morton3D(_ x: Float, _ y: Float, _ z: Float) -> UInt32 {
-                let ix = UInt32(Float.minimum(Float.maximum(x * 1023.0, 0.0), 1023.0))
-                let iy = UInt32(Float.minimum(Float.maximum(y * 1023.0, 0.0), 1023.0))
-                let iz = UInt32(Float.minimum(Float.maximum(z * 1023.0, 0.0), 1023.0))
-                return (expandBits(ix) << 2) | (expandBits(iy) << 1) | expandBits(iz)
-            }
-            var minX = Float.greatestFiniteMagnitude, minY = minX, minZ = minX
-            var maxX = -Float.greatestFiniteMagnitude, maxY = maxX, maxZ = maxX
-            for i in 0..<v {
-                let x = rp[i * 3], y = rp[i * 3 + 1], z = rp[i * 3 + 2]
-                if x < minX { minX = x }; if x > maxX { maxX = x }
-                if y < minY { minY = y }; if y > maxY { maxY = y }
-                if z < minZ { minZ = z }; if z > maxZ { maxZ = z }
-            }
-            let invX = 1.0 / max(maxX - minX, 1.0e-6)
-            let invY = 1.0 / max(maxY - minY, 1.0e-6)
-            let invZ = 1.0 / max(maxZ - minZ, 1.0e-6)
-
-            var vKeys = [(UInt64, UInt32)]()
-            vKeys.reserveCapacity(v)
-            for i in 0..<v {
-                let code = morton3D((rp[i * 3] - minX) * invX, (rp[i * 3 + 1] - minY) * invY, (rp[i * 3 + 2] - minZ) * invZ)
-                let key = (UInt64(mesh.compIds[i]) << 32) | UInt64(code)
-                vKeys.append((key, UInt32(i)))
-            }
-            vKeys.sort { $0.0 < $1.0 }
-            let vPerm = vKeys.map { $0.1 }
-            var vInv = [UInt32](repeating: 0, count: v)
-            for newId in 0..<v { vInv[Int(vPerm[newId])] = UInt32(newId) }
-
-            var fKeys = [(UInt64, UInt32)]()
-            fKeys.reserveCapacity(f)
-            for i in 0..<f {
-                let a = Int(mesh.faces[i * 3]), b = Int(mesh.faces[i * 3 + 1]), c = Int(mesh.faces[i * 3 + 2])
-                let cx = (rp[a * 3] + rp[b * 3] + rp[c * 3]) * (1.0 / 3.0)
-                let cy = (rp[a * 3 + 1] + rp[b * 3 + 1] + rp[c * 3 + 1]) * (1.0 / 3.0)
-                let cz = (rp[a * 3 + 2] + rp[b * 3 + 2] + rp[c * 3 + 2]) * (1.0 / 3.0)
-                let code = morton3D((cx - minX) * invX, (cy - minY) * invY, (cz - minZ) * invZ)
-                let key = (UInt64(mesh.compIds[a]) << 32) | UInt64(code)
-                fKeys.append((key, UInt32(i)))
-            }
-            fKeys.sort { $0.0 < $1.0 }
-            let fPerm = fKeys.map { $0.1 }
-            var fInv = [UInt32](repeating: 0, count: f)
-            for newId in 0..<f { fInv[Int(fPerm[newId])] = UInt32(newId) }
-
-            var eKeys = [(UInt64, UInt32)]()
-            eKeys.reserveCapacity(e)
-            for i in 0..<e {
-                let a = Int(mesh.edges[i * 2]), b = Int(mesh.edges[i * 2 + 1])
-                let mx = 0.5 * (rp[a * 3] + rp[b * 3])
-                let my = 0.5 * (rp[a * 3 + 1] + rp[b * 3 + 1])
-                let mz = 0.5 * (rp[a * 3 + 2] + rp[b * 3 + 2])
-                let code = morton3D((mx - minX) * invX, (my - minY) * invY, (mz - minZ) * invZ)
-                let key = (UInt64(mesh.compIds[a]) << 32) | UInt64(code)
-                eKeys.append((key, UInt32(i)))
-            }
-            eKeys.sort { $0.0 < $1.0 }
-            let ePerm = eKeys.map { $0.1 }
-            var eInv = [UInt32](repeating: 0, count: e)
-            for newId in 0..<e { eInv[Int(ePerm[newId])] = UInt32(newId) }
-
-            func remapTable(_ src: [UInt32], perm: [UInt32], valInv: [UInt32], stride: Int) -> [UInt32] {
-                let n = perm.count
-                var dst = [UInt32](repeating: UInt32.max, count: n * stride)
-                for newI in 0..<n {
-                    let oldI = Int(perm[newI])
-                    let sBase = oldI * stride
-                    let dBase = newI * stride
-                    for k in 0..<stride {
-                        let val = src[sBase + k]
-                        if val != UInt32.max { dst[dBase + k] = valInv[Int(val)] }
-                    }
-                }
-                return dst
-            }
-
-            let mFaces     = remapTable(mesh.faces,      perm: fPerm, valInv: vInv, stride: 3)
-            let mEdges     = remapTable(mesh.edges,      perm: ePerm, valInv: vInv, stride: 2)
-            let mFaceEdges = remapTable(mesh.faceEdges,  perm: fPerm, valInv: eInv, stride: 3)
-            let mVertFace2 = remapTable(mesh.vertFace2,  perm: vPerm, valInv: fInv, stride: 2)
-            workVertAdj8   = remapTable(mesh.vertAdj8,   perm: vPerm, valInv: vInv, stride: 8)
-            workVertGraph8 = remapTable(mesh.vertGraph8, perm: vPerm, valInv: vInv, stride: 8)
-            workFaceAdj4   = remapTable(mesh.faceAdj4,   perm: fPerm, valInv: fInv, stride: 4)
-            workEdgeAdj8   = remapTable(mesh.edgeAdj8,   perm: ePerm, valInv: eInv, stride: 8)
-
-            bufStPos       = Self.makeZeroBuf(device, max(1, v) * 12)
-            bufStVertPerm  = Self.makeBuf(device, vPerm)
-            bufStFacePerm  = Self.makeBuf(device, fPerm)
-            bufStEdgePerm  = Self.makeBuf(device, ePerm)
-            bufStFaces     = Self.makeBuf(device, mFaces)
-            bufStEdges     = Self.makeBuf(device, mEdges)
-            bufStFaceEdges = Self.makeBuf(device, mFaceEdges)
-            bufStVertFace2 = Self.makeBuf(device, mVertFace2)
-            if let ids = self.bodyIds {
-                var remappedBodies = [UInt32](repeating: 0, count: max(1, v))
-                for newI in 0..<v { remappedBodies[newI] = ids[Int(vPerm[newI])] }
-                bufStBodyIds = Self.makeBuf(device, remappedBodies)
-            } else {
-                bufStBodyIds = nil
-            }
-        } else {
-            workVertAdj8   = mesh.vertAdj8
-            workVertGraph8 = mesh.vertGraph8
-            workFaceAdj4   = mesh.faceAdj4
-            workEdgeAdj8   = mesh.edgeAdj8
-
-            bufStPos       = nil
-            bufStVertPerm  = nil
-            bufStFacePerm  = nil
-            bufStEdgePerm  = nil
-            bufStFaces     = bufFaces
-            bufStEdges     = bufEdges
-            bufStFaceEdges = bufFaceEdges
-            bufStVertFace2 = bufVertFace2
-            bufStBodyIds   = self.bodyIds.map { Self.makeBuf(device, $0) }
-        }
-
-        // Compact 16-bit delta-encoded topology tables when all neighbor offsets fit in Int16.
-        func tryPackDelta16(_ src: [UInt32], count: Int, stride: Int) -> [Int16]? {
-            var dst = [Int16](repeating: Int16.min, count: max(1, count * stride))
-            for i in 0..<count {
-                let base = i * stride
-                for k in 0..<stride {
-                    let val = src[base + k]
-                    if val == UInt32.max { continue }
-                    let diff = Int(val) - i
-                    if diff < -32767 || diff > 32767 { return nil }
-                    dst[base + k] = Int16(diff)
-                }
-            }
-            return dst
-        }
-        if let va16 = tryPackDelta16(workVertAdj8, count: v, stride: 8),
-           let vg16 = tryPackDelta16(workVertGraph8, count: v, stride: 8),
-           let fa16 = tryPackDelta16(workFaceAdj4, count: f, stride: 4),
-           let ea16 = tryPackDelta16(workEdgeAdj8, count: e, stride: 8) {
-            self.stCompactTopo = true
-            bufStVertAdj8   = Self.makeBuf(device, va16)
-            bufStVertGraph8 = Self.makeBuf(device, vg16)
-            bufStFaceAdj4   = Self.makeBuf(device, fa16)
-            bufStEdgeAdj8   = Self.makeBuf(device, ea16)
-        } else {
-            self.stCompactTopo = false
-            bufStVertAdj8   = incoherent ? Self.makeBuf(device, workVertAdj8)   : bufVertAdj8
-            bufStVertGraph8 = incoherent ? Self.makeBuf(device, workVertGraph8) : bufVertGraph8
-            bufStFaceAdj4   = incoherent ? Self.makeBuf(device, workFaceAdj4)   : bufFaceAdj4
-            bufStEdgeAdj8   = incoherent ? Self.makeBuf(device, workEdgeAdj8)   : bufEdgeAdj8
-        }
 
         stU.vertexCount = UInt32(v)
         stU.faceCount = UInt32(f)
@@ -837,18 +873,22 @@ public final class FastCollisionEngine {
         gridU.cellSizeF = cF
         gridU.cellSizeE = cE
 
-        // Standalone buffers
-        bufStandalonePos      = Self.makeBuf(device, mesh.restPositions)
-        bufStandaloneVtV      = Self.makeZeroBuf(device, resultVtCapacity * 4)
-        bufStandaloneVtF      = Self.makeZeroBuf(device, resultVtCapacity * 4)
-        bufStandaloneEe0      = Self.makeZeroBuf(device, resultEeCapacity * 4)
-        bufStandaloneEe1      = Self.makeZeroBuf(device, resultEeCapacity * 4)
-        bufStandaloneCounters = Self.makeZeroBuf(device, 64)
-        // Keep BVH construction in setup for BVH callers. Other backends can switch later.
-        if config.backend == .bvh8 { _ = bvh8Buffers }
-        if config.backend == .stKnn { _ = stGeoBuffers }
-        if config.backend == .gridHash { _ = gridHashBuffers }
+        // Build everything the selected backend binds in setup (BVH construction included). Another
+        // backend allocates its buffers on its first step after a switch and keeps them afterwards.
+        if config.backend == .bvh8 { _ = bufVertAdj8; _ = bvh8Buffers }
+        if config.backend == .stKnn { _ = ensureStKnn(); _ = stGeoBuffers }
+        if config.backend == .gridHash { _ = (bufFaces, bufEdges, bufVertAdj8); _ = gridHashBuffers }
         if config.backend == .meshletKnn { _ = try ensureMeshletKnn(queryRadius: config.queryRadius) }
+    }
+
+    private func ensureStKnn() -> StKnnWorkspace {
+        if let existing = stKnn { return existing }
+        let built = StKnnWorkspace(
+            device: device, mesh: mesh, bodyIds: bodyIds, topK: pipelines.stTopK, hashBuckets: hashBuckets,
+            faces: { bufFaces }, edges: { bufEdges }, vertAdj8: { bufVertAdj8 }
+        )
+        stKnn = built
+        return built
     }
 
     /// Edge samples and cluster extents are sized for the build radius, so a smaller radius rebuilds;
@@ -873,9 +913,10 @@ public final class FastCollisionEngine {
     // Match the CUDA regression's history with discovery disabled. A synchronous
     // detect after this reset reads A and retries the older tail in B.
     internal func seedStEdgeHistoryForTesting(previous: [UInt32], older: [UInt32]) {
-        precondition(config.backend == .stKnn && config.hashStride == 0 && pipelines.stTopK == 8 && !stRemap)
+        let st = ensureStKnn()
+        precondition(config.backend == .stKnn && config.hashStride == 0 && pipelines.stTopK == 8 && !st.remap)
         reset()
-        for (ids, buffer) in [(previous, bufEeCandA), (older, bufEeCandB)] {
+        for (ids, buffer) in [(previous, st.eeCandA), (older, st.eeCandB)] {
             precondition(ids.count == mesh.edgeCount * 8 && !ids.isEmpty)
             precondition(ids.allSatisfy { $0 == UInt32.max || Int($0) < mesh.edgeCount })
             ids.withUnsafeBytes { bytes in
@@ -890,29 +931,11 @@ public final class FastCollisionEngine {
     public func reset() {
         lastFoundVtCount = 0
         lastFoundEeCount = 0
-        let v = mesh.vertexCount
-        let e = mesh.edgeCount
-        let stK = pipelines.stTopK
-        memset(bufVtCandA.contents(), 0xFF, v * stK * 4)
-        memset(bufVtCandB.contents(), 0xFF, v * stK * 4)
-        memset(bufEeCandA.contents(), 0xFF, e * stK * 4)
-        memset(bufEeCandB.contents(), 0xFF, e * stK * 4)
-        memset(bufVtRevA.contents(), 0xFF, v * 4 * 4)
-        memset(bufVtRevB.contents(), 0xFF, v * 4 * 4)
-        memset(bufEeRevA.contents(), 0xFF, e * 4 * 4)
-        memset(bufEeRevB.contents(), 0xFF, e * 4 * 4)
+        // An ST-kNN workspace that does not exist yet starts in this state when it is built.
+        stKnn?.reset()
         memset(bufBvh8FastFlag.contents(), 0, 16)
         if config.backend == .bvh8 { bvh8Buffers.resetWarmStart() }
         if config.backend == .gridHash { gridHashBuffers.resetWarmStart() }
-        memset(bufFaceHashCount.contents(), 0, Int(hashBuckets) * 2 * 4)
-        memset(bufStDoHashFlag.contents(), 0, 24)
-        let indPtr = bufStIndirectArgs.contents().assumingMemoryBound(to: UInt32.self)
-        for slot in 0..<2 {
-            indPtr[slot * 4 + 0] = 0
-            indPtr[slot * 4 + 1] = 1
-            indPtr[slot * 4 + 2] = 1
-            indPtr[slot * 4 + 3] = 0
-        }
         stHashStateMayBeSet = false
         lastStRadius = 0
         meshletKnn?.reset()
@@ -1449,6 +1472,7 @@ public final class FastCollisionEngine {
         }
 
         // --- ST-kNN (Spatio-Temporal k-NN Graph-JFA + Rotating Lossy Hash Sampler) ---
+        let st = ensureStKnn()
         stepCounter &+= 1
         var pingIdx: UInt32 = 0
         var cflCheckInt: Int32 = 0
@@ -1469,18 +1493,18 @@ public final class FastCollisionEngine {
             stU.doHash |= 8 // FCD_ST_FLAG_PRESERVE_COUNTERS
         }
         let ping = (pingIdx == 0)
-        let vtIn     = ping ? bufVtCandA : bufVtCandB
-        let vtOut    = ping ? bufVtCandB : bufVtCandA
-        let eeIn     = ping ? bufEeCandA : bufEeCandB
-        let eeOut    = ping ? bufEeCandB : bufEeCandA
-        let vtRevIn  = ping ? bufVtRevA : bufVtRevB
-        let vtRevOut = ping ? bufVtRevB : bufVtRevA
-        let eeRevIn  = ping ? bufEeRevA : bufEeRevB
-        let eeRevOut = ping ? bufEeRevB : bufEeRevA
+        let vtIn     = ping ? st.vtCandA : st.vtCandB
+        let vtOut    = ping ? st.vtCandB : st.vtCandA
+        let eeIn     = ping ? st.eeCandA : st.eeCandB
+        let eeOut    = ping ? st.eeCandB : st.eeCandA
+        let vtRevIn  = ping ? st.vtRevA : st.vtRevB
+        let vtRevOut = ping ? st.vtRevB : st.vtRevA
+        let eeRevIn  = ping ? st.eeRevA : st.eeRevB
+        let eeRevOut = ping ? st.eeRevB : st.eeRevA
 
         let cflSlot = Int(stU.detectCount & 1)
-        let activePos = bufStPos ?? bufPos
-        let cflPso = stRemap ? pipelines.psoStCflCheckRemap : pipelines.psoStCflCheck
+        let activePos = st.pos ?? bufPos
+        let cflPso = st.remap ? pipelines.psoStCflCheckRemap : pipelines.psoStCflCheck
         let cflRan = !doHashActive && cflCheckInt != 0
         var forgetBuild: UInt32 = 0
 
@@ -1490,11 +1514,11 @@ public final class FastCollisionEngine {
             enc.setComputePipelineState(cflPso)
             enc.setBytes(&stU, length: MemoryLayout<FcdStParams>.stride, index: 0)
             enc.setBuffer(bufPos, offset: 0, index: 1)
-            enc.setBuffer(bufStPrevPos4, offset: 0, index: 2)
-            enc.setBuffer(bufStDoHashFlag, offset: 0, index: 3)
+            enc.setBuffer(st.prevPos4, offset: 0, index: 2)
+            enc.setBuffer(st.doHashFlag, offset: 0, index: 3)
             enc.setBuffer(counters, offset: 0, index: 4)
-            enc.setBuffer(bufStIndirectArgs, offset: 0, index: 5)
-            if let stPos = bufStPos, let vertPerm = bufStVertPerm {
+            enc.setBuffer(st.indirectArgs, offset: 0, index: 5)
+            if let stPos = st.pos, let vertPerm = st.vertPerm {
                 enc.setBuffer(stPos, offset: 0, index: 6)
                 enc.setBuffer(vertPerm, offset: 0, index: 7)
             }
@@ -1509,28 +1533,28 @@ public final class FastCollisionEngine {
 
         // Rewrite per-step geometry records, clear the inactive hash count buffer while filling the active one,
         // and gather Morton-remapped vertex positions on non-CFL steps (eliminating st_clear_hash dispatch).
-        // gatherRemap is true only when stRemap && !cflRan (if cflRan, st_cfl_check already gathered into bufStPos),
+        // gatherRemap is true only when st.remap && !cflRan (if cflRan, st_cfl_check already gathered into st.pos),
         // so kRemap gathers from bufPos via vertPerm with no double permutation.
         let geo = stGeoBuffers
-        let gatherRemap = stRemap && !cflRan
-        precondition(!gatherRemap || (bufStPos != nil && bufStVertPerm != nil))
+        let gatherRemap = st.remap && !cflRan
+        precondition(!gatherRemap || (st.pos != nil && st.vertPerm != nil))
         let clearThreads = (doHashActive || cflRan) ? ((Int(hashBuckets) + 3) >> 2) : 0
         let packThreads = max(max(f, e), max(gatherRemap ? v : 0, clearThreads))
         enc.setComputePipelineState(gatherRemap ? pipelines.psoStPackInsertRemap : pipelines.psoStPackInsert)
         enc.setBytes(&stU, length: MemoryLayout<FcdStParams>.stride, index: 0)
         enc.setBuffer(gatherRemap ? bufPos : activePos, offset: 0, index: 1)
-        enc.setBuffer(bufStFaces, offset: 0, index: 2)
-        enc.setBuffer(bufFaceHashCount, offset: 0, index: 3)
-        enc.setBuffer(bufFaceHashSlots, offset: 0, index: 4)
-        enc.setBuffer(bufStEdges, offset: 0, index: 5)
+        enc.setBuffer(st.faces, offset: 0, index: 2)
+        enc.setBuffer(st.faceHashCount, offset: 0, index: 3)
+        enc.setBuffer(st.faceHashSlots, offset: 0, index: 4)
+        enc.setBuffer(st.edges, offset: 0, index: 5)
         enc.setBuffer(geo.face, offset: 0, index: 6)
         enc.setBuffer(geo.edge, offset: 0, index: 7)
-        enc.setBuffer(bufStDoHashFlag, offset: 0, index: 8)
-        enc.setBuffer(bufStLongEdgeQueue, offset: 0, index: 9)
-        enc.setBuffer(bufStIndirectArgs, offset: 0, index: 10)
+        enc.setBuffer(st.doHashFlag, offset: 0, index: 8)
+        enc.setBuffer(st.longEdgeQueue, offset: 0, index: 9)
+        enc.setBuffer(st.indirectArgs, offset: 0, index: 10)
         enc.setBuffer(counters, offset: 0, index: 11)
         enc.setBytes(&forgetBuild, length: 4, index: 12)
-        if gatherRemap, let stPos = bufStPos, let vertPerm = bufStVertPerm {
+        if gatherRemap, let stPos = st.pos, let vertPerm = st.vertPerm {
             enc.setBuffer(stPos, offset: 0, index: 13)
             enc.setBuffer(vertPerm, offset: 0, index: 14)
         }
@@ -1541,30 +1565,30 @@ public final class FastCollisionEngine {
         let alwaysHash = doHashActive
         let fastMode = config.fastBudget
         if v > 0 {
-            enc.setComputePipelineState(pipelines.psoStVt(doHash: alwaysHash, remap: stRemap, compact: stCompactTopo, fastMode: fastMode))
+            enc.setComputePipelineState(pipelines.psoStVt(doHash: alwaysHash, remap: st.remap, compact: st.compactTopo, fastMode: fastMode))
             enc.setBytes(&stU, length: MemoryLayout<FcdStParams>.stride, index: 0)
             enc.setBuffer(activePos, offset: 0, index: 1)
             enc.setBuffer(geo.face, offset: 0, index: 2)
-            enc.setBuffer(bufStVertGraph8, offset: 0, index: 3)
-            enc.setBuffer(bufStFaceAdj4, offset: 0, index: 4)
-            enc.setBuffer(bufFaceHashCount, offset: 0, index: 5)
-            enc.setBuffer(bufFaceHashSlots, offset: 0, index: 6)
+            enc.setBuffer(st.vertGraph8, offset: 0, index: 3)
+            enc.setBuffer(st.faceAdj4, offset: 0, index: 4)
+            enc.setBuffer(st.faceHashCount, offset: 0, index: 5)
+            enc.setBuffer(st.faceHashSlots, offset: 0, index: 6)
             enc.setBuffer(vtIn, offset: 0, index: 7)
             enc.setBuffer(vtOut, offset: 0, index: 8)
             enc.setBuffer(counters, offset: 0, index: 9)
             enc.setBuffer(vtPairV, offset: 0, index: 10)
             enc.setBuffer(vtPairF, offset: 0, index: 11)
-            enc.setBuffer(bufStPrevPos4, offset: 0, index: 12)
-            enc.setBuffer(bufStDoHashFlag, offset: 0, index: 13)
-            enc.setBuffer(bufStVertFace2, offset: 0, index: 14)
+            enc.setBuffer(st.prevPos4, offset: 0, index: 12)
+            enc.setBuffer(st.doHashFlag, offset: 0, index: 13)
+            enc.setBuffer(st.vertFace2, offset: 0, index: 14)
             enc.setBuffer(vtRevIn, offset: 0, index: 15)
             enc.setBuffer(vtRevOut, offset: 0, index: 16)
-            enc.setBuffer(bufStVertAdj8, offset: 0, index: 17)
-            if let vertPerm = bufStVertPerm, let facePerm = bufStFacePerm {
+            enc.setBuffer(st.vertAdj8, offset: 0, index: 17)
+            if let vertPerm = st.vertPerm, let facePerm = st.facePerm {
                 enc.setBuffer(vertPerm, offset: 0, index: 18)
                 enc.setBuffer(facePerm, offset: 0, index: 19)
             }
-            if let stBodyIds = bufStBodyIds {
+            if let stBodyIds = st.bodyIds {
                 enc.setBuffer(stBodyIds, offset: 0, index: 20)
             }
             enc.dispatchThreadgroups(MTLSize(width: (v + 127) / 128, height: 1, depth: 1),
@@ -1573,56 +1597,56 @@ public final class FastCollisionEngine {
         }
 
         if e > 0 {
-            enc.setComputePipelineState(pipelines.psoStEeLong(doHash: alwaysHash, remap: stRemap, compact: stCompactTopo))
+            enc.setComputePipelineState(pipelines.psoStEeLong(doHash: alwaysHash, remap: st.remap, compact: st.compactTopo))
             enc.setBytes(&stU, length: MemoryLayout<FcdStParams>.stride, index: 0)
             enc.setBuffer(geo.edge, offset: 0, index: 1)
-            enc.setBuffer(bufStEdgeAdj8, offset: 0, index: 3)
+            enc.setBuffer(st.edgeAdj8, offset: 0, index: 3)
             enc.setBuffer(vtOut, offset: 0, index: 4)
-            enc.setBuffer(bufStFaceEdges, offset: 0, index: 5)
+            enc.setBuffer(st.faceEdges, offset: 0, index: 5)
             enc.setBuffer(eeIn, offset: 0, index: 6)
             enc.setBuffer(eeOut, offset: 0, index: 7)
             enc.setBuffer(counters, offset: 0, index: 8)
             enc.setBuffer(eePair0, offset: 0, index: 9)
             enc.setBuffer(eePair1, offset: 0, index: 10)
-            enc.setBuffer(bufStVertAdj8, offset: 0, index: 11)
-            enc.setBuffer(bufFaceHashCount, offset: 0, index: 12)
-            enc.setBuffer(bufFaceHashSlots, offset: 0, index: 13)
-            enc.setBuffer(bufStDoHashFlag, offset: 0, index: 14)
+            enc.setBuffer(st.vertAdj8, offset: 0, index: 11)
+            enc.setBuffer(st.faceHashCount, offset: 0, index: 12)
+            enc.setBuffer(st.faceHashSlots, offset: 0, index: 13)
+            enc.setBuffer(st.doHashFlag, offset: 0, index: 14)
             enc.setBuffer(eeRevIn, offset: 0, index: 15)
             enc.setBuffer(eeRevOut, offset: 0, index: 16)
-            enc.setBuffer(bufStLongEdgeQueue, offset: 0, index: 17)
-            if let edgePerm = bufStEdgePerm {
+            enc.setBuffer(st.longEdgeQueue, offset: 0, index: 17)
+            if let edgePerm = st.edgePerm {
                 enc.setBuffer(edgePerm, offset: 0, index: 18)
             }
-            if let stBodyIds = bufStBodyIds {
+            if let stBodyIds = st.bodyIds {
                 enc.setBuffer(stBodyIds, offset: 0, index: 19)
             }
-            enc.dispatchThreadgroups(indirectBuffer: bufStIndirectArgs, indirectBufferOffset: cflSlot * 16,
+            enc.dispatchThreadgroups(indirectBuffer: st.indirectArgs, indirectBufferOffset: cflSlot * 16,
                                      threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1))
             enc.memoryBarrier(scope: .buffers)
 
-            enc.setComputePipelineState(pipelines.psoStEe(doHash: alwaysHash, remap: stRemap, compact: stCompactTopo, fastMode: fastMode))
+            enc.setComputePipelineState(pipelines.psoStEe(doHash: alwaysHash, remap: st.remap, compact: st.compactTopo, fastMode: fastMode))
             enc.setBytes(&stU, length: MemoryLayout<FcdStParams>.stride, index: 0)
             enc.setBuffer(geo.edge, offset: 0, index: 1)
-            enc.setBuffer(bufStEdgeAdj8, offset: 0, index: 3)
+            enc.setBuffer(st.edgeAdj8, offset: 0, index: 3)
             enc.setBuffer(vtOut, offset: 0, index: 4)
-            enc.setBuffer(bufStFaceEdges, offset: 0, index: 5)
+            enc.setBuffer(st.faceEdges, offset: 0, index: 5)
             enc.setBuffer(eeIn, offset: 0, index: 6)
             enc.setBuffer(eeOut, offset: 0, index: 7)
             enc.setBuffer(counters, offset: 0, index: 8)
             enc.setBuffer(eePair0, offset: 0, index: 9)
             enc.setBuffer(eePair1, offset: 0, index: 10)
-            enc.setBuffer(bufStVertAdj8, offset: 0, index: 11)
-            enc.setBuffer(bufFaceHashCount, offset: 0, index: 12)
-            enc.setBuffer(bufFaceHashSlots, offset: 0, index: 13)
-            enc.setBuffer(bufStDoHashFlag, offset: 0, index: 14)
+            enc.setBuffer(st.vertAdj8, offset: 0, index: 11)
+            enc.setBuffer(st.faceHashCount, offset: 0, index: 12)
+            enc.setBuffer(st.faceHashSlots, offset: 0, index: 13)
+            enc.setBuffer(st.doHashFlag, offset: 0, index: 14)
             enc.setBuffer(eeRevIn, offset: 0, index: 15)
             enc.setBuffer(eeRevOut, offset: 0, index: 16)
-            if let edgePerm = bufStEdgePerm {
+            if let edgePerm = st.edgePerm {
                 enc.setBuffer(edgePerm, offset: 0, index: 17)
             }
-            enc.setBuffer(bufStIndirectArgs, offset: 0, index: 18)
-            if let stBodyIds = bufStBodyIds {
+            enc.setBuffer(st.indirectArgs, offset: 0, index: 18)
+            if let stBodyIds = st.bodyIds {
                 enc.setBuffer(stBodyIds, offset: 0, index: 19)
             }
             enc.dispatchThreadgroups(MTLSize(width: (e + 127) / 128, height: 1, depth: 1),
