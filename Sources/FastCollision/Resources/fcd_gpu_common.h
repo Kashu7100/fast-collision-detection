@@ -317,6 +317,65 @@ FCD_GPU_FN float fcd_tri_dist_sq(FcdF3 a, FcdF3 b, FcdF3 c, FcdF3 p) {
     return fcd_dot(diff, diff);
 }
 
+/* A zero dot may come from cancellation. Defer its plane test too.
+ * Keep the old path when the squared normal is not finite and normal. */
+FCD_GPU_FN bool fcd_plane_square_at_risk(float d, float nn) {
+    const float m = d < 0.0f ? -d : d;
+    return (m < 0x1p-63f ||
+            (m >= 0x1p64f && m <= 0x1.fffffep127f)) &&
+           nn >= 0x1p-126f && nn <= 0x1.fffffep127f;
+}
+
+// Scope the host GCC reassociation override to the compensated fallback.
+#if defined(__FAST_MATH__) && defined(__GNUC__) && !defined(__clang__) && \
+    !defined(__CUDACC__) && !defined(__METAL_VERSION__)
+#define FCD_PLANE_RESTORE_GCC_OPTIONS
+#pragma GCC push_options
+#pragma GCC optimize ("no-fast-math", "fp-contract=off")
+#endif
+
+/* Rounding residue of s = a+b. These corrections require ordered
+ * binary32 operations, without reassociation or intermediate overflow. */
+FCD_GPU_FN float fcd_sum_tail(float a, float b, float s) {
+    const float v = s - a;
+    return (a - (s - v)) + (b - v);
+}
+
+/* One component of the scalar triple product, x*(a*b-c*d).
+ * Retain the product errors before subtracting the two terms. */
+FCD_GPU_FN float fcd_triple_term(float x, float a, float b, float c, float d,
+                                 FCD_THREAD float& tail) {
+    const float p = fcd_fma(a, b, 0.0f), q = fcd_fma(c, d, 0.0f);
+    const float u = p - q;
+    const float e = fcd_sum_tail(p, -q, u) +
+                    (fcd_fma(a, b, -p) - fcd_fma(c, d, -q));
+    const float h = fcd_fma(x, u, 0.0f);
+    tail = fcd_fma(x, e, fcd_fma(x, u, -h));
+    return h;
+}
+
+/* Only for a face interior with a positive squared normal. In a
+ * coordinate plane the perpendicular offset is already available. */
+FCD_GPU_FN float fcd_face_plane_sq(FcdF3 ab, FcdF3 ac, FcdF3 ap, float nn) {
+    if (ab.x == 0.0f && ac.x == 0.0f) return ap.x * ap.x;
+    if (ab.y == 0.0f && ac.y == 0.0f) return ap.y * ap.y;
+    if (ab.z == 0.0f && ac.z == 0.0f) return ap.z * ap.z;
+    float ex, ey, ez;
+    const float x = fcd_triple_term(ap.x, ab.y, ac.z, ab.z, ac.y, ex);
+    const float y = fcd_triple_term(ap.y, ab.z, ac.x, ab.x, ac.z, ey);
+    const float z = fcd_triple_term(ap.z, ab.x, ac.y, ab.y, ac.x, ez);
+    const float s = x + y, h = s + z;
+    const float d = h + ((fcd_sum_tail(x, y, s) + fcd_sum_tail(s, z, h)) +
+                         ((ex + ey) + ez));
+    // Avoid the out-of-range square. The quotient must be representable.
+    return (d / nn) * d;
+}
+
+#ifdef FCD_PLANE_RESTORE_GCC_OPTIONS
+#pragma GCC pop_options
+#undef FCD_PLANE_RESTORE_GCC_OPTIONS
+#endif
+
 FCD_GPU_FN float fcd_tri_dist_sq_bounded(FcdF3 a, FcdF3 b, FcdF3 c, FcdF3 p, float r2) {
     float collapsedD2;
     if (fcd_collapsed_tri_dist_sq(a, b, c, p, collapsedD2)) return collapsedD2;
@@ -327,7 +386,9 @@ FCD_GPU_FN float fcd_tri_dist_sq_bounded(FcdF3 a, FcdF3 b, FcdF3 c, FcdF3 p, flo
     const FcdF3 n = fcd_cross(ab, ac);
     const float dPlane = fcd_dot(ap, n);
     const float nn = fcd_dot(n, n);
-    if (dPlane * dPlane > r2 * nn) return 1.0e20f;
+    const bool retry = fcd_plane_square_at_risk(dPlane, nn);
+    if (!retry && dPlane * dPlane > r2 * nn)
+        return r2 < 1.0e20f ? 1.0e20f : 0x1.fffffep127f;
 
     const float d1 = fcd_dot(ab, ap), d2 = fcd_dot(ac, ap);
     if (d1 <= 0.0f && d2 <= 0.0f) return fcd_dot(ap, ap);
@@ -359,6 +420,7 @@ FCD_GPU_FN float fcd_tri_dist_sq_bounded(FcdF3 a, FcdF3 b, FcdF3 c, FcdF3 p, flo
         return fcd_dot(diff, diff);
     }
 
+    if (retry) return fcd_face_plane_sq(ab, ac, ap, nn);
     return (nn > 0.0f) ? (dPlane * dPlane / nn) : fcd_tri_dist_sq(a, b, c, p);
 }
 
@@ -443,7 +505,9 @@ FCD_GPU_FN float fcd_tri_dist_sq_bounded_branchless(FcdF3 a, FcdF3 b, FcdF3 c, F
         if (fcd_collapsed_tri_dist_sq(a, b, c, p, collapsedD2)) return collapsedD2;
     }
     const float dPlane = fcd_dot(ap, n);
-    if (dPlane * dPlane > r2 * nn) return 1.0e20f;
+    const bool retry = fcd_plane_square_at_risk(dPlane, nn);
+    if (!retry && dPlane * dPlane > r2 * nn)
+        return r2 < 1.0e20f ? 1.0e20f : 0x1.fffffep127f;
 
     const FcdF3 bp = p - b;
     const FcdF3 cp = p - c;
@@ -475,8 +539,12 @@ FCD_GPU_FN float fcd_tri_dist_sq_bounded_branchless(FcdF3 a, FcdF3 b, FcdF3 c, F
     const float t = (den != 0.0f) ? (num / den) : 0.0f;
     const FcdF3 diff = fcd_fma3(dir, -t, orig);
     const float bndD2 = fcd_dot(diff, diff);
-    const float intD2 = (nn > 0.0f) ? ((dPlane * dPlane) / nn) : bndD2;
     const bool onBnd = (rA | rB | rC | rAB | rAC | rBC) != 0;
+    if (retry) {
+        if (onBnd) return bndD2;
+        return fcd_face_plane_sq(ab, ac, ap, nn);
+    }
+    const float intD2 = (nn > 0.0f) ? ((dPlane * dPlane) / nn) : bndD2;
     return fcd_select_f32(onBnd, bndD2, intD2);
 }
 

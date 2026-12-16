@@ -397,6 +397,35 @@ static void testGpuMathPrimitives() {
     EXPECT_NEAR(fcd_tri_dist_sq_bounded(a, b, c, fcd_f3(0.25f, 0.25f, 0.5f), 0.30f), 0.25f, 1e-6f);
     EXPECT_TRUE(fcd_tri_dist_sq_bounded(a, b, c, fcd_f3(0.25f, 0.25f, 0.5f), 0.10f) > 1e10f);
 
+    // A rejected plane must never enter Top-K, even when r*r > 1e20f.
+    const float bigR2 = 0x1p70f;
+    const FcdF3 outside = fcd_f3(0.25f, 0.25f, 0x1p36f);
+    const FcdF3 inside = fcd_f3(0.25f, 0.25f, 0x1p34f);
+    EXPECT_TRUE(fcd_tri_dist_sq_bounded(a, b, c, outside, bigR2) >= bigR2);
+    EXPECT_TRUE(fcd_tri_dist_sq_bounded_branchless(a, b, c, outside, bigR2) >= bigR2);
+    EXPECT_TRUE(fcd_tri_dist_sq_bounded(a, b, c, inside, bigR2) == 0x1p68f);
+    EXPECT_TRUE(fcd_tri_dist_sq_bounded_branchless(a, b, c, inside, bigR2) == 0x1p68f);
+
+    // As in the benchmark oracle, compare the float squared distances strictly.
+    const FcdF3 tinyB = fcd_f3(0x1p-30f, 0, 0);
+    const FcdF3 tinyC = fcd_f3(0, 0x1.0abc22p-30f, 0);
+    const float radius = 0.0075f;
+    const float prev = std::nextafter(radius, 0.0f);
+    for (float z : {radius, prev}) {
+        const FcdF3 vertex = fcd_f3(-0x1p-30f, -0x1p-30f, z);
+        EXPECT_TRUE(fcd_tri_dist_sq_bounded(a, tinyB, tinyC, vertex, z*z) == z*z);
+        EXPECT_TRUE(fcd_tri_dist_sq_bounded_branchless(a, tinyB, tinyC, vertex, z*z) == z*z);
+    }
+
+    // Plane numerator underflows or overflows despite finite squared distance.
+    for (float scale : {0x1p-26f, 0x1p24f}) {
+        const FcdF3 u = fcd_f3(scale, 0, 0), v = fcd_f3(0, scale, 0);
+        const FcdF3 q = fcd_f3(scale/4, scale/4, scale/8);
+        const float dSq = (scale/8) * (scale/8);
+        EXPECT_TRUE(fcd_tri_dist_sq_bounded(a, u, v, q, 2*dSq) == dSq);
+        EXPECT_TRUE(fcd_tri_dist_sq_bounded_branchless(a, u, v, q, 2*dSq) == dSq);
+    }
+
     // PR #23 collapsed triangle (coincident corners reduce face to segment) in all 6 corner orders
     const FcdF3 c0 = fcd_f3(0.0f, 0.0f, 0.0f);
     const FcdF3 c1 = fcd_f3(0.02f, 0.0f, 0.0f);
