@@ -21,10 +21,18 @@ __device__ inline bool near4(const Scene4 &s, int u, int v) {
     return false;
 }
 
+template <bool QuickReject = false>
 __device__ inline bool exterior(const Scene4 &s, int u, int t) {
     int3 f = s.faces[t];
-    return s.component[u] != s.component[f.x] ||
-           fcd_tri_dist_sq_branchless(s.rest[f.x], s.rest[f.y], s.rest[f.z], s.rest[u]) >= s.r2;
+    if (s.component[u] != s.component[f.x])
+        return true;
+    if constexpr (QuickReject) {
+        // One rest vertex well inside the radius certifies that the face is local.
+        float3 d = f3_sub(s.rest[f.x], s.rest[u]);
+        if (f3_dot(d, d) < s.r2 * 0.9999f)
+            return false;
+    }
+    return fcd_tri_dist_sq_branchless(s.rest[f.x], s.rest[f.y], s.rest[f.z], s.rest[u]) >= s.r2;
 }
 namespace fast4 {
 constexpr unsigned ALL = 0xffffffffu;
@@ -115,8 +123,8 @@ __device__ inline void merge(int &which, float &best) {
 // At most one complete four-contact row ends in any four successive output positions.
 // The complete row need not be aligned, since incomplete rows may precede it.
 // The optional verification pass inspects every triangle and never reads the hierarchy.
-template <bool Verify>
-__global__ void lookup(Scene4 s, Index x, const int *counts, const int *owners, int *ids) {
+template <bool Verify, bool Recover>
+__global__ void lookup(Scene4 s, Index x, const int *counts, const int *owners, int *ids, const int *boundary) {
     constexpr int L = 8;
     int lane = threadIdx.x % 32, warp = (blockIdx.x * blockDim.x + threadIdx.x) / 32;
     int i = warp * 4 + lane;
@@ -127,11 +135,24 @@ __global__ void lookup(Scene4 s, Index x, const int *counts, const int *owners, 
         return;
     i = warp * 4 + __ffs(matches) - 1;
     int u = owners[i];
-    if (__any_sync(ALL, lane < 4 && exterior(s, u, ids[i - 3 + lane])))
-        return;
+    unsigned ext = __ballot_sync(ALL, lane < 4 && exterior<Recover && !Verify>(s, u, ids[i - 3 + lane]));
     float3 p = s.pos[u], r = s.rest[u];
     float best = s.r2;
-    int which = -1;
+    int which = -1, slot = i;
+    if (ext) {
+        if constexpr (!Recover) {
+            return;
+        } else {
+            if (__popc(ext) != 1 || !boundary[u])
+                return;
+            // Keep all three local contacts. Only improve the sole exterior slot, by more than 10 nm.
+            slot = i - 3 + (__ffs(ext) - 1);
+            int3 t = s.faces[ids[slot]];
+            float d = fcd_tri_dist_sq_branchless(s.pos[t.x], s.pos[t.y], s.pos[t.z], p);
+            float limit = fmaxf(0.0f, sqrtf(d) - 1e-8f);
+            best = fminf(best, limit * limit);
+        }
+    }
     if constexpr (Verify) {
         for (int face = lane; face < s.f; face += 32) {
             int3 t = s.faces[face];
@@ -183,7 +204,7 @@ __global__ void lookup(Scene4 s, Index x, const int *counts, const int *owners, 
         if constexpr (!Verify)
             x.hints[u] = which;
         if (which >= 0)
-            ids[i] = which;
+            ids[slot] = which;
     }
 }
 } // namespace fast4
@@ -192,22 +213,40 @@ __global__ void lookup(Scene4 s, Index x, const int *counts, const int *owners, 
 #else
 #define BENCH_EXPORT __attribute__((visibility("default")))
 #endif
-// Separate benchmark library. Hash owns the counters and contiguous K=4 output rows.
-extern "C" BENCH_EXPORT int crowded_fourth(const float3 *rest, const float3 *pos, const int3 *faces,
-                                           const int *comp, const int *adj, int n, int f, int stride,
-                                           float radius, const int *counts, const int *owners, int *ids,
-                                           const int4 *ordered, fast4::Box *scratch, int *hints, int verify,
-                                           cudaStream_t stream) {
+template <bool Recover>
+static void launch(Scene4 s, fast4::Index x, const int *counts, const int *owners, int *ids,
+                   const int *boundary, int verify, cudaStream_t stream) {
+    int blocks = (s.n + 3) / 4;
+    if (verify)
+        fast4::lookup<true, Recover><<<blocks, 128, 0, stream>>>(s, x, counts, owners, ids, boundary);
+    else {
+        fast4::refit<8><<<x.rootsN, 256, 0, stream>>>(s, x);
+        fast4::lookup<false, Recover><<<blocks, 128, 0, stream>>>(s, x, counts, owners, ids, boundary);
+    }
+}
+// Null boundary flags retain the original fourth-slot rule.
+extern "C" BENCH_EXPORT int crowded_fourth_boundary(
+    const float3 *rest, const float3 *pos, const int3 *faces, const int *comp, const int *adj,
+    int n, int f, int stride, float radius, const int *counts, const int *owners, int *ids,
+    const int4 *ordered, fast4::Box *scratch, int *hints, int verify, cudaStream_t stream, const int *boundary) {
     if (n <= 0 || f <= 0)
         return 0;
     Scene4 s = {rest, pos, faces, comp, adj, n, f, stride, radius * radius};
     int roots = (f + 255) / 256;
     fast4::Index x = {ordered, scratch + roots, scratch, hints, roots};
-    if (verify)
-        fast4::lookup<true><<<(n + 3) / 4, 128, 0, stream>>>(s, x, counts, owners, ids);
-    else {
-        fast4::refit<8><<<roots, 256, 0, stream>>>(s, x);
-        fast4::lookup<false><<<(n + 3) / 4, 128, 0, stream>>>(s, x, counts, owners, ids);
-    }
+    if (boundary)
+        launch<true>(s, x, counts, owners, ids, boundary, verify, stream);
+    else
+        launch<false>(s, x, counts, owners, ids, nullptr, verify, stream);
     return int(cudaGetLastError());
+}
+
+// Preserve the original benchmark entry point for existing callers.
+extern "C" BENCH_EXPORT int crowded_fourth(const float3 *rest, const float3 *pos, const int3 *faces,
+                                           const int *comp, const int *adj, int n, int f, int stride,
+                                           float radius, const int *counts, const int *owners, int *ids,
+                                           const int4 *ordered, fast4::Box *scratch, int *hints, int verify,
+                                           cudaStream_t stream) {
+    return crowded_fourth_boundary(rest, pos, faces, comp, adj, n, f, stride, radius, counts, owners, ids,
+                                   ordered, scratch, hints, verify, stream, nullptr);
 }

@@ -61,7 +61,33 @@ def check(library):
     ids.assign(initial)
     method.apply(q, ids)
     np.testing.assert_array_equal(ids.numpy(), initial)
-    print("Passed seven poses and empty input")
+
+    # A fan makes owners 0–4 boundary vertices and owner 5 an interior vertex.
+    fan = np.array([[5, i, (i + 1) % 5] for i in range(5)], dtype=np.int32)
+    faces = np.vstack((faces, fan))
+    angle = np.arange(5) * (2 * np.pi / 5)
+    rest[:5, :2] = 1e-4 * np.column_stack((np.cos(angle), np.sin(angle)))
+    rows = [[0, 4], [4, 0, 1, 2], [0, 4, 1, 2], [4, 5, 0, 1], [0, 1, 2, 4], [4, 0, 1, 2]]
+    owners = np.repeat(np.arange(6), [len(row) for row in rows]).astype(np.int32)
+    initial = np.concatenate(rows).astype(np.int32)
+    sw.vt = [ints(owners)]
+    sw.counters = ints([len(owners), 0])
+    method = Fourth(library, sw, rest, faces, boundary=True)
+    ids = ints(initial)
+    for delta in (0.002, 0.0, 5e-9, 20e-9):
+        pos = rest.copy()
+        pos[faces[4], 2] = 0.005
+        pos[faces[5], 2] = 0.005 - delta
+        expected = initial.copy()
+        if delta > 1e-8:
+            # Partial, multiple-exterior and interior rows keep all their entries.
+            expected[[2, 7, 17]] = 5
+        q = wp.array(pos, dtype=wp.vec3)
+        for exhaustive in (False, True):
+            ids.assign(initial)
+            method.apply(q, ids, exhaustive)
+            np.testing.assert_array_equal(ids.numpy(), expected)
+    print("Passed fourth-slot and boundary checks")
 
 
 if __name__ == "__main__":

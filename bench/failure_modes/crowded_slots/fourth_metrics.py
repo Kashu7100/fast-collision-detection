@@ -16,6 +16,15 @@ def sweep_counts(history, final, faces, edges, layer):
     return dict(swept_vt=vt, swept_ee=ee, final_swept_vt=len(last["vt"]), final_swept_ee=len(last["ee"]))
 
 
+def boundary_vertices(faces, n):
+    """Flag vertices on edges used by exactly one triangle, independent of winding."""
+    edges = np.vstack([faces[:, pair] for pair in ([0, 1], [1, 2], [2, 0])])
+    unique, counts = np.unique(np.sort(edges, axis=1), axis=0, return_counts=True)
+    flags = np.zeros(n, dtype=np.int32)
+    flags[unique[counts == 1]] = 1
+    return flags
+
+
 def topology(edges, n):
     """Connected components define which pairs need a rest-distance check."""
     neighbors = [set() for _ in range(n)]

@@ -4,8 +4,16 @@ import unittest
 
 import numpy as np
 
-from fourth_metrics import exterior_coverage, sweep_counts
+from fourth_metrics import boundary_vertices, exterior_coverage, sweep_counts
 from verify import crossings
+
+
+class BoundaryTests(unittest.TestCase):
+    def test_fan_and_closed_component(self):
+        # A four-triangle fan, a closed tetrahedron and an isolated vertex.
+        faces = np.array([[0, 1, 2], [0, 3, 2], [0, 3, 4], [0, 4, 1],
+                          [5, 6, 7], [5, 7, 8], [5, 8, 6], [6, 7, 8]])
+        np.testing.assert_array_equal(boundary_vertices(faces, 10), [0, 1, 1, 1, 1, 0, 0, 0, 0, 0])
 
 
 class FinalIntervalTests(unittest.TestCase):
