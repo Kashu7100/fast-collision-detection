@@ -14,7 +14,7 @@ final class LazyWorkspaceTests: XCTestCase {
     /// below), so no Top-4 list ever drops one and ties between candidates decide nothing.
     /// `shuffled` relabels the vertices, which at 1,152 vertices sends ST-kNN through its
     /// Morton-remapped topology.
-    private static func makeScene(n: Int = 24, shuffled: Bool, frames: Int = 8)
+    static func makeScene(n: Int = 24, shuffled: Bool, frames: Int = 8)
         -> (mesh: CollisionMesh, frames: [[Float]]) {
         var rng = SplitMix(state: 42)
         let spacing: Float = 0.04
@@ -56,12 +56,12 @@ final class LazyWorkspaceTests: XCTestCase {
         return (CollisionMesh(restPositions: relabeled, faces: faces), frameList)
     }
 
-    private struct Keys: Equatable {
+    struct Keys: Equatable {
         let vt: [UInt64]
         let ee: [UInt64]
     }
 
-    private static func keys(_ r: CollisionResult) -> Keys {
+    static func keys(_ r: CollisionResult) -> Keys {
         Keys(vt: zip(r.vtV, r.vtF).map { UInt64($0) << 32 | UInt64($1) }.sorted(),
              ee: zip(r.ee0, r.ee1).map { UInt64(min($0, $1)) << 32 | UInt64(max($0, $1)) }.sorted())
     }
@@ -80,7 +80,7 @@ final class LazyWorkspaceTests: XCTestCase {
     /// `main` too): in 50 runs of this test on an Apple M5 an engine missed up to 3 of 1,058 and two
     /// engines differed by up to 4. So ST-kNN is checked against the pairs in the radius instead: none
     /// outside it, and at most 2% missing.
-    private static func plausible(_ k: Keys, _ truth: Keys) -> Bool {
+    static func plausible(_ k: Keys, _ truth: Keys) -> Bool {
         func ok(_ found: [UInt64], _ all: [UInt64]) -> Bool {
             Set(found).isSubset(of: all) && all.count - found.count <= all.count / 50
         }
@@ -159,7 +159,7 @@ final class LazyWorkspaceTests: XCTestCase {
     /// Which of `workspaces` hold a value, and every Metal buffer the engine can reach. Read with
     /// Mirror (a lazy property's storage is nil until first use), so it does not depend on how a
     /// driver accounts for memory.
-    private static func inspect(_ engine: FastCollisionEngine) -> (built: Set<String>, buffers: Set<ObjectIdentifier>) {
+    static func inspect(_ engine: FastCollisionEngine) -> (built: Set<String>, buffers: Set<ObjectIdentifier>) {
         let names = workspaces.values.reduce(into: Set<String>()) { $0.formUnion($1) }
         var built = Set<String>(), found = Set<String>(), buffers = Set<ObjectIdentifier>(), seen = Set<ObjectIdentifier>()
         func walk(_ value: Any) {
@@ -210,7 +210,7 @@ final class LazyWorkspaceTests: XCTestCase {
     /// edges sharing no vertex. Also the most pairs any one vertex or edge has, and how close the
     /// nearest candidate comes to the radius from either side. Candidates come from a grid of their
     /// lower xy corners.
-    private static func pairsInRadius(_ mesh: CollisionMesh, _ p: [Float]) -> (keys: Keys, most: Int, margin: Float) {
+    static func pairsInRadius(_ mesh: CollisionMesh, _ p: [Float]) -> (keys: Keys, most: Int, margin: Float) {
         let x = (0..<mesh.vertexCount).map { SIMD3(p[$0 * 3], p[$0 * 3 + 1], p[$0 * 3 + 2]) }
         let faces = stride(from: 0, to: mesh.faces.count, by: 3).map { mesh.faces[$0 ..< $0 + 3].map(Int.init) }
         let edges = stride(from: 0, to: mesh.edges.count, by: 2).map { mesh.edges[$0 ..< $0 + 2].map(Int.init) }
