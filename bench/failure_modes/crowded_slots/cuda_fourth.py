@@ -14,6 +14,8 @@ from types import SimpleNamespace
 import numpy as np
 import warp as wp
 
+from fourth_metrics import exterior_coverage, sweep_counts, topology
+
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "closed_loop"))
 import closed_loop as cl  # noqa: E402
@@ -37,28 +39,6 @@ def face_order(rest, faces):
 
     split(ids)
     return np.column_stack((faces[ids], ids)).astype(np.int32)
-
-
-def topology(edges, n):
-    """Connected components define which pairs need a rest-distance check."""
-    neighbors = [set() for _ in range(n)]
-    for a, b in edges.tolist():
-        neighbors[a].add(b)
-        neighbors[b].add(a)
-    adj = np.full((n, max(map(len, neighbors))), -1, dtype=np.int32)
-    labels = np.full(n, -1, dtype=np.int32)
-    for i, ring in enumerate(neighbors):
-        adj[i, :len(ring)] = sorted(ring)
-        if labels[i] >= 0:
-            continue
-        labels[i] = i
-        stack = [i]
-        while stack:
-            for j in neighbors[stack.pop()]:
-                if labels[j] < 0:
-                    labels[j] = i
-                    stack.append(j)
-    return labels, adj
 
 
 class Fourth:
@@ -97,9 +77,8 @@ class Fourth:
             raise RuntimeError(f"fourth-slot CUDA error {rc}")
 
 
-def trial(opt, library, verify, sweeps):
+def trial(opt, library, verify, sweeps, coverage_search=6):
     from crowded_slots import Drop
-    from verify import swept
 
     cl.SCENES["drop"] = lambda: Drop(opt)
     sim = cl.Simulation("drop", "st-knn", opt)
@@ -111,8 +90,10 @@ def trial(opt, library, verify, sweeps):
     reference = wp.empty_like(s.vt[1]) if verify and method else None
     base = s.search
     counts, changes, history, frames, drops = [], [], [], [], []
+    sample = None
 
     def search(q):
+        nonlocal sample
         base(q)
         nv, ne = map(int, s.counters.numpy())
         if not (0 <= nv <= 4 * len(rest) and 0 <= ne <= 4 * len(edges)):
@@ -120,6 +101,7 @@ def trial(opt, library, verify, sweeps):
         counts.append((nv, ne))
         if sweeps:
             history.append(q.numpy().copy())
+        before = None
         if method:
             if reference is not None:
                 wp.copy(reference, s.vt[1])
@@ -136,6 +118,9 @@ def trial(opt, library, verify, sweeps):
             if np.bincount(owner).max(initial=0) > 4 or np.unique(owner.astype(np.int64) * len(faces) + ids).size != nv:
                 raise ValueError("overfull or duplicate VT row")
             changes.append(len(diff))
+        if len(counts) - 1 == coverage_search:
+            # Snapshot just this query. The next search reuses the same output buffers.
+            sample = (q.numpy().copy(), s.vt[0].numpy()[:nv].copy(), s.vt[1].numpy()[:nv].copy(), before)
 
     s.search = search
     detect = sim.solver._collision_detection_penetration_free
@@ -154,17 +139,18 @@ def trial(opt, library, verify, sweeps):
         s.search = base
         sim.solver._collision_detection_penetration_free = detect
         s.det.close()
-    if len(counts) != 60 or len(drops) != len(counts):
+    if len(counts) != 60 or len(drops) != len(counts) or sample is None:
         raise ValueError("unexpected schedule")
+    q, owners, targets, before = sample
+    coverage = exterior_coverage(q, rest, faces, edges, s.radius, owners, targets, before)
     result = dict(method="fourth" if method else "stock", turn=opt.turn, h=opt.h,
+                  exterior=dict(search=coverage_search, **coverage),
                   crossings=frames, peak=max(frames), searches=len(counts), dropped=int(sum(drops)),
                   first_frame=next((i for i, c in enumerate(frames) if c), None),
                   max_vt=max(v for v, _ in counts), max_ee=max(e for _, e in counts),
                   replacements=sum(changes), exhaustive_checks=len(changes) if verify else 0)
     if sweeps:
-        events = [swept(a, b, faces, edges, len(rest) // 2) for a, b in zip(history, history[1:])]
-        result["swept_vt"] = sum(len(x["vt"]) for x in events)
-        result["swept_ee"] = sum(len(x["ee"]) for x in events)
+        result.update(sweep_counts(history, sim.state.particle_q.numpy(), faces, edges, len(rest) // 2))
     return result
 
 
@@ -175,7 +161,9 @@ def main():
     parser.add_argument("--h", type=float, default=0.0026)
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--verify", action="store_true")
-    parser.add_argument("--sweeps", action="store_true", help="also run the slower inter-sheet CPU sweeps")
+    parser.add_argument("--sweeps", action="store_true", help="sweep between searches and through the final state")
+    parser.add_argument("--coverage-search", type=int, default=6, choices=range(60), metavar="0-59",
+                        help="zero-based search for the CPU exterior coverage check (default 6)")
     args = parser.parse_args()
     wp.config.quiet = True
     wp.init()
@@ -188,7 +176,7 @@ def main():
     for i in range(args.repeats):
         methods = [None, args.library]
         for lib in methods[::-1] if i % 2 else methods:
-            result = trial(opt, lib, args.verify, args.sweeps)
+            result = trial(opt, lib, args.verify, args.sweeps, args.coverage_search)
             print(json.dumps(dict(repeat=i + 1, **result)), flush=True)
 
 

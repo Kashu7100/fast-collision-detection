@@ -28,7 +28,7 @@ python "$dir/check_fourth.py" "$lib"
 python "$dir/cuda_fourth.py" "$lib" --verify --sweeps --repeats 3
 ```
 
-The CUDA experiment has been exercised on Windows with an RTX 3080 Ti Laptop. Linux commands are provided for replication. Run the Python scripts as separate processes. The existing Metal scene harness has its own library discovery override.
+Run the Python scripts as separate processes. The existing Metal scene harness has its own library discovery override. The CPU diagnostics can be tested without a detector build using `python bench/failure_modes/crowded_slots/test_fourth_metrics.py` with NumPy.
 
 ## What changes
 
@@ -39,6 +39,21 @@ The helper orders rest centroids once by recursive spatial splits. It refits box
 ## How to read the results
 
 - The run prints one JSON object per trial. The default is the 7° drop, 2.6 mm spacing, 3 m/s, three frames and 60 searches. Use `--turn 19`, `--turn 37` or `--h 0.0029` for the other settings. Repeats alternate arm order. Frame indices start at zero.
-- `--verify` compares all emitted VT targets with an exhaustive scan on the same search input. It checks equivalence to this exterior rule. It does not certify nearest-four recall. `--sweeps` also runs the existing slower CPU sign-change checks between searches. These can miss tangencies or multiple roots with matching endpoint signs.
+- `--verify` compares all emitted VT targets with an exhaustive scan on the same search input. It checks equivalence to this exterior rule. It does not certify nearest-four recall.
+- With `--sweeps`, `swept_vt` and `swept_ee` retain the totals over the 59 intervals between the 60 queries. `final_swept_vt` and `final_swept_ee` cover the last query to the final solver state separately. Check all four counts alongside the frame-end intersections. A surface can pass through another and end clear. Sign changes can still miss tangencies or multiple roots with matching endpoint signs.
 - Time on an otherwise idle GPU. The timing script generates one trajectory, then compares both detector paths on exactly those 60 positions. It reports CUDA event microseconds per search and all raw samples across eight blocks. Each sample is one warmed graph replay. The first pose follows the last pose on replay. Allocation, setup, transfer, solver and verification costs are excluded.
 - The benchmark leaves all runtime defaults intact. One drop family cannot establish garment safety. On the 7° case, expect conventional critical nearest-four VT recall to fall substantially when contacts are reassigned.
+
+### Exterior coverage
+
+Each trial reports `exterior` for one zero-based query (`--coverage-search 6` by default). An independent float64 CPU calculation applies the same eligibility rules to the saved positions. Each eligible vertex counts once, even if the detector returned no row for it.
+
+| Field | Count |
+|---|---|
+| `eligible_vertices` | Vertices with an eligible exterior face strictly within half the query radius (3.75 mm). |
+| `any_exterior` | Those vertices with at least one eligible exterior face returned within the full radius (7.5 mm). |
+| `nearest_exterior` | Those vertices with a returned exterior face within 10 nm of the nearest eligible exterior distance. Tied face IDs receive equal credit. |
+
+The fourth-slot arm also reports `before_edit` on the same input. A row that already contains an exterior face stays unchanged, even if a closer exterior face exists. This is why full coverage can coexist with missed nearest faces. These diagnostics run outside the timing script.
+
+In six paired 7° drops on Windows (RTX 3080 Ti Laptop, `--verify`, one pair with `--sweeps`), the edit raised coverage at search 6 from 181–205 to 1,760 of 1,760 vertices. Nearest coverage rose from 145–162 to 1,716–1,725. All six stock trials had frame-end crossings. One fourth-slot trial had six crossings at each frame end despite covering all 1,760 vertices at search 6. The swept pair had zero events in the final interval for both methods.

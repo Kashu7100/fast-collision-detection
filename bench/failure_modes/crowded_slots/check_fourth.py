@@ -1,4 +1,6 @@
 """Small, deterministic tests for cuda_fourth.py. Takes the helper library path as argv[1]."""
+import os
+from pathlib import Path
 import sys
 from types import SimpleNamespace
 
@@ -63,4 +65,9 @@ def check(library):
 
 
 if __name__ == "__main__":
+    # Unlike the full simulation, this standalone check never loads the detector,
+    # which normally registers the shared CUDA runtime directory on Windows.
+    if sys.platform == "win32" and os.environ.get("CUDA_PATH"):
+        cuda_bin = Path(os.environ["CUDA_PATH"]) / "bin"
+        dll_dirs = [os.add_dll_directory(p) for p in (cuda_bin, cuda_bin / "x64") if p.is_dir()]
     check(sys.argv[1])
