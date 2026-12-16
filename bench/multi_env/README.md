@@ -57,7 +57,9 @@ faces, edges, adjacency and any Morton permutations. Each world still has its
 own Morton position scratch, hash, temporal caches and stream submissions.
 The source must be idle, outside graph capture, with its device current.
 The source may be destroyed before the clones. Finish a world's GPU work and
-graph replays before destroying that world.
+graph replays before destroying that world. On Metal, `FastCollisionEngine(cloning:)` does the
+same, and the Metal harness has the same two modes
+([Shared ST-kNN topology](metal/README.md#shared-st-knn-topology)).
 
 All CUDA modes defer standalone host staging and pair buffers until the first
 synchronous `fcd_detect`. That call can now report allocation failure even if

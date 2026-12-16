@@ -12,6 +12,7 @@ import FastCollision
 //   per-world-state   bound and changed by the GPU or CPU during the rollout
 //   per-world-const   bound and unchanged, but different between the two worlds
 //   unbound           allocated by the engine but never bound by this backend during the rollout
+//   held-once         the same object in both worlds (clones share it), so not per-world memory
 // Caller arrays (positions, pair outputs, counters) are listed separately as per-world I/O.
 
 /// Every MTLBuffer reachable from `root`, with the stored-property path that holds it.
@@ -87,11 +88,12 @@ final class BufferHasher {
     }
 }
 
-func auditMemory(path: String, device: MTLDevice, queue: MTLCommandQueue, worlds: [World], label: (String, Int),
+func auditMemory(path: String, device: MTLDevice, queue: MTLCommandQueue, worlds: [World], pair first: Int = 0,
+                 label: (String, Int),
                  before: Int, created: Int, worldCount: Int,
                  runStep: (Int) throws -> Void, steps: Int) throws {
-    guard worlds.count >= 2 else { throw Failure("--audit needs at least two worlds") }
-    let pair = [worlds[0], worlds[1]]
+    guard worlds.count >= first + 2 else { throw Failure("--audit needs at least \(first + 2) worlds") }
+    let pair = [worlds[first], worlds[first + 1]]
     // The timed rollouts ran first, so lazily built backend buffers exist by now.
     let inv = pair.map { reachableBuffers($0.engine, name: "engine") }
     guard inv[0].count == inv[1].count, zip(inv[0], inv[1]).allSatisfy({ $0.0 == $1.0 && $0.1.length == $1.1.length }) else {
@@ -102,8 +104,8 @@ func auditMemory(path: String, device: MTLDevice, queue: MTLCommandQueue, worlds
     let initial = inv.map { $0.map { hasher.hash($0.1) } }
     var changed = [Bool](repeating: false, count: inv[0].count)
     let logs = [BindingLog(), BindingLog()]
-    worlds[0].bindingLog = logs[0]
-    worlds[1].bindingLog = logs[1]
+    pair[0].bindingLog = logs[0]
+    pair[1].bindingLog = logs[1]
     for t in 0..<steps {
         try runStep(t)
         for k in 0..<2 {
@@ -112,8 +114,8 @@ func auditMemory(path: String, device: MTLDevice, queue: MTLCommandQueue, worlds
             }
         }
     }
-    worlds[0].bindingLog = nil
-    worlds[1].bindingLog = nil
+    pair[0].bindingLog = nil
+    pair[1].bindingLog = nil
 
     let mib = 1048576.0
     var rows = [String]()
@@ -122,26 +124,27 @@ func auditMemory(path: String, device: MTLDevice, queue: MTLCommandQueue, worlds
     for (j, (name, b)) in inv[0].enumerated() {
         let bound = logs[0].bound.contains(ObjectIdentifier(b)) || logs[1].bound.contains(ObjectIdentifier(inv[1][j].1))
         let same = initial[0][j] == initial[1][j]
-        let cls = !bound ? "unbound" : changed[j] ? "per-world-state" : same ? "shared-topology" : "per-world-const"
+        let once = b === inv[1][j].1
+        let cls = once ? "held-once" : !bound ? "unbound" : changed[j] ? "per-world-state" : same ? "shared-topology" : "per-world-const"
         classBytes[cls, default: 0] += b.allocatedSize
         classLength[cls, default: 0] += b.length
         rows.append(String(format: "%@,%d,detail,%@,%@,%d,%d,%d,%d,%d,%@", label.0, label.1, name,
                            b.storageMode == .private ? "private" : "shared", b.length, b.allocatedSize,
                            bound ? 1 : 0, changed[j] ? 1 : 0, same ? 1 : 0, cls))
     }
-    for (name, b) in worlds[0].callerBuffers {
+    for (name, b) in pair[0].callerBuffers {
         classBytes["caller-io", default: 0] += b.allocatedSize
         classLength["caller-io", default: 0] += b.length
         rows.append(String(format: "%@,%d,detail,%@,shared,%d,%d,1,1,0,caller-io", label.0, label.1, name, b.length, b.allocatedSize))
     }
-    for cls in ["shared-topology", "per-world-state", "per-world-const", "unbound", "caller-io"] {
+    for cls in ["shared-topology", "per-world-state", "per-world-const", "unbound", "held-once", "caller-io"] {
         rows.append(String(format: "%@,%d,class,%@,,%d,%d,,,,%.4f MiB", label.0, label.1, cls,
                            classLength[cls, default: 0], classBytes[cls, default: 0],
                            Double(classBytes[cls, default: 0]) / mib))
     }
     // Reconcile with the device counter: engine buffers vs the per-world creation delta, which
     // also holds pipelines and the library's own allocations (shared, so they amortize).
-    let engineBytes = inv[0].reduce(0) { $0 + $1.1.allocatedSize }
+    let engineBytes = zip(inv[0], inv[1]).reduce(0) { $0 + ($1.0.1 === $1.1.1 ? 0 : $1.0.1.allocatedSize) }
     rows.append(String(format: "%@,%d,reconcile,engine-buffers-per-world,,,%d,,,,%.4f MiB", label.0, label.1, engineBytes,
                        Double(engineBytes) / mib))
     rows.append(String(format: "%@,%d,reconcile,created-delta-per-world,,,%d,,,,%.4f MiB (%d worlds)", label.0, label.1,

@@ -32,6 +32,8 @@ struct Mode {
     let hashStride: Int
     let bvhStride: Int
     let fastBudget: Bool
+    /// Worlds 1... are `FastCollisionEngine(cloning:)` world 0 and share its read-only ST-kNN tables.
+    var shared = false
 }
 
 // Same settings as #152's modes and the Suite v3 rows of Sources/fcd-bench/main.swift.
@@ -42,6 +44,9 @@ let modes: [Mode] = [
     Mode(name: "bvh", backend: .bvh8, hashStride: 2, bvhStride: 1, fastBudget: false),
     Mode(name: "amort", backend: .bvh8, hashStride: 2, bvhStride: 2, fastBudget: false),
     Mode(name: "grid", backend: .gridHash, hashStride: 2, bvhStride: 1, fastBudget: false),
+    // Not in the default sweep: as #200's CUDA `hash-shared` and `fast-shared`.
+    Mode(name: "hash-shared", backend: .stKnn, hashStride: 2, bvhStride: 1, fastBudget: false, shared: true),
+    Mode(name: "fast-shared", backend: .stKnn, hashStride: 6, bvhStride: 1, fastBudget: true, shared: true),
 ]
 
 enum Variant: String {
@@ -271,8 +276,10 @@ func run() throws {
     let queues = (0..<opt.streams).map { _ in device.makeCommandQueue(maxCommandBufferCount: queueDepth)! }
     let before = device.currentAllocatedSize
     var engines = [FastCollisionEngine]()
-    for _ in 0..<worldCount {
-        engines.append(try FastCollisionEngine(device: device, queue: queues[0], mesh: mesh, config: config))
+    for i in 0..<worldCount {
+        engines.append(try mode.shared && i > 0
+            ? FastCollisionEngine(cloning: engines[0], queue: queues[0])
+            : FastCollisionEngine(device: device, queue: queues[0], mesh: mesh, config: config))
     }
     let created = device.currentAllocatedSize
     let worlds = engines.map { World(engine: $0, device: device) }
@@ -469,7 +476,10 @@ func run() throws {
                       rows: rows)
     }
     if let path = opt.auditPath {
-        try auditMemory(path: path, device: device, queue: queues[0], worlds: worlds, label: (mode.name, vCount),
+        // World 0 of a shared mode also holds the original-order arrays its tables came from, so
+        // two clones are compared instead.
+        try auditMemory(path: path, device: device, queue: queues[0], worlds: worlds, pair: mode.shared ? 1 : 0,
+                        label: (mode.name, vCount),
                         before: before, created: created, worldCount: worldCount,
                         runStep: { t in upload(t); _ = try step(sampleCounters: false) },
                         steps: warm + timed)
