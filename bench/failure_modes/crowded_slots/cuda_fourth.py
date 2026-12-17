@@ -23,7 +23,7 @@ import fast_collision  # noqa: E402
 
 
 def face_order(rest, faces):
-    """Split rest centroids along their widest axis, on eight-face boundaries."""
+    """Split by widest rest axis, keeping 256-face roots and eight-face leaves intact."""
     centers = rest[faces].mean(axis=1)
     ids = np.arange(len(faces), dtype=np.int32)
 
@@ -32,7 +32,10 @@ def face_order(rest, faces):
             return
         pts = centers[group]
         axis = np.ptp(pts, axis=0).argmax()
-        mid = 8 * ((len(group) + 7) // 16)
+        # CUDA refits 32 leaves per root. Avoid joining unrelated subtrees
+        # in the same root when the number of faces is not a power of two.
+        grain = 256 if len(group) > 256 else 8
+        mid = grain * ((len(group) + grain - 1) // (2 * grain))
         group[:] = group[np.argpartition(pts[:, axis], mid)]
         split(group[:mid])
         split(group[mid:])

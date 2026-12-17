@@ -7,10 +7,31 @@ from types import SimpleNamespace
 import numpy as np
 import warp as wp
 
-from cuda_fourth import Fourth
+from cuda_fourth import Fourth, face_order
+
+
+def check_face_order():
+    # Two complete roots and a partial one, with faces initially out of order.
+    n = 521
+    rest = np.zeros((n, 3, 3), dtype=np.float32)
+    cluster = np.arange(n) // 256
+    rest[:, :, 0] = cluster[:, None]
+    rest[:, :, 1] = np.where(cluster[:, None] == 1, 0.0, 1.5)
+    rest[:, 1, 1] += 0.01
+    rest[:, 2, 2] = 0.01
+    ranks = np.random.default_rng(268).permutation(n)
+    faces = np.arange(3 * n, dtype=np.int32).reshape(-1, 3)[ranks]
+    order = face_order(rest.reshape(-1, 3), faces)
+    ids = order[:, 3]
+    np.testing.assert_array_equal(np.sort(ids), np.arange(n))
+    np.testing.assert_array_equal(order[:, :3], faces[ids])
+    # The widest axis changes after the first split. Cutting at 264 would
+    # mix the middle cluster into the first 256-face root.
+    np.testing.assert_array_equal(cluster[ranks[ids]], cluster)
 
 
 def check(library):
+    check_face_order()
     wp.config.quiet = True
     wp.init()
     wp.set_device("cuda:0")
