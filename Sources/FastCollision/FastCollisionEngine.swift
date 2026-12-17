@@ -483,9 +483,12 @@ public final class FastCollisionEngine {
         let indirectArgs: MTLBuffer
         let longEdgeQueue: MTLBuffer
 
-        /// A new workspace holds the state `reset()` restores.
+        /// A new workspace holds the state `reset()` restores. With `source` it binds that workspace's
+        /// read-only tables (permutations, reordered faces and edges, adjacency, body labels) instead of
+        /// building them; every buffer a kernel or `reset()` writes, `pos` included, is its own.
         init(device: MTLDevice, mesh: CollisionMesh, bodyIds: [UInt32]?, topK stK: Int, hashBuckets hb: UInt32,
-             faces origFaces: () -> MTLBuffer, edges origEdges: () -> MTLBuffer, vertAdj8 origVertAdj8: () -> MTLBuffer) {
+             faces origFaces: () -> MTLBuffer, edges origEdges: () -> MTLBuffer, vertAdj8 origVertAdj8: () -> MTLBuffer,
+             sharing source: StKnnWorkspace? = nil) {
             let v = mesh.vertexCount
             let f = mesh.faceCount
             let e = mesh.edgeCount
@@ -513,6 +516,25 @@ public final class FastCollisionEngine {
                 UInt32(0), 1, 1, 0
             ])
             longEdgeQueue = device.makeBuffer(length: max(1, e) * 4, options: .storageModePrivate)!
+
+            if let src = source {
+                remap = src.remap
+                compactTopo = src.compactTopo
+                pos = src.pos == nil ? nil : FastCollisionEngine.makeZeroBuf(device, max(1, v) * 12)
+                vertPerm = src.vertPerm
+                facePerm = src.facePerm
+                edgePerm = src.edgePerm
+                faces = src.faces
+                edges = src.edges
+                faceEdges = src.faceEdges
+                vertFace2 = src.vertFace2
+                vertGraph8 = src.vertGraph8
+                vertAdj8 = src.vertAdj8
+                faceAdj4 = src.faceAdj4
+                edgeAdj8 = src.edgeAdj8
+                self.bodyIds = src.bodyIds
+                return
+            }
 
             // Adaptive Morton re-indexing for spatially incoherent (ID-shuffled / unstructured)
             // single-scale meshes. Coherent meshes reuse the input arrays directly; heterogeneous
@@ -747,12 +769,40 @@ public final class FastCollisionEngine {
         return buf
     }
 
-    public init(
+    public convenience init(
         device: MTLDevice,
         queue: MTLCommandQueue? = nil,
         mesh: CollisionMesh,
         config: CollisionConfig = CollisionConfig(),
         bodyIds: [UInt32]? = nil
+    ) throws {
+        try self.init(device: device, queue: queue, mesh: mesh, config: config, bodyIds: bodyIds, stTopology: nil)
+    }
+
+    /// A new ST-kNN world on `source`'s rest mesh, for running many independent copies of one
+    /// scene. It takes the configuration `source` has now (fast budget included), starts with empty
+    /// temporal history, and has its own hash table, history, scratch positions and outputs. It
+    /// shares only `source`'s read-only ST-kNN topology: the Morton permutations, the reordered
+    /// faces and edges, and the adjacency tables. Either engine can be reset, switched to another
+    /// backend or released first. Uses `source`'s device and, unless `queue` is given, its queue.
+    /// Throws unless `source` runs ST-kNN. Create clones while no other thread uses `source`: one
+    /// switched to ST-kNN without a step since builds its tables here.
+    public convenience init(cloning source: FastCollisionEngine, queue: MTLCommandQueue? = nil) throws {
+        guard source.config.backend == .stKnn else {
+            throw NSError(domain: "FastCollision", code: 43,
+                          userInfo: [NSLocalizedDescriptionKey: "Only an ST-kNN engine can be cloned"])
+        }
+        try self.init(device: source.device, queue: queue ?? source.queue, mesh: source.mesh,
+                      config: source.config, bodyIds: source.bodyIds, stTopology: source.ensureStKnn())
+    }
+
+    private init(
+        device: MTLDevice,
+        queue: MTLCommandQueue?,
+        mesh: CollisionMesh,
+        config: CollisionConfig,
+        bodyIds: [UInt32]?,
+        stTopology: StKnnWorkspace?
     ) throws {
         // The rest pose orders every backend's primitives; a NaN or an infinity there traps in the
         // Morton quantization (grid-hash, meshlet-knn) or leaves st-knn with no usable cell size.
@@ -876,16 +926,16 @@ public final class FastCollisionEngine {
         // Build everything the selected backend binds in setup (BVH construction included). Another
         // backend allocates its buffers on its first step after a switch and keeps them afterwards.
         if config.backend == .bvh8 { _ = bufVertAdj8; _ = bvh8Buffers }
-        if config.backend == .stKnn { _ = ensureStKnn(); _ = stGeoBuffers }
+        if config.backend == .stKnn { _ = ensureStKnn(sharing: stTopology); _ = stGeoBuffers }
         if config.backend == .gridHash { _ = (bufFaces, bufEdges, bufVertAdj8); _ = gridHashBuffers }
         if config.backend == .meshletKnn { _ = try ensureMeshletKnn(queryRadius: config.queryRadius) }
     }
 
-    private func ensureStKnn() -> StKnnWorkspace {
+    private func ensureStKnn(sharing source: StKnnWorkspace? = nil) -> StKnnWorkspace {
         if let existing = stKnn { return existing }
         let built = StKnnWorkspace(
             device: device, mesh: mesh, bodyIds: bodyIds, topK: pipelines.stTopK, hashBuckets: hashBuckets,
-            faces: { bufFaces }, edges: { bufEdges }, vertAdj8: { bufVertAdj8 }
+            faces: { bufFaces }, edges: { bufEdges }, vertAdj8: { bufVertAdj8 }, sharing: source
         )
         stKnn = built
         return built

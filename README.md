@@ -130,6 +130,8 @@ collision.encodeDetect(
 )
 ```
 
+For many independent copies of one ST-kNN scene, `try FastCollisionEngine(cloning: collision)` adds a world that shares the read-only topology and keeps its own state and outputs ([memory per world](bench/multi_env/metal/README.md#shared-st-knn-topology)).
+
 ## C99 Interface (`include/fast_collision.h`)
 
 Build `libFastCollisionC.dylib` via `bash scripts/build.sh`:

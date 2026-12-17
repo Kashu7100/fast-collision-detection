@@ -5,8 +5,10 @@ Metal counterpart of the [CUDA multi-environment baseline](../README.md) for
 lockstep batch on Apple GPUs: one `FastCollisionEngine` per world, each with a copy of the
 same rest topology and its own temporal state, positions, counters and output arrays.
 Worlds are never merged into one mesh, so no world can see another world's primitives.
-It runs the six modes of the default CUDA sweep; the CUDA-only `hash-shared` and `fast-shared`
-modes (`fcd_cuda_clone`) have no Metal counterpart here. This is the independent-engine
+It runs the six modes of the default CUDA sweep. Outside the sweep, `hash-shared` and
+`fast-shared` create worlds 1… with `FastCollisionEngine(cloning:)`, the Metal counterpart of
+`fcd_cuda_clone` (#200), so all worlds share one copy of the read-only ST-kNN topology
+([Shared ST-kNN topology](#shared-st-knn-topology)). This is the independent-engine
 baseline: nothing is batched across worlds inside the detector. The CUDA world-batched ST-kNN
 paths are measured separately in [lockstep worlds](../worlds.md) and
 [independent world resets](../world_steps.md).
@@ -122,7 +124,9 @@ World-count columns use min(worlds, 8) queues. Each side is its results.csv (med
   for CUDA. Both together would take STNC-Meshlet at 8,192 vertices from 12.89 to 3.30 MiB per
   world. The engine now builds each backend's buffers on first use, which removes that 23–67%:
   STNC-Meshlet at 8,192 vertices goes from 12.89 to 5.45 MiB per world on an Apple M5
-  (`run.sh meshlet 64 2 1 --audit audit.csv` before and after that change). Since `fff2efb` the audit found the same buffers in the same classes; only three of
+  (`run.sh meshlet 64 2 1 --audit audit.csv` before and after that change). For ST-kNN,
+  `FastCollisionEngine(cloning:)` now also shares the read-only topology: 2.19 → 1.85 MiB per
+  world at 2,048 vertices and 7.43 → 6.06 at 8,192 ([below](#shared-st-knn-topology)). Since `fff2efb` the audit found the same buffers in the same classes; only three of
   STNC-Meshlet's reordered topology tables halved in size, so its topology share fell from 19%.
 - **Worlds stay isolated.** BVH8 (exact and amortized) returns pair sets identical to
   single-world replays in every sampled world and batching variant, `interleaved` included.
@@ -148,6 +152,43 @@ World-count columns use min(worlds, 8) queues. Each side is its results.csv (med
 | 8,192 | grid | 0.75 | 1.48 | 12.28 | 6.81 | 1.09 | 22.42 | 22.43 | 3% | 30% | 14.86 |
 
 Sum = every buffer the engine holds plus the caller's arrays; sweep slope = (peak at 256 worlds, 8 queues − peak at 1 world) / 255 from results.csv. The shares are of Sum: what one shared topology copy would save, the share held in buffers this backend never bound (another backend's workspace and topology, original-order adjacency copies, the engine's standalone I/O buffers), which lazy allocation would save, and what would remain per world with both. RO scratch (overflow lists, queues, indirect arguments, flags) stayed unchanged in this rollout but can be written in others, so it stays per world.
+
+### Shared ST-kNN topology
+
+`hash-shared` and `fast-shared` have the settings of `hash` and `fast`, but worlds 1… are
+`FastCollisionEngine(cloning:)` world 0, as in #200's CUDA modes of the same names. All worlds
+bind world 0's reordered faces and edges, face-edge and vertex-face maps and the four adjacency
+tables, plus the Morton permutations on meshes ST-kNN remaps and the body labels when there are
+any. Each world keeps
+its own hash table, candidate and reverse lists, long-edge queue, packed geometry, positions and
+outputs. Apple M5 as above, on `06f98e3` plus this change; 256 worlds, five rounds. Each round
+ran the 16 points in a shuffled order, each in a fresh process after a 3 s pre-heat; cells are
+medians over rounds.
+
+| Vertices | Mode | 1 queue (ms) | 8 queues (ms) | World steps/s, 8 queues | MiB/world | Saved |
+|---:|:---|---:|---:|---:|---:|---:|
+| 2,048 | hash → hash-shared | 15.512 → 14.939 | 9.243 → 9.143 | 27.7k → 28.0k | 2.19 → 1.85 | 15.6% |
+| 2,048 | fast → fast-shared | 13.529 → 13.120 | 7.885 → 7.720 | 32.5k → 33.2k | 2.21 → 1.87 | 15.5% |
+| 8,192 | hash → hash-shared | 38.427 → 37.522 | 28.571 → 27.754 | 9.0k → 9.2k | 7.43 → 6.06 | 18.4% |
+| 8,192 | fast → fast-shared | 32.308 → 31.317 | 24.422 → 23.692 | 10.5k → 10.8k | 7.44 → 6.07 | 18.4% |
+
+- **Memory.** The 8,192-vertex batch peaks at 1,551 instead of 1,902 MiB. The audit (worlds 1
+  and 2 of a 4-world batch for the shared modes) puts the topology at 0.34 MiB (2,048 vertices)
+  and 1.38 MiB (8,192) per world in `hash` and `fast`, and the clones hold all of it once: per
+  world they keep 1.84 and 6.05 MiB, which with the held-once tables spread over 256 worlds is
+  within 0.01 MiB of the peaks above. The read-only scratch the audit lists (`indirectArgs`,
+  `longEdgeQueue`) stays per world: kernels write it, but this scene has no long edges.
+- **Time.** No point is slower. Medians are 1.1–3.7% lower, but only three points are lower in
+  all five rounds (2,048 `hash`, 1 queue; 8,192 `fast`, 1 and 8 queues; exact Mann–Whitney
+  p = 0.008); the other five have p ≥ 0.095. Mean pairs per world step are identical.
+- **Isolation.** `--check` at 256 worlds on 8 queues, both sizes: clones differ from single-world
+  replays (VT 0.01–0.03%, EE 1.1% of pairs) about as much as independent worlds do (0.02%,
+  0.9–1.0%) and as two worlds that got the same frames in the same batch (EE 1.0–1.2%). No
+  sampled output has duplicate pairs.
+
+Results: [`results/m5_shared/`](results/m5_shared) (`rounds.csv` every round, `audit.csv`,
+`check.csv`); `python3 bench/multi_env/metal/analyze.py shared bench/multi_env/metal/results/m5_shared`
+prints these tables with p-values.
 
 ### Earlier run at `fff2efb`
 
@@ -220,6 +261,8 @@ bash bench/multi_env/metal/run.sh meshlet 64 256 8 --extra extra.csv
 bash bench/multi_env/metal/run.sh hash 32 64 1 --variant interleaved --extra variants.csv
 bash bench/multi_env/metal/run.sh bvh 32 2 1 --audit audit.csv        # buffer-by-buffer memory split
 bash bench/multi_env/metal/run.sh hash 32 16 8 --check check.csv      # isolation spot check
+bash bench/multi_env/metal/run.sh hash-shared 64 256 8 --preheat-ms 3000   # worlds 1... clone world 0
+bash bench/multi_env/metal/run.sh hash-shared 32 4 1 --audit audit.csv    # audits worlds 1 and 2
 bash bench/multi_env/metal/run.sh hash 32 64 8 --preheat-ms 3000 --counters counters.csv --trace trace.csv
 python3 bench/multi_env/metal/analyze.py profile counters.csv trace.csv > profile.csv
 python3 bench/multi_env/metal/analyze.py results_dir [earlier_results_dir]   # Markdown tables

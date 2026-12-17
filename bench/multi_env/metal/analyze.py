@@ -3,6 +3,7 @@
     python3 analyze.py rounds r1.csv r2.csv ... > rounds.csv    # concatenate, adding a round column
     python3 analyze.py median rounds.csv > results.csv           # per point, the median-batch round's row
     python3 analyze.py profile counters.csv trace.csv > profile.csv
+    python3 analyze.py shared results/m5_shared                     # independent vs cloned worlds
     python3 analyze.py [results_dir [earlier_dir ...]]           # Markdown tables
 
 results.csv has the CUDA sweep's columns and passes ../summarize.py. The tables also use, when
@@ -10,6 +11,7 @@ present: rounds.csv, extra.csv (--extra rows of every round), cold.csv and cold_
 pre-heat), variants.csv, audit.csv, profile.csv, check.csv and big.csv.
 """
 import csv
+import itertools
 import re
 import statistics
 import sys
@@ -21,6 +23,9 @@ sys.path.insert(0, str(HERE.parent))
 import summarize  # noqa: E402  (bench/multi_env/summarize.py)
 
 MODES = summarize.MODES
+# Outside the default sweep: worlds 1... clone world 0 and share its read-only ST-kNN topology.
+SHARED = {"hash-shared": "hash", "fast-shared": "fast"}
+ALL_MODES = MODES + tuple(SHARED)
 SIZES = summarize.SIZES
 WORLDS = summarize.WORLDS
 MIB = 1048576
@@ -37,7 +42,7 @@ def key(r):
 
 
 def order(k):
-    return (k[1], MODES.index(k[0]), *k[2:])
+    return (k[1], ALL_MODES.index(k[0]), *k[2:])
 
 
 def by_key(rs, extra=()):
@@ -236,7 +241,7 @@ def variants(path):
 SCRATCH = re.compile(r"Overflow|overflowCnt|Queue|IndirectArgs|indirectArgs|Flag|predPos|Scratch|SweptRanges")
 
 
-def audit(path, data):
+def audit(path, data, worlds="worlds 0 and 1 of a 2-world batch"):
     rs = rows(path)
     det = defaultdict(lambda: defaultdict(int))
     created_delta = {}
@@ -247,12 +252,12 @@ def audit(path, data):
             if cls == "shared-topology" and SCRATCH.search(r["name"]):
                 cls = "read-only-scratch"
             det[k][cls] += int(r["allocated"])
-    print("### Memory per world by buffer class (MiB, allocated size, worlds 0 and 1 of a 2-world batch)\n")
+    print(f"### Memory per world by buffer class (MiB, allocated size, {worlds})\n")
     names = ["shared-topology", "read-only-scratch", "per-world-state", "unbound", "caller-io"]
     print("| Vertices | Mode | Topology | RO scratch | State | Unbound | Caller I/O | Sum | Sweep slope "
           "| Topology share | Unbound share | Left per world |")
     print("|---:|:---|" + "---:|" * 10)
-    for k in sorted(det, key=lambda k: (k[1], MODES.index(k[0]))):
+    for k in sorted(det, key=lambda k: (k[1], ALL_MODES.index(k[0]))):
         c = {n: det[k][n] / MIB for n in names}
         total = sum(c.values())
         m, n = k
@@ -296,7 +301,7 @@ def check(path):
     print("| Mode | Worlds | VT vs replay | VT replay vs replay | EE vs replay | EE replay vs replay "
           "| EE vs twin | Worlds with duplicates |")
     print("|:---|---:|---:|---:|---:|---:|---:|---:|")
-    for m in MODES:
+    for m in ALL_MODES:
         g = [r for r in rs if r["mode"] == m]
         if not g:
             continue
@@ -311,6 +316,50 @@ def check(path):
               f"{pct('ee_diff_vs_alone', g, ee)} | {pct('ee_diff_alone_rerun', g, ee)} | "
               f"{pct('ee_diff_vs_twin', tw, ee_tw)} | {sum(r['no_duplicates'] != '1' for r in g)} |")
     print()
+
+
+def mann_whitney(a, b):
+    """Exact two-sided p of the rank-sum statistic over all relabelings (small samples)."""
+    def u(x, y):
+        return sum((p > q) + 0.5 * (p == q) for p in x for q in y)
+    both, mid = a + b, len(a) * len(b) / 2
+    seen = abs(u(a, b) - mid)
+    hits = total = 0
+    for pick in itertools.combinations(range(len(both)), len(a)):
+        x = [both[i] for i in pick]
+        y = [both[i] for i in range(len(both)) if i not in pick]
+        total += 1
+        hits += abs(u(x, y) - mid) >= seen - 1e-9
+    return hits / total
+
+
+def cmd_shared(d):
+    """Independent worlds vs clones: rounds.csv (any number of rounds), audit.csv and check.csv."""
+    d = Path(d)
+    pts = by_key(rows(d / "rounds.csv"))
+    print("### Shared ST-kNN topology (medians over rounds)\n")
+    print("| Vertices | Mode | Worlds | Queues | Batch (ms) | World steps/s | MiB/world | Saved | p (batch) |")
+    print("|---:|:---|---:|---:|---:|---:|---:|---:|---:|")
+    for k in sorted(pts, key=order):
+        m, n, w, q = k
+        if m not in SHARED or (SHARED[m], n, w, q) not in pts:
+            continue
+        a, b = pts[SHARED[m], n, w, q], pts[k]
+        ta, tb = [float(r["batch_ms"]) for r in a], [float(r["batch_ms"]) for r in b]
+        ma, mb = (med(float(r["mib_per_world"]) for r in x) for x in (a, b))
+        print(f"| {n:,} | {SHARED[m]} → {m} | {w} | {q} | {med(ta):.3f} → {med(tb):.3f} | "
+              f"{1000 * w / med(ta) / 1000:.1f}k → {1000 * w / med(tb) / 1000:.1f}k | {ma:.2f} → {mb:.2f} | "
+              f"{100 * (1 - mb / ma):.1f}% | {mann_whitney(ta, tb):.3f} |")
+    print("\np: exact two-sided Mann–Whitney over rounds.\n")
+    if (d / "audit.csv").exists():
+        audit(d / "audit.csv", {}, "worlds 0 and 1 of a 4-world batch; worlds 1 and 2 in the shared modes")
+        once = {(r["mode"], int(r["vertices"])): float(r["class"].split()[0])
+                for r in rows(d / "audit.csv") if r["kind"] == "class" and r["name"] == "held-once"}
+        print("Held once for all worlds (not in the table): " + ", ".join(
+            f"{m} at {n:,} vertices {v:.2f} MiB" for (m, n), v in sorted(once.items(), key=lambda kv: order(kv[0] + (0, 0)))
+            if v > 0) + ".\n")
+    if (d / "check.csv").exists():
+        check(d / "check.csv")
 
 
 def big(path):
@@ -382,6 +431,8 @@ def main():
         return cmd_median(a[1])
     if a and a[0] == "profile":
         return cmd_profile(*a[1:3])
+    if a and a[0] == "shared":
+        return cmd_shared(a[1])
     d = Path(a[0]) if a else HERE / "results" / "m5"
     data = summarize.read(d / "results.csv")
     table256(data)

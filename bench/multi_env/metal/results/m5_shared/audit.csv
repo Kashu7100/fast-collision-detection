@@ -1,0 +1,313 @@
+mode,vertices,kind,name,storage,length,allocated,bound,changed,same_in_two_worlds,class
+hash,2048,detail,engine.bufFaces,shared,46128,49152,1,0,1,shared-topology
+hash,2048,detail,engine.bufEdges,shared,47120,49152,1,0,1,shared-topology
+hash,2048,detail,engine.stKnn.faceEdges,shared,46128,49152,1,0,1,shared-topology
+hash,2048,detail,engine.stKnn.vertFace2,shared,16384,16384,1,0,1,shared-topology
+hash,2048,detail,engine.stKnn.vertGraph8,shared,32768,32768,1,0,1,shared-topology
+hash,2048,detail,engine.stKnn.vertAdj8,shared,32768,32768,1,0,1,shared-topology
+hash,2048,detail,engine.stKnn.faceAdj4,shared,30752,32768,1,0,1,shared-topology
+hash,2048,detail,engine.stKnn.edgeAdj8,shared,94240,98304,1,0,1,shared-topology
+hash,2048,detail,engine.stKnn.faceHashCount,shared,131072,131072,1,1,1,per-world-state
+hash,2048,detail,engine.stKnn.faceHashSlots,shared,524288,524288,1,1,0,per-world-state
+hash,2048,detail,engine.stKnn.vtCandA,shared,32768,32768,1,1,1,per-world-state
+hash,2048,detail,engine.stKnn.vtCandB,shared,32768,32768,1,1,1,per-world-state
+hash,2048,detail,engine.stKnn.eeCandA,shared,94240,98304,1,1,1,per-world-state
+hash,2048,detail,engine.stKnn.eeCandB,shared,94240,98304,1,1,1,per-world-state
+hash,2048,detail,engine.stKnn.vtRevA,shared,32768,32768,1,1,1,per-world-state
+hash,2048,detail,engine.stKnn.vtRevB,shared,32768,32768,1,1,1,per-world-state
+hash,2048,detail,engine.stKnn.eeRevA,shared,94240,98304,1,1,1,per-world-state
+hash,2048,detail,engine.stKnn.eeRevB,shared,94240,98304,1,1,1,per-world-state
+hash,2048,detail,engine.stKnn.prevPos4,shared,32768,32768,1,1,0,per-world-state
+hash,2048,detail,engine.stKnn.doHashFlag,shared,24,24,1,1,1,per-world-state
+hash,2048,detail,engine.stKnn.indirectArgs,shared,32,32,1,0,1,shared-topology
+hash,2048,detail,engine.stKnn.longEdgeQueue,private,23560,32768,1,0,1,shared-topology
+hash,2048,detail,engine.stGeoBuffers.face,private,184512,196608,1,1,0,per-world-state
+hash,2048,detail,engine.stGeoBuffers.edge,private,188480,196608,1,1,0,per-world-state
+hash,2048,detail,engine.bufBvh8FastFlag,shared,16,16,0,0,1,unbound
+hash,2048,detail,caller.positions,shared,24576,32768,1,1,0,caller-io
+hash,2048,detail,caller.vtV,shared,32768,32768,1,1,0,caller-io
+hash,2048,detail,caller.vtF,shared,32768,32768,1,1,0,caller-io
+hash,2048,detail,caller.ee0,shared,94240,98304,1,1,0,caller-io
+hash,2048,detail,caller.ee1,shared,94240,98304,1,1,0,caller-io
+hash,2048,detail,caller.counters,shared,64,64,1,1,0,caller-io
+hash,2048,class,shared-topology,,369880,393248,,,,0.3750 MiB
+hash,2048,class,per-world-state,,1569176,1605656,,,,1.5313 MiB
+hash,2048,class,per-world-const,,0,0,,,,0.0000 MiB
+hash,2048,class,unbound,,16,16,,,,0.0000 MiB
+hash,2048,class,held-once,,0,0,,,,0.0000 MiB
+hash,2048,class,caller-io,,278656,294976,,,,0.2813 MiB
+hash,2048,reconcile,engine-buffers-per-world,,,1998920,,,,1.9063 MiB
+hash,2048,reconcile,created-delta-per-world,,,2326528,,,,2.2188 MiB (4 worlds)
+hash-shared,2048,detail,engine.stKnn.faces,shared,46128,49152,1,0,1,held-once
+hash-shared,2048,detail,engine.stKnn.edges,shared,47120,49152,1,0,1,held-once
+hash-shared,2048,detail,engine.stKnn.faceEdges,shared,46128,49152,1,0,1,held-once
+hash-shared,2048,detail,engine.stKnn.vertFace2,shared,16384,16384,1,0,1,held-once
+hash-shared,2048,detail,engine.stKnn.vertGraph8,shared,32768,32768,1,0,1,held-once
+hash-shared,2048,detail,engine.stKnn.vertAdj8,shared,32768,32768,1,0,1,held-once
+hash-shared,2048,detail,engine.stKnn.faceAdj4,shared,30752,32768,1,0,1,held-once
+hash-shared,2048,detail,engine.stKnn.edgeAdj8,shared,94240,98304,1,0,1,held-once
+hash-shared,2048,detail,engine.stKnn.faceHashCount,shared,131072,131072,1,1,1,per-world-state
+hash-shared,2048,detail,engine.stKnn.faceHashSlots,shared,524288,524288,1,1,0,per-world-state
+hash-shared,2048,detail,engine.stKnn.vtCandA,shared,32768,32768,1,1,1,per-world-state
+hash-shared,2048,detail,engine.stKnn.vtCandB,shared,32768,32768,1,1,1,per-world-state
+hash-shared,2048,detail,engine.stKnn.eeCandA,shared,94240,98304,1,1,1,per-world-state
+hash-shared,2048,detail,engine.stKnn.eeCandB,shared,94240,98304,1,1,1,per-world-state
+hash-shared,2048,detail,engine.stKnn.vtRevA,shared,32768,32768,1,1,1,per-world-state
+hash-shared,2048,detail,engine.stKnn.vtRevB,shared,32768,32768,1,1,1,per-world-state
+hash-shared,2048,detail,engine.stKnn.eeRevA,shared,94240,98304,1,1,1,per-world-state
+hash-shared,2048,detail,engine.stKnn.eeRevB,shared,94240,98304,1,1,1,per-world-state
+hash-shared,2048,detail,engine.stKnn.prevPos4,shared,32768,32768,1,1,0,per-world-state
+hash-shared,2048,detail,engine.stKnn.doHashFlag,shared,24,24,1,1,1,per-world-state
+hash-shared,2048,detail,engine.stKnn.indirectArgs,shared,32,32,1,0,1,shared-topology
+hash-shared,2048,detail,engine.stKnn.longEdgeQueue,private,23560,32768,1,0,1,shared-topology
+hash-shared,2048,detail,engine.stGeoBuffers.face,private,184512,196608,1,1,0,per-world-state
+hash-shared,2048,detail,engine.stGeoBuffers.edge,private,188480,196608,1,1,0,per-world-state
+hash-shared,2048,detail,engine.bufBvh8FastFlag,shared,16,16,0,0,1,unbound
+hash-shared,2048,detail,caller.positions,shared,24576,32768,1,1,0,caller-io
+hash-shared,2048,detail,caller.vtV,shared,32768,32768,1,1,0,caller-io
+hash-shared,2048,detail,caller.vtF,shared,32768,32768,1,1,0,caller-io
+hash-shared,2048,detail,caller.ee0,shared,94240,98304,1,1,0,caller-io
+hash-shared,2048,detail,caller.ee1,shared,94240,98304,1,1,0,caller-io
+hash-shared,2048,detail,caller.counters,shared,64,64,1,1,0,caller-io
+hash-shared,2048,class,shared-topology,,23592,32800,,,,0.0313 MiB
+hash-shared,2048,class,per-world-state,,1569176,1605656,,,,1.5313 MiB
+hash-shared,2048,class,per-world-const,,0,0,,,,0.0000 MiB
+hash-shared,2048,class,unbound,,16,16,,,,0.0000 MiB
+hash-shared,2048,class,held-once,,346288,360448,,,,0.3438 MiB
+hash-shared,2048,class,caller-io,,278656,294976,,,,0.2813 MiB
+hash-shared,2048,reconcile,engine-buffers-per-world,,,1638472,,,,1.5626 MiB
+hash-shared,2048,reconcile,created-delta-per-world,,,2056192,,,,1.9609 MiB (4 worlds)
+fast,2048,detail,engine.bufFaces,shared,46128,49152,1,0,1,shared-topology
+fast,2048,detail,engine.bufEdges,shared,47120,49152,1,0,1,shared-topology
+fast,2048,detail,engine.stKnn.faceEdges,shared,46128,49152,1,0,1,shared-topology
+fast,2048,detail,engine.stKnn.vertFace2,shared,16384,16384,1,0,1,shared-topology
+fast,2048,detail,engine.stKnn.vertGraph8,shared,32768,32768,1,0,1,shared-topology
+fast,2048,detail,engine.stKnn.vertAdj8,shared,32768,32768,1,0,1,shared-topology
+fast,2048,detail,engine.stKnn.faceAdj4,shared,30752,32768,1,0,1,shared-topology
+fast,2048,detail,engine.stKnn.edgeAdj8,shared,94240,98304,1,0,1,shared-topology
+fast,2048,detail,engine.stKnn.faceHashCount,shared,131072,131072,1,1,1,per-world-state
+fast,2048,detail,engine.stKnn.faceHashSlots,shared,524288,524288,1,1,0,per-world-state
+fast,2048,detail,engine.stKnn.vtCandA,shared,32768,32768,1,1,1,per-world-state
+fast,2048,detail,engine.stKnn.vtCandB,shared,32768,32768,1,1,1,per-world-state
+fast,2048,detail,engine.stKnn.eeCandA,shared,94240,98304,1,1,1,per-world-state
+fast,2048,detail,engine.stKnn.eeCandB,shared,94240,98304,1,1,1,per-world-state
+fast,2048,detail,engine.stKnn.vtRevA,shared,32768,32768,1,1,1,per-world-state
+fast,2048,detail,engine.stKnn.vtRevB,shared,32768,32768,1,1,1,per-world-state
+fast,2048,detail,engine.stKnn.eeRevA,shared,94240,98304,1,1,1,per-world-state
+fast,2048,detail,engine.stKnn.eeRevB,shared,94240,98304,1,1,1,per-world-state
+fast,2048,detail,engine.stKnn.prevPos4,shared,32768,32768,1,1,0,per-world-state
+fast,2048,detail,engine.stKnn.doHashFlag,shared,24,24,1,1,1,per-world-state
+fast,2048,detail,engine.stKnn.indirectArgs,shared,32,32,1,0,1,shared-topology
+fast,2048,detail,engine.stKnn.longEdgeQueue,private,23560,32768,1,0,1,shared-topology
+fast,2048,detail,engine.stGeoBuffers.face,private,184512,196608,1,1,0,per-world-state
+fast,2048,detail,engine.stGeoBuffers.edge,private,188480,196608,1,1,0,per-world-state
+fast,2048,detail,engine.bufBvh8FastFlag,shared,16,16,0,0,1,unbound
+fast,2048,detail,caller.positions,shared,24576,32768,1,1,0,caller-io
+fast,2048,detail,caller.vtV,shared,32768,32768,1,1,0,caller-io
+fast,2048,detail,caller.vtF,shared,32768,32768,1,1,0,caller-io
+fast,2048,detail,caller.ee0,shared,94240,98304,1,1,0,caller-io
+fast,2048,detail,caller.ee1,shared,94240,98304,1,1,0,caller-io
+fast,2048,detail,caller.counters,shared,64,64,1,1,0,caller-io
+fast,2048,class,shared-topology,,369880,393248,,,,0.3750 MiB
+fast,2048,class,per-world-state,,1569176,1605656,,,,1.5313 MiB
+fast,2048,class,per-world-const,,0,0,,,,0.0000 MiB
+fast,2048,class,unbound,,16,16,,,,0.0000 MiB
+fast,2048,class,held-once,,0,0,,,,0.0000 MiB
+fast,2048,class,caller-io,,278656,294976,,,,0.2813 MiB
+fast,2048,reconcile,engine-buffers-per-world,,,1998920,,,,1.9063 MiB
+fast,2048,reconcile,created-delta-per-world,,,2326528,,,,2.2188 MiB (4 worlds)
+fast-shared,2048,detail,engine.stKnn.faces,shared,46128,49152,1,0,1,held-once
+fast-shared,2048,detail,engine.stKnn.edges,shared,47120,49152,1,0,1,held-once
+fast-shared,2048,detail,engine.stKnn.faceEdges,shared,46128,49152,1,0,1,held-once
+fast-shared,2048,detail,engine.stKnn.vertFace2,shared,16384,16384,1,0,1,held-once
+fast-shared,2048,detail,engine.stKnn.vertGraph8,shared,32768,32768,1,0,1,held-once
+fast-shared,2048,detail,engine.stKnn.vertAdj8,shared,32768,32768,1,0,1,held-once
+fast-shared,2048,detail,engine.stKnn.faceAdj4,shared,30752,32768,1,0,1,held-once
+fast-shared,2048,detail,engine.stKnn.edgeAdj8,shared,94240,98304,1,0,1,held-once
+fast-shared,2048,detail,engine.stKnn.faceHashCount,shared,131072,131072,1,1,1,per-world-state
+fast-shared,2048,detail,engine.stKnn.faceHashSlots,shared,524288,524288,1,1,0,per-world-state
+fast-shared,2048,detail,engine.stKnn.vtCandA,shared,32768,32768,1,1,1,per-world-state
+fast-shared,2048,detail,engine.stKnn.vtCandB,shared,32768,32768,1,1,1,per-world-state
+fast-shared,2048,detail,engine.stKnn.eeCandA,shared,94240,98304,1,1,1,per-world-state
+fast-shared,2048,detail,engine.stKnn.eeCandB,shared,94240,98304,1,1,1,per-world-state
+fast-shared,2048,detail,engine.stKnn.vtRevA,shared,32768,32768,1,1,1,per-world-state
+fast-shared,2048,detail,engine.stKnn.vtRevB,shared,32768,32768,1,1,1,per-world-state
+fast-shared,2048,detail,engine.stKnn.eeRevA,shared,94240,98304,1,1,1,per-world-state
+fast-shared,2048,detail,engine.stKnn.eeRevB,shared,94240,98304,1,1,1,per-world-state
+fast-shared,2048,detail,engine.stKnn.prevPos4,shared,32768,32768,1,1,0,per-world-state
+fast-shared,2048,detail,engine.stKnn.doHashFlag,shared,24,24,1,1,1,per-world-state
+fast-shared,2048,detail,engine.stKnn.indirectArgs,shared,32,32,1,0,1,shared-topology
+fast-shared,2048,detail,engine.stKnn.longEdgeQueue,private,23560,32768,1,0,1,shared-topology
+fast-shared,2048,detail,engine.stGeoBuffers.face,private,184512,196608,1,1,0,per-world-state
+fast-shared,2048,detail,engine.stGeoBuffers.edge,private,188480,196608,1,1,0,per-world-state
+fast-shared,2048,detail,engine.bufBvh8FastFlag,shared,16,16,0,0,1,unbound
+fast-shared,2048,detail,caller.positions,shared,24576,32768,1,1,0,caller-io
+fast-shared,2048,detail,caller.vtV,shared,32768,32768,1,1,0,caller-io
+fast-shared,2048,detail,caller.vtF,shared,32768,32768,1,1,0,caller-io
+fast-shared,2048,detail,caller.ee0,shared,94240,98304,1,1,0,caller-io
+fast-shared,2048,detail,caller.ee1,shared,94240,98304,1,1,0,caller-io
+fast-shared,2048,detail,caller.counters,shared,64,64,1,1,0,caller-io
+fast-shared,2048,class,shared-topology,,23592,32800,,,,0.0313 MiB
+fast-shared,2048,class,per-world-state,,1569176,1605656,,,,1.5313 MiB
+fast-shared,2048,class,per-world-const,,0,0,,,,0.0000 MiB
+fast-shared,2048,class,unbound,,16,16,,,,0.0000 MiB
+fast-shared,2048,class,held-once,,346288,360448,,,,0.3438 MiB
+fast-shared,2048,class,caller-io,,278656,294976,,,,0.2813 MiB
+fast-shared,2048,reconcile,engine-buffers-per-world,,,1638472,,,,1.5626 MiB
+fast-shared,2048,reconcile,created-delta-per-world,,,2056192,,,,1.9609 MiB (4 worlds)
+hash,8192,detail,engine.bufFaces,shared,190512,196608,1,0,1,shared-topology
+hash,8192,detail,engine.bufEdges,shared,192528,196608,1,0,1,shared-topology
+hash,8192,detail,engine.stKnn.faceEdges,shared,190512,196608,1,0,1,shared-topology
+hash,8192,detail,engine.stKnn.vertFace2,shared,65536,65536,1,0,1,shared-topology
+hash,8192,detail,engine.stKnn.vertGraph8,shared,131072,131072,1,0,1,shared-topology
+hash,8192,detail,engine.stKnn.vertAdj8,shared,131072,131072,1,0,1,shared-topology
+hash,8192,detail,engine.stKnn.faceAdj4,shared,127008,131072,1,0,1,shared-topology
+hash,8192,detail,engine.stKnn.edgeAdj8,shared,385056,393216,1,0,1,shared-topology
+hash,8192,detail,engine.stKnn.faceHashCount,shared,262144,262144,1,1,1,per-world-state
+hash,8192,detail,engine.stKnn.faceHashSlots,shared,1048576,1048576,1,1,0,per-world-state
+hash,8192,detail,engine.stKnn.vtCandA,shared,131072,131072,1,1,1,per-world-state
+hash,8192,detail,engine.stKnn.vtCandB,shared,131072,131072,1,1,1,per-world-state
+hash,8192,detail,engine.stKnn.eeCandA,shared,385056,393216,1,1,1,per-world-state
+hash,8192,detail,engine.stKnn.eeCandB,shared,385056,393216,1,1,1,per-world-state
+hash,8192,detail,engine.stKnn.vtRevA,shared,131072,131072,1,1,1,per-world-state
+hash,8192,detail,engine.stKnn.vtRevB,shared,131072,131072,1,1,1,per-world-state
+hash,8192,detail,engine.stKnn.eeRevA,shared,385056,393216,1,1,1,per-world-state
+hash,8192,detail,engine.stKnn.eeRevB,shared,385056,393216,1,1,1,per-world-state
+hash,8192,detail,engine.stKnn.prevPos4,shared,131072,131072,1,1,0,per-world-state
+hash,8192,detail,engine.stKnn.doHashFlag,shared,24,24,1,1,1,per-world-state
+hash,8192,detail,engine.stKnn.indirectArgs,shared,32,32,1,0,1,shared-topology
+hash,8192,detail,engine.stKnn.longEdgeQueue,private,96264,98304,1,0,1,shared-topology
+hash,8192,detail,engine.stGeoBuffers.face,private,762048,770048,1,1,0,per-world-state
+hash,8192,detail,engine.stGeoBuffers.edge,private,770112,786432,1,1,0,per-world-state
+hash,8192,detail,engine.bufBvh8FastFlag,shared,16,16,0,0,1,unbound
+hash,8192,detail,caller.positions,shared,98304,98304,1,1,0,caller-io
+hash,8192,detail,caller.vtV,shared,131072,131072,1,1,0,caller-io
+hash,8192,detail,caller.vtF,shared,131072,131072,1,1,0,caller-io
+hash,8192,detail,caller.ee0,shared,385056,393216,1,1,0,caller-io
+hash,8192,detail,caller.ee1,shared,385056,393216,1,1,0,caller-io
+hash,8192,detail,caller.counters,shared,64,64,1,1,0,caller-io
+hash,8192,class,shared-topology,,1509592,1540128,,,,1.4688 MiB
+hash,8192,class,per-world-state,,5038488,5095448,,,,4.8594 MiB
+hash,8192,class,per-world-const,,0,0,,,,0.0000 MiB
+hash,8192,class,unbound,,16,16,,,,0.0000 MiB
+hash,8192,class,held-once,,0,0,,,,0.0000 MiB
+hash,8192,class,caller-io,,1130624,1146944,,,,1.0938 MiB
+hash,8192,reconcile,engine-buffers-per-world,,,6635592,,,,6.3282 MiB
+hash,8192,reconcile,created-delta-per-world,,,6963200,,,,6.6406 MiB (4 worlds)
+hash-shared,8192,detail,engine.stKnn.faces,shared,190512,196608,1,0,1,held-once
+hash-shared,8192,detail,engine.stKnn.edges,shared,192528,196608,1,0,1,held-once
+hash-shared,8192,detail,engine.stKnn.faceEdges,shared,190512,196608,1,0,1,held-once
+hash-shared,8192,detail,engine.stKnn.vertFace2,shared,65536,65536,1,0,1,held-once
+hash-shared,8192,detail,engine.stKnn.vertGraph8,shared,131072,131072,1,0,1,held-once
+hash-shared,8192,detail,engine.stKnn.vertAdj8,shared,131072,131072,1,0,1,held-once
+hash-shared,8192,detail,engine.stKnn.faceAdj4,shared,127008,131072,1,0,1,held-once
+hash-shared,8192,detail,engine.stKnn.edgeAdj8,shared,385056,393216,1,0,1,held-once
+hash-shared,8192,detail,engine.stKnn.faceHashCount,shared,262144,262144,1,1,1,per-world-state
+hash-shared,8192,detail,engine.stKnn.faceHashSlots,shared,1048576,1048576,1,1,0,per-world-state
+hash-shared,8192,detail,engine.stKnn.vtCandA,shared,131072,131072,1,1,1,per-world-state
+hash-shared,8192,detail,engine.stKnn.vtCandB,shared,131072,131072,1,1,1,per-world-state
+hash-shared,8192,detail,engine.stKnn.eeCandA,shared,385056,393216,1,1,1,per-world-state
+hash-shared,8192,detail,engine.stKnn.eeCandB,shared,385056,393216,1,1,1,per-world-state
+hash-shared,8192,detail,engine.stKnn.vtRevA,shared,131072,131072,1,1,1,per-world-state
+hash-shared,8192,detail,engine.stKnn.vtRevB,shared,131072,131072,1,1,1,per-world-state
+hash-shared,8192,detail,engine.stKnn.eeRevA,shared,385056,393216,1,1,1,per-world-state
+hash-shared,8192,detail,engine.stKnn.eeRevB,shared,385056,393216,1,1,1,per-world-state
+hash-shared,8192,detail,engine.stKnn.prevPos4,shared,131072,131072,1,1,0,per-world-state
+hash-shared,8192,detail,engine.stKnn.doHashFlag,shared,24,24,1,1,1,per-world-state
+hash-shared,8192,detail,engine.stKnn.indirectArgs,shared,32,32,1,0,1,shared-topology
+hash-shared,8192,detail,engine.stKnn.longEdgeQueue,private,96264,98304,1,0,1,shared-topology
+hash-shared,8192,detail,engine.stGeoBuffers.face,private,762048,770048,1,1,0,per-world-state
+hash-shared,8192,detail,engine.stGeoBuffers.edge,private,770112,786432,1,1,0,per-world-state
+hash-shared,8192,detail,engine.bufBvh8FastFlag,shared,16,16,0,0,1,unbound
+hash-shared,8192,detail,caller.positions,shared,98304,98304,1,1,0,caller-io
+hash-shared,8192,detail,caller.vtV,shared,131072,131072,1,1,0,caller-io
+hash-shared,8192,detail,caller.vtF,shared,131072,131072,1,1,0,caller-io
+hash-shared,8192,detail,caller.ee0,shared,385056,393216,1,1,0,caller-io
+hash-shared,8192,detail,caller.ee1,shared,385056,393216,1,1,0,caller-io
+hash-shared,8192,detail,caller.counters,shared,64,64,1,1,0,caller-io
+hash-shared,8192,class,shared-topology,,96296,98336,,,,0.0938 MiB
+hash-shared,8192,class,per-world-state,,5038488,5095448,,,,4.8594 MiB
+hash-shared,8192,class,per-world-const,,0,0,,,,0.0000 MiB
+hash-shared,8192,class,unbound,,16,16,,,,0.0000 MiB
+hash-shared,8192,class,held-once,,1413296,1441792,,,,1.3750 MiB
+hash-shared,8192,class,caller-io,,1130624,1146944,,,,1.0938 MiB
+hash-shared,8192,reconcile,engine-buffers-per-world,,,5193800,,,,4.9532 MiB
+hash-shared,8192,reconcile,created-delta-per-world,,,5881856,,,,5.6094 MiB (4 worlds)
+fast,8192,detail,engine.bufFaces,shared,190512,196608,1,0,1,shared-topology
+fast,8192,detail,engine.bufEdges,shared,192528,196608,1,0,1,shared-topology
+fast,8192,detail,engine.stKnn.faceEdges,shared,190512,196608,1,0,1,shared-topology
+fast,8192,detail,engine.stKnn.vertFace2,shared,65536,65536,1,0,1,shared-topology
+fast,8192,detail,engine.stKnn.vertGraph8,shared,131072,131072,1,0,1,shared-topology
+fast,8192,detail,engine.stKnn.vertAdj8,shared,131072,131072,1,0,1,shared-topology
+fast,8192,detail,engine.stKnn.faceAdj4,shared,127008,131072,1,0,1,shared-topology
+fast,8192,detail,engine.stKnn.edgeAdj8,shared,385056,393216,1,0,1,shared-topology
+fast,8192,detail,engine.stKnn.faceHashCount,shared,262144,262144,1,1,1,per-world-state
+fast,8192,detail,engine.stKnn.faceHashSlots,shared,1048576,1048576,1,1,0,per-world-state
+fast,8192,detail,engine.stKnn.vtCandA,shared,131072,131072,1,1,1,per-world-state
+fast,8192,detail,engine.stKnn.vtCandB,shared,131072,131072,1,1,1,per-world-state
+fast,8192,detail,engine.stKnn.eeCandA,shared,385056,393216,1,1,1,per-world-state
+fast,8192,detail,engine.stKnn.eeCandB,shared,385056,393216,1,1,1,per-world-state
+fast,8192,detail,engine.stKnn.vtRevA,shared,131072,131072,1,1,1,per-world-state
+fast,8192,detail,engine.stKnn.vtRevB,shared,131072,131072,1,1,1,per-world-state
+fast,8192,detail,engine.stKnn.eeRevA,shared,385056,393216,1,1,1,per-world-state
+fast,8192,detail,engine.stKnn.eeRevB,shared,385056,393216,1,1,1,per-world-state
+fast,8192,detail,engine.stKnn.prevPos4,shared,131072,131072,1,1,0,per-world-state
+fast,8192,detail,engine.stKnn.doHashFlag,shared,24,24,1,1,1,per-world-state
+fast,8192,detail,engine.stKnn.indirectArgs,shared,32,32,1,0,1,shared-topology
+fast,8192,detail,engine.stKnn.longEdgeQueue,private,96264,98304,1,0,1,shared-topology
+fast,8192,detail,engine.stGeoBuffers.face,private,762048,770048,1,1,0,per-world-state
+fast,8192,detail,engine.stGeoBuffers.edge,private,770112,786432,1,1,0,per-world-state
+fast,8192,detail,engine.bufBvh8FastFlag,shared,16,16,0,0,1,unbound
+fast,8192,detail,caller.positions,shared,98304,98304,1,1,0,caller-io
+fast,8192,detail,caller.vtV,shared,131072,131072,1,1,0,caller-io
+fast,8192,detail,caller.vtF,shared,131072,131072,1,1,0,caller-io
+fast,8192,detail,caller.ee0,shared,385056,393216,1,1,0,caller-io
+fast,8192,detail,caller.ee1,shared,385056,393216,1,1,0,caller-io
+fast,8192,detail,caller.counters,shared,64,64,1,1,0,caller-io
+fast,8192,class,shared-topology,,1509592,1540128,,,,1.4688 MiB
+fast,8192,class,per-world-state,,5038488,5095448,,,,4.8594 MiB
+fast,8192,class,per-world-const,,0,0,,,,0.0000 MiB
+fast,8192,class,unbound,,16,16,,,,0.0000 MiB
+fast,8192,class,held-once,,0,0,,,,0.0000 MiB
+fast,8192,class,caller-io,,1130624,1146944,,,,1.0938 MiB
+fast,8192,reconcile,engine-buffers-per-world,,,6635592,,,,6.3282 MiB
+fast,8192,reconcile,created-delta-per-world,,,6963200,,,,6.6406 MiB (4 worlds)
+fast-shared,8192,detail,engine.stKnn.faces,shared,190512,196608,1,0,1,held-once
+fast-shared,8192,detail,engine.stKnn.edges,shared,192528,196608,1,0,1,held-once
+fast-shared,8192,detail,engine.stKnn.faceEdges,shared,190512,196608,1,0,1,held-once
+fast-shared,8192,detail,engine.stKnn.vertFace2,shared,65536,65536,1,0,1,held-once
+fast-shared,8192,detail,engine.stKnn.vertGraph8,shared,131072,131072,1,0,1,held-once
+fast-shared,8192,detail,engine.stKnn.vertAdj8,shared,131072,131072,1,0,1,held-once
+fast-shared,8192,detail,engine.stKnn.faceAdj4,shared,127008,131072,1,0,1,held-once
+fast-shared,8192,detail,engine.stKnn.edgeAdj8,shared,385056,393216,1,0,1,held-once
+fast-shared,8192,detail,engine.stKnn.faceHashCount,shared,262144,262144,1,1,1,per-world-state
+fast-shared,8192,detail,engine.stKnn.faceHashSlots,shared,1048576,1048576,1,1,0,per-world-state
+fast-shared,8192,detail,engine.stKnn.vtCandA,shared,131072,131072,1,1,1,per-world-state
+fast-shared,8192,detail,engine.stKnn.vtCandB,shared,131072,131072,1,1,1,per-world-state
+fast-shared,8192,detail,engine.stKnn.eeCandA,shared,385056,393216,1,1,1,per-world-state
+fast-shared,8192,detail,engine.stKnn.eeCandB,shared,385056,393216,1,1,1,per-world-state
+fast-shared,8192,detail,engine.stKnn.vtRevA,shared,131072,131072,1,1,1,per-world-state
+fast-shared,8192,detail,engine.stKnn.vtRevB,shared,131072,131072,1,1,1,per-world-state
+fast-shared,8192,detail,engine.stKnn.eeRevA,shared,385056,393216,1,1,1,per-world-state
+fast-shared,8192,detail,engine.stKnn.eeRevB,shared,385056,393216,1,1,1,per-world-state
+fast-shared,8192,detail,engine.stKnn.prevPos4,shared,131072,131072,1,1,0,per-world-state
+fast-shared,8192,detail,engine.stKnn.doHashFlag,shared,24,24,1,1,1,per-world-state
+fast-shared,8192,detail,engine.stKnn.indirectArgs,shared,32,32,1,0,1,shared-topology
+fast-shared,8192,detail,engine.stKnn.longEdgeQueue,private,96264,98304,1,0,1,shared-topology
+fast-shared,8192,detail,engine.stGeoBuffers.face,private,762048,770048,1,1,0,per-world-state
+fast-shared,8192,detail,engine.stGeoBuffers.edge,private,770112,786432,1,1,0,per-world-state
+fast-shared,8192,detail,engine.bufBvh8FastFlag,shared,16,16,0,0,1,unbound
+fast-shared,8192,detail,caller.positions,shared,98304,98304,1,1,0,caller-io
+fast-shared,8192,detail,caller.vtV,shared,131072,131072,1,1,0,caller-io
+fast-shared,8192,detail,caller.vtF,shared,131072,131072,1,1,0,caller-io
+fast-shared,8192,detail,caller.ee0,shared,385056,393216,1,1,0,caller-io
+fast-shared,8192,detail,caller.ee1,shared,385056,393216,1,1,0,caller-io
+fast-shared,8192,detail,caller.counters,shared,64,64,1,1,0,caller-io
+fast-shared,8192,class,shared-topology,,96296,98336,,,,0.0938 MiB
+fast-shared,8192,class,per-world-state,,5038488,5095448,,,,4.8594 MiB
+fast-shared,8192,class,per-world-const,,0,0,,,,0.0000 MiB
+fast-shared,8192,class,unbound,,16,16,,,,0.0000 MiB
+fast-shared,8192,class,held-once,,1413296,1441792,,,,1.3750 MiB
+fast-shared,8192,class,caller-io,,1130624,1146944,,,,1.0938 MiB
+fast-shared,8192,reconcile,engine-buffers-per-world,,,5193800,,,,4.9532 MiB
+fast-shared,8192,reconcile,created-delta-per-world,,,5881856,,,,5.6094 MiB (4 worlds)
