@@ -874,7 +874,7 @@ inline bool evalEdgeCand(
     float gap2 = dot(gap, gap);
     if (gap2 >= worst) return false;
     float eLenSq = dot(d2, d2);
-    float invE = (eLenSq > 1.0e-12f) ? (1.0f / eLenSq) : 0.0f;
+    float invE = (eLenSq >= 0x1p-126f) ? (1.0f / eLenSq) : 0.0f;
     float dist2 = closestEdgeEdgeDistSqFast(p0, d1, aLenSq, invA, q0, d2, eLenSq, invE);
     if (dist2 < worst) {
         if (!kExternalBody && dist2 >= LOCAL_CREASE_R2 &&
@@ -936,7 +936,7 @@ inline void wideCellScan(
         float3 p1 = g.p1.xyz;
         float3 d1 = p1 - p0;
         float aLenSq = dot(d1, d1);
-        float invA = (aLenSq > 1.0e-12f) ? (1.0f / aLenSq) : 0.0f;
+        float invA = (aLenSq >= 0x1p-126f) ? (1.0f / aLenSq) : 0.0f;
         float3 loP = min(p0, p1);
         float3 hiP = max(p0, p1);
         uint u0 = as_type<uint>(g.p0.w);
@@ -1088,7 +1088,7 @@ inline void recoverEdgeTail(
     probe.init(top.d0 * 0.99999f);
     for (uint i = 0u; i < 7u; ++i) {
         const uint id = i == 6u ? seed : loadAdj8Elem(edgeAdj8, seed, i);
-        evalEdgeCand(extE, u0, u1, p0, d1, a, invA, min(p0, p1), max(p0, p1),
+        evalEdgeCand(extE, u0, u1, p0, d1, a, (a >= 0x1p-126f ? 1.0f / a : 0.0f), min(p0, p1), max(p0, p1),
                      adj0, adj1, id, edgeGeo, edgePerm, bodyIds, probe);
     }
     if (probe.id0 != INVALID_ID) top.id7 = probe.id0;
@@ -1184,7 +1184,7 @@ kernel void st_prop_ee(
 #endif
             } else {
                 extE = kRemap ? edgePerm[e] : e;
-                float invA = (aLenSq > 1.0e-12f) ? (1.0f / aLenSq) : 0.0f;
+                float invA = (aLenSq >= 0x1p-126f) ? (1.0f / aLenSq) : 0.0f;
                 float3 loP = min(p0, p1);
                 float3 hiP = max(p0, p1);
 
@@ -1597,7 +1597,7 @@ kernel void st_prop_ee_long(
     float3 p1 = self.p1.xyz;
     float3 d1 = p1 - p0;
     float aLenSq = dot(d1, d1);
-    float invA = (aLenSq > 1.0e-12f) ? (1.0f / aLenSq) : 0.0f;
+    float invA = (aLenSq >= 0x1p-126f) ? (1.0f / aLenSq) : 0.0f;
     float3 loP = min(p0, p1);
     float3 hiP = max(p0, p1);
     float trackR2 = u.queryRadius * u.queryRadius;
