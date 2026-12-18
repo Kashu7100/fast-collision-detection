@@ -23,8 +23,14 @@ void check(bool ok, const char* message) {
         throw std::runtime_error(message);
 }
 
-// Both projections must also work when triangles collapse, segments
-// become points, or directions are parallel. Include all repeated inputs.
+#if (defined(__clang__) || defined(__GNUC__)) && !defined(FCD_SIGNED_SCALAR)
+fcd::projection::TwoPoints lanes(fcd::projection::Vec a, fcd::projection::Vec b) {
+    using fcd::projection::Pair;
+    return {Pair{a.x, b.x}, Pair{a.y, b.y}, Pair{a.z, b.z}};
+}
+#endif
+
+// Repeat inputs to cover collapsed triangles, points and parallel segments.
 void projections() {
     namespace reference = fcd_bench::oracle;
     const reference::V3 nodes[] = {{0, 0, 0}, {1, 0, 0}, {2, 0, 0},         {0, 1, 0},
@@ -37,6 +43,19 @@ void projections() {
                     const fcd::projection::Vec z{c.x, c.y, c.z}, w{p.x, p.y, p.z};
                     const double vt = fcd::projection::vertexTriangle(w, x, y, z);
                     const double ee = fcd::projection::edgeEdge(x, y, z, w);
+#if (defined(__clang__) || defined(__GNUC__)) && !defined(FCD_SIGNED_SCALAR)
+                    // Same query, independent targets in the two lanes.
+                    const fcd::projection::Vec other{.25, -.125, .375};
+                    const fcd::projection::Pair triangles = fcd::projection::vertexTriangle(
+                        lanes(w, w), lanes(x, y), lanes(y, z), lanes(z, other));
+                    const fcd::projection::Pair segments =
+                        fcd::projection::edgeEdge(lanes(x, x), lanes(y, y), lanes(z, w), lanes(w, other));
+                    check(triangles[0] == vt &&
+                              triangles[1] == fcd::projection::vertexTriangle(w, y, z, other),
+                          "triangle lane mismatch");
+                    check(segments[0] == ee && segments[1] == fcd::projection::edgeEdge(x, y, w, other),
+                          "edge lane mismatch");
+#endif
                     check(std::abs(vt - static_cast<double>(reference::triDistSq(a, b, c, p))) < 3.e-7,
                           "triangle projection");
                     check(std::abs(ee - static_cast<double>(reference::edgeDistSq(a, b, c, p))) < 3.e-7,

@@ -563,6 +563,24 @@ inline float distance(const Feature& a, const Feature& b) {
     return static_cast<float>(d2);
 }
 
+#if (defined(__clang__) || defined(__GNUC__)) && !defined(FCD_SIGNED_SCALAR)
+using fcd::projection::Pair;
+using fcd::projection::TwoPoints;
+
+TwoPoints pack(Point p, Point q) {
+    return TwoPoints{Pair{p.x, q.x}, Pair{p.y, q.y}, Pair{p.z, q.z}};
+}
+
+template <bool Faces> inline Pair distances(const Feature& q, const Feature& b, const Feature& c) {
+    const TwoPoints start = pack(q.a, q.a);
+    const TwoPoints x = pack(b.a, c.a), y = pack(b.b, c.b);
+    if constexpr (Faces)
+        return fcd::projection::vertexTriangle(start, x, y, pack(b.c, c.c));
+    else
+        return fcd::projection::edgeEdge(start, pack(q.b, q.b), x, y);
+}
+#endif
+
 // The top bit records immutable crease membership. Geometry is never
 // cached here. A new query recomputes every distance and rank.
 constexpr Index creaseTag = 1U << 31;
@@ -580,7 +598,18 @@ template <bool Faces, bool Complete>
 void reduce(const Channel& c, const Feature& q, Batch& batch, Best& best) {
     const Index n = Complete ? rank : batch.size;
     float d[rank];
-    for (Index j = 0; j < n; ++j) {
+    Index first = 0;
+#if (defined(__clang__) || defined(__GNUC__)) && !defined(FCD_SIGNED_SCALAR)
+    // Full groups contain two pairs. A partial group has at most one scalar tail.
+    for (; first + 1 < n; first += 2) {
+        const Feature& a = c.geometry[batch.slot[first] & ~creaseTag];
+        const Feature& b = c.geometry[batch.slot[first + 1] & ~creaseTag];
+        const Pair values = distances<Faces>(q, a, b);
+        d[first] = static_cast<float>(values[0]);
+        d[first + 1] = static_cast<float>(values[1]);
+    }
+#endif
+    for (Index j = first; j < n; ++j) {
         d[j] = distance<Faces>(q, c.geometry[batch.slot[j] & ~creaseTag]);
     }
     for (Index j = 0; j < n; ++j) {
