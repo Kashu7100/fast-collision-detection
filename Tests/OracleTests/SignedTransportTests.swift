@@ -26,6 +26,51 @@ final class SignedTransportTests: XCTestCase {
         XCTAssertTrue(zip(r.ee0, r.ee1).allSatisfy { $0.0 < $0.1 })
     }
 
+    func testScaledPlaneDistancesWithAndWithoutHistory() throws {
+        let d = try device()
+        for s: Float in [0x1p-40, 0x1p-30, 1, 0x1p30] {
+            // The perpendicular foot is strictly inside. At s = 2^-30,
+            // |n|^2 = 2^-120 and the first height is twice the radius.
+            var point: [Float] = [0, 0, 0, s, 0, 0, 0, s, 0, s/4, s/4, s/8]
+            let triangle = CollisionMesh(restPositions: point, faces: [0, 1, 2])
+            var edges: [Float] = [0, 0, 0, s, 0, 0, 0, s, 0,
+                                  s/2, -s/2, s/8, s/2, s/2, s/8, s, s/2, s/8]
+            let crossing = CollisionMesh(restPositions: edges, faces: [0, 1, 2, 3, 4, 5])
+            func edge(_ a: UInt32, _ b: UInt32) throws -> UInt32 {
+                let i = try XCTUnwrap((0..<crossing.edgeCount).first { i in
+                    let u = crossing.edges[2*i], v = crossing.edges[2*i+1]
+                    return (u == a && v == b) || (u == b && v == a)
+                })
+                return UInt32(i)
+            }
+            let first = try edge(0, 1), second = try edge(3, 4)
+            for reuse in [false, true] {
+                let config = CollisionConfig(backend: .signedTransport, queryRadius: s/16,
+                                             signedTransportReuse: reuse)
+                let vt = try FastCollisionEngine(device: d, mesh: triangle, config: config)
+                let ee = try FastCollisionEngine(device: d, mesh: crossing, config: config)
+                // Enter, then leave the radius with an actual previous label.
+                // The last two cases exercise the compensated near-plane path.
+                for (h, r) in [(s/8, s/16), (s/32, s/16), (s/8, s/16), (s/16, s/16),
+                               (s/8192, s/4096), (s/2048, s/4096)] {
+                    let context = "s=\(s) h=\(h) r=\(r) reuse=\(reuse)"
+                    point[11] = h
+                    let a = vt.detect(positions: point, queryRadius: r)
+                    XCTAssertEqual(a.vtV, h < r ? [3] : [], context)
+                    XCTAssertEqual(a.vtF, h < r ? [0] : [], context)
+                    edges[11] = h
+                    edges[14] = h
+                    edges[17] = h
+                    let b = ee.detect(positions: edges, queryRadius: r)
+                    let hits = zip(b.ee0, b.ee1).filter {
+                        $0.0 == min(first, second) && $0.1 == max(first, second)
+                    }
+                    XCTAssertEqual(hits.count, h < r ? 1 : 0, context)
+                }
+            }
+        }
+    }
+
     func testChangingRadiusAndTeleport() throws {
         let d = try device()
         let (rest, faces) = makeTwoLayerCloth(gridN: 12, size: 0.11, gap: 0.0035)

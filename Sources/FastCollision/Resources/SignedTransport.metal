@@ -17,6 +17,15 @@ inline Vec normal(Vec u, Vec v) {
     const Vec p = u.zxy * v.yzx;
     return fma(u.yzx,v.zxy,-p) - fma(u.zxy,v.yzx,-p);
 }
+
+// Scale before squaring. A power of two preserves component ratios, and
+// keeps a normal float's largest component in [1, 4) after multiplication.
+inline Real directionScale(Vec v) {
+    const Vec m = abs(v);
+    int exponent;
+    frexp(max(m.x, max(m.y, m.z)), exponent);
+    return ldexp(1.f, clamp(1 - exponent, -126, 126));
+}
 #pragma METAL fp math_mode(fast)
 #pragma METAL fp contract(fast)
 struct Projection {
@@ -29,10 +38,13 @@ struct Projection {
 // then s+t<=1. For a collinear triangle start on the first line.
 inline Projection vertexTriangle(Vec p, Vec a, Vec b, Vec c) {
     const Vec u = b - a, v = c - a, w = p - a;
-    const Vec n = normal(u,v);
+    const Vec raw = normal(u,v);
+    const Real scale = directionScale(raw);
+    const Vec n = raw * scale;
     const Real area = dot(n, n);
-    const Real s = dot(cross(a - c, p - c), n);
-    const Real t = dot(cross(u, w), n);
+    // The numerators and the squared normal must acquire the same scale².
+    const Real s = dot(cross(a - c, p - c), n) * scale;
+    const Real t = dot(cross(u, w), n) * scale;
     const Real r = dot(cross(c - b, p - b), n);
     const Real x = dot(w, u), y = dot(w, v);
     const bool ab = t < 0 || area == 0;
@@ -46,9 +58,11 @@ inline Projection vertexTriangle(Vec p, Vec a, Vec b, Vec c) {
 // edges t=0 attains the free line fit. If u vanishes project a on [c,d].
 inline Projection edgeEdge(Vec a, Vec b, Vec c, Vec d) {
     const Vec u = b - a, v = d - c, w = c - a;
-    const Vec n = normal(u,v);
+    const Vec raw = normal(u,v);
+    const Real scale = directionScale(raw);
+    const Vec n = raw * scale;
     const Real area = dot(n, n);
-    const Real s = dot(cross(w, v), n), t = dot(cross(w, u), n);
+    const Real s = dot(cross(w, v), n) * scale, t = dot(cross(w, u), n) * scale;
     const bool high = t > area;
     const bool clipped = t < 0 || high || area == 0;
     const Vec fromA = high ? d - a : w;
@@ -104,21 +118,24 @@ inline float metric(float3 a, float3 b, float3 c, float3 d) {
     const float3 fromStart = h.point - h.begin;
     const float3 fromEnd = h.point - h.end;
     const bool far = !h.plane && dot(fromStart,fromStart) > dot(fromEnd,fromEnd);
-    const float3 dir = h.plane ? h.normal : h.end - h.begin;
-    const float norm = dot(dir,dir);
+    const float3 edge = h.end - h.begin;
+    const float3 dir = h.plane ? h.normal : edge * fcd_signed::directionScale(edge);
     const float3 axis = far ? -dir : dir;
     const float3 pos = far ? fromEnd : fromStart;
-    const float inv = 1.f / max(norm,1.e-35f);
     const float projection = dot(axis,pos);
     const float scalar = h.plane ? projection : max(projection,0.f);
+    // A collapsed segment takes the endpoint path before the reciprocal.
     if (!h.plane && scalar == 0.f) return endpointDistance(h.point,far ? h.end : h.begin,pos);
+    const float norm = dot(dir,dir);
+    const float inv = 1.f / norm;
     const float3 delta = fma(-scalar*inv,axis,h.plane ? float3(0.f) : pos);
     const float value = dot(delta,delta);
     if (h.plane && value < 1.e-6f * dot(pos,pos)) {
         const float height = Faces
             ? smallHeight(b,c,a,b,d,h.s*inv,-h.t*inv,h.normal)
             : smallHeight(a,b,c,c,d,h.s*inv,h.t*inv,h.normal);
-        return height * height * inv;
+        const float distance = height * rsqrt(norm);
+        return distance * distance;
     }
     return value;
 }
