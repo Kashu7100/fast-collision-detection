@@ -44,6 +44,7 @@ BACKEND_MAP = {
     "meshlet_knn": 3,
     "signed-transport": 4,
     "signed_transport": 4,
+    "signed-transport-metal": 4,
 }
 
 
@@ -127,6 +128,10 @@ def _get_lib(cpu: bool = False) -> ctypes.CDLL:
         lib.fcd_set_backend.argtypes = [ctypes.c_void_p, ctypes.c_int32]
         lib.fcd_set_backend.restype = None
 
+        if hasattr(lib, "fcd_set_signed_transport_reuse"):
+            lib.fcd_set_signed_transport_reuse.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+            lib.fcd_set_signed_transport_reuse.restype = ctypes.c_int32
+
         if hasattr(lib, "fcd_set_bvh_high_recall"):
             lib.fcd_set_bvh_high_recall.argtypes = [ctypes.c_void_p, ctypes.c_int32]
             lib.fcd_set_bvh_high_recall.restype = None
@@ -172,14 +177,18 @@ def _get_lib(cpu: bool = False) -> ctypes.CDLL:
     return lib
 
 
+def _cpu_backend(name: str) -> bool:
+    return name.lower() in ("signed-transport", "signed_transport")
+
+
 class CollisionDetector:
-    """Self-collision detector. Select signed-transport for portable CPU execution."""
+    """Self-collision detector. Choose signed-transport (CPU) or signed-transport-metal."""
 
     def __init__(
         self,
         rest_positions: np.ndarray,
         faces: np.ndarray,
-        backend: Literal["st-knn", "bvh8", "grid-hash", "meshlet-knn", "signed-transport"] = "st-knn",
+        backend: Literal["st-knn", "bvh8", "grid-hash", "meshlet-knn", "signed-transport", "signed-transport-metal"] = "st-knn",
         query_radius: float = 0.0075,
         hash_stride: int = 2,
         bvh_stride: int = 1,
@@ -187,10 +196,14 @@ class CollisionDetector:
         max_ee_pairs: int = 0,
         meshlet_high_recall: bool = False,
         bvh_high_recall: bool = False,
+        signed_transport_reuse: bool = False,
     ):
         b_id = BACKEND_MAP[backend.lower()]
-        self._cpu = b_id == BACKEND_MAP["signed-transport"]
+        if signed_transport_reuse and b_id != BACKEND_MAP["signed-transport"]:
+            raise ValueError("signed_transport_reuse requires a Signed Transport backend")
+        self._cpu = _cpu_backend(backend)
         self._lib = _get_lib(cpu=self._cpu)
+        self._check_provider(b_id)
         pos = np.ascontiguousarray(rest_positions, dtype=np.float32).reshape(-1, 3)
         tris = np.ascontiguousarray(faces, dtype=np.uint32).reshape(-1, 3)
         self.vertex_count = int(pos.shape[0])
@@ -220,6 +233,8 @@ class CollisionDetector:
                 "or a NaN / infinite rest position)."
             )
         self._handle = handle
+        if signed_transport_reuse:
+            self.set_signed_transport_reuse(True)
         if bvh_high_recall:
             self.set_bvh_high_recall(True)
         self.edge_count = int(self._lib.fcd_edge_count(self._handle))
@@ -245,11 +260,22 @@ class CollisionDetector:
         )
         return out
 
-    def set_backend(self, backend: Literal["st-knn", "bvh8", "grid-hash", "meshlet-knn", "signed-transport"]) -> None:
+    def set_backend(self, backend: Literal["st-knn", "bvh8", "grid-hash", "meshlet-knn", "signed-transport", "signed-transport-metal"]) -> None:
         b_id = BACKEND_MAP[backend.lower()]
-        if (b_id == BACKEND_MAP["signed-transport"]) != self._cpu:
+        if _cpu_backend(backend) != self._cpu:
             raise ValueError("Switching between libraries requires a new CollisionDetector")
+        self._check_provider(b_id)
         self._lib.fcd_set_backend(self._handle, b_id)
+
+    def _check_provider(self, backend_id: int) -> None:
+        if backend_id == BACKEND_MAP["signed-transport"] and not hasattr(self._lib, "fcd_set_signed_transport_reuse"):
+            raise RuntimeError("The loaded FastCollision library does not provide Signed Transport")
+
+    def set_signed_transport_reuse(self, enabled: bool) -> None:
+        """Reproject previous labels on every new pose. Disabling discards all history."""
+        self._check_provider(BACKEND_MAP["signed-transport"])
+        if self._lib.fcd_set_signed_transport_reuse(self._handle, int(enabled)) != 0:
+            raise RuntimeError("Cannot change reuse on this detector")
 
     def set_bvh_high_recall(self, enabled: bool) -> None:
         if not hasattr(self._lib, "fcd_set_bvh_high_recall"):

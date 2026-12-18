@@ -1,5 +1,6 @@
 """Run after building the CPU library in .build/cpu."""
 
+import os
 import unittest
 import warnings
 
@@ -40,6 +41,50 @@ class SignedTransportTests(unittest.TestCase):
         self.assertEqual(det.found_counts(), (0, 0))
         with self.assertRaises(ValueError):
             det.set_backend("bvh8")
+
+    def test_reuse_toggle(self):
+        self.check_reuse("signed-transport")
+
+    @unittest.skipUnless(os.getenv("FCD_SIGNED_TEST_METAL") == "1", "requires the Metal library and a device")
+    def test_metal_reuse_toggle(self):
+        self.check_reuse("signed-transport-metal")
+
+    def check_reuse(self, backend):
+        det = CollisionDetector(self.pos, self.faces, backend=backend, signed_transport_reuse=True)
+        self.addCleanup(det.close)
+        fresh = CollisionDetector(self.pos, self.faces, backend=backend)
+        self.addCleanup(fresh.close)
+        for index, shift in enumerate((0., 0.001, 1., 0., -0.0001, 0., 1., 0.)):
+            pose = self.pos.copy()
+            pose[3:, 2] += shift
+            if index == 3:
+                det.reset()
+            if index == 4:
+                det.set_signed_transport_reuse(False)
+            if index == 5:
+                det.set_signed_transport_reuse(True)
+            radius = .0005 if index == 1 else .01
+            a = det.detect(pose, query_radius=radius)
+            b = fresh.detect(pose, query_radius=radius)
+            for x, y in zip(a[:2], b[:2]):
+                self.assertEqual(sorted(map(tuple, x)), sorted(map(tuple, y)))
+        self.assertTrue(all(det.found_counts()))
+
+        # Four old targets remain in range. A fifth must displace the fourth.
+        face = np.array([[0., 0., 0.], [.01, 0., 0.], [0., .01, 0.]], dtype=np.float32)
+        layers = np.tile(face, (6, 1))
+        layers[:, 2] = np.repeat(np.arange(6, dtype=np.float32) * .001, 3)
+        faces = np.arange(18, dtype=np.uint32).reshape(-1, 3)
+        stack = CollisionDetector(layers, faces, backend=backend, signed_transport_reuse=True)
+        self.addCleanup(stack.close)
+        edges = stack.edges
+        for offset, expected in ((.005, [1, 2, 3, 4]), (.0002, [1, 2, 3, 5]), (.005, [1, 2, 3, 4])):
+            layers[-3:, 2] = offset
+            vt, ee, _ = stack.detect(layers)
+            self.assertEqual(sorted(vt[vt[:, 0] == 0, 1].tolist()), expected)
+            targets = ee[ee[:, 0] == 0, 1]
+            self.assertEqual(len(np.unique(targets)), 4)
+            self.assertEqual(bool(np.any(edges[targets, 0] >= 15)), 5 in expected)
 
     def test_capacity_and_radius(self):
         det = CollisionDetector(self.pos, self.faces, backend="signed-transport", max_vt_pairs=1, max_ee_pairs=1)

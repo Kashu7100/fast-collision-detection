@@ -27,7 +27,7 @@ void check(bool ok, const char* message) {
 // become points, or directions are parallel. Include all repeated inputs.
 void projections() {
     namespace reference = fcd_bench::oracle;
-    const reference::V3 nodes[] = {{0, 0, 0}, {1, 0, 0}, {2, 0, 0}, {0, 1, 0},
+    const reference::V3 nodes[] = {{0, 0, 0}, {1, 0, 0}, {2, 0, 0},         {0, 1, 0},
                                    {1, 1, 0}, {0, 0, 1}, {.5f, .5f, 1.e-6f}};
     for (reference::V3 a : nodes) {
         for (reference::V3 b : nodes) {
@@ -57,6 +57,8 @@ void basics() {
     Handle handle(fcd_create(xyz, 6, faces, 2, &config), fcd_destroy);
     FcdDetector* det = handle.get();
     check(det && fcd_edge_count(det) == 6, "mesh creation");
+    check(fcd_set_signed_transport_reuse(nullptr, 1) != 0, "null reuse handle");
+    check(fcd_set_signed_transport_reuse(det, 1) == 0, "enable reuse");
     Index vt = 0, ee = 0;
     fcd_get_pair_capacity(det, &vt, &ee);
     check(vt == 1 && ee == 1, "explicit capacities");
@@ -87,6 +89,10 @@ void basics() {
     fcd_reset(det);
     fcd_get_found_counts(det, &vt, &ee);
     check(vt == 0 && ee == 0, "reset");
+    check(fcd_set_signed_transport_reuse(det, 0) == 0, "disable reuse");
+    check(fcd_set_signed_transport_reuse(det, 1) == 0, "restart reuse");
+    check(fcd_detect(det, xyz, .01f, nullptr, nullptr, nullptr, nullptr, &stats) == 0, "restart");
+    check(stats.vt_count == 1 && stats.ee_count == 1, "restart counts");
     const Index bad[] = {0, 1, 6};
     check(!fcd_create(xyz, 6, bad, 1, &config), "invalid index");
     float invalid[18]{};
@@ -149,6 +155,8 @@ void verify(const Scenario& scene) {
     check(fcd_edge_count(plan.get()) == mesh.edgeCount, "edge count");
     fcd_get_edges(plan.get(), original.data());
     check(original == mesh.edges, "edge order");
+    Handle warm(fcd_create(scene.restPos.data(), n, scene.faces.data(), f, &config), fcd_destroy);
+    check(warm && fcd_set_signed_transport_reuse(warm.get(), 1) == 0, "prepare reuse");
     Results vertices(n), edges(mesh.edgeCount);
     unsigned long long vt = 0, ee = 0, vtCritical = 0, eeCritical = 0;
     double maxBloat = 0.;
@@ -163,12 +171,19 @@ void verify(const Scenario& scene) {
         vertices.verify(stats.vt_count, oracle.vtTopKGroups, oracle.vtCritGroups, f, false);
         edges.verify(stats.ee_count, oracle.eeTopKGroups, oracle.eeCritGroups, mesh.edgeCount, true);
         check(stats.gpu_ms == 0., "CPU run must not report device time");
+        FcdDetectStats reused{};
+        check(fcd_detect(warm.get(), x.data(), scene.queryRadius, vertices.owner.data(),
+                         vertices.target.data(), edges.owner.data(), edges.target.data(), &reused) == 0,
+              "detection with reuse");
+        vertices.verify(reused.vt_count, oracle.vtTopKGroups, oracle.vtCritGroups, f, false);
+        edges.verify(reused.ee_count, oracle.eeTopKGroups, oracle.eeCritGroups, mesh.edgeCount, true);
         vt += stats.vt_count;
         ee += stats.ee_count;
         vtCritical += oracle.vtCrit.size();
         eeCritical += oracle.eeCrit.size();
         const double emitted = static_cast<double>(stats.vt_count) + static_cast<double>(stats.ee_count);
-        const double inRange = static_cast<double>(oracle.vtAllCount) + static_cast<double>(oracle.eeAllCount);
+        const double inRange =
+            static_cast<double>(oracle.vtAllCount) + static_cast<double>(oracle.eeAllCount);
         maxBloat = std::max(maxBloat, emitted / std::max(1., inRange));
     }
     check(maxBloat <= 1., "more pairs than admissible contacts");
@@ -238,6 +253,7 @@ void fan() {
     Handle det(fcd_create(x.data(), n, faces.data(), static_cast<Index>(faces.size() / 3), &config),
                fcd_destroy);
     check(det != nullptr, "fan build");
+    check(fcd_set_signed_transport_reuse(det.get(), 1) == 0, "fan reuse");
     Results vt(n);
     for (float z : {.004f, .001f, .004f}) {
         for (Index i = first; i < first + 3; ++i)

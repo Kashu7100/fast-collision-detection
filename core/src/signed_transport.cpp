@@ -2,6 +2,7 @@
 #include "signed_distance.hpp"
 #include "fcd_mesh.hpp"
 #include "fcd_params.h"
+#include "fcd_signed_transport.h"
 
 #include <algorithm>
 #include <cmath>
@@ -16,21 +17,12 @@ namespace {
 using Index = uint32_t;
 using Word = uint32_t;
 using fcd::projection::Vec;
-struct Primitive {
-    Index a, b, c, id;
-};
-struct IndexRange {
-    Index start, stop;
-};
-struct Directory {
-    Index begin;
-    Word residues;
-};
-struct Block {
-    Index packet;
-    Word exclude, crease;
-    Index next;
-};
+using Primitive = FcdSignedPrimitive;
+using IndexRange = FcdSignedRange;
+using Directory = FcdSignedRow;
+using Block = FcdSignedBlock;
+static_assert(sizeof(Primitive) == 16 && sizeof(Block) == 12, "packed topology records");
+static_assert(sizeof(Directory) == 8 && sizeof(IndexRange) == 8, "two words per row");
 constexpr Index width = 32;
 constexpr Index rank = FCD_CAND_K;
 static_assert(rank == 4, "The reduction holds four distances");
@@ -168,36 +160,32 @@ struct Incidence {
     }
 };
 
-Index pop(Word x) {
+[[maybe_unused]] Index pop(Word x) {
     x -= (x >> 1) & 0x55555555U;
     x = (x & 0x33333333U) + ((x >> 2) & 0x33333333U);
     x = (x + (x >> 4)) & 0x0f0f0f0fU;
     return (x * 0x01010101U) >> 24;
 }
 
-// Index occupied packet keys by their low five bits. Collisions in
-// this directory keep a chain of exact packet IDs, never a lossy mask.
+// Emit one mask per occupied 32-label packet.
 struct Row {
     struct Pair {
         Word incident, close;
     };
     std::vector<Pair> columns;
     std::vector<Index> active;
-    Word residues = 0;
     explicit Row(std::size_t packets) : columns(packets, Pair{0, 0}) { active.reserve(packets); }
 
     void addMask(Index packet, Pair p) {
         Pair& x = columns[packet];
         if ((x.incident | x.close) == 0U) {
             active.push_back(packet);
-            residues |= 1U << (packet & 31U);
         }
         x.incident |= p.incident;
         x.close |= p.close;
     }
 
-    template <bool Nearby>
-    void addStar(const Incidence& index, Index v) {
+    template <bool Nearby> void addStar(const Incidence& index, Index v) {
         const IndexRange r = index.range[v];
         for (Index j = r.start; j < r.stop; ++j) {
             const Index i = index.entries[j];
@@ -217,24 +205,16 @@ struct Row {
         for (Index k : active)
             columns[k] = Pair{0, 0};
         active.clear();
-        residues = 0;
     }
 
     void commit(Topology& p, Index index, const std::vector<Word>& earlierEdge) {
-        Index first = static_cast<Index>(p.blocks.size());
-        p.rows[index] = Directory{first, residues};
-        p.blocks.resize(first + pop(residues), Block{none, 0, 0, 0});
+        const Index first = static_cast<Index>(p.blocks.size());
+        p.rows[index] = Directory{first, static_cast<Index>(active.size())};
+        // Both channels on the device consume packet IDs in ascending order.
+        std::sort(active.begin(), active.end());
         for (Index k : active) {
-            Word bit = 1U << (k & 31U);
-            Index slot = first + pop(residues & (bit - 1U));
             const Word exclude = columns[k].incident | earlierEdge[k];
-            Block entry{k, exclude, columns[k].close & ~exclude, 0};
-            if (p.blocks[slot].packet != none) {
-                entry.next = static_cast<Index>(p.blocks.size());
-                const Block old = p.blocks[slot];
-                p.blocks.push_back(old);
-            }
-            p.blocks[slot] = entry;
+            p.blocks.push_back(Block{k, exclude, columns[k].close & ~exclude});
         }
         clear();
     }
@@ -267,6 +247,16 @@ bool compile(Topology& p, const Incidence& ring, const Incidence& faces, const I
         if (p.blocks.size() + row.active.size() > limit)
             return false;
         row.commit(p, nv + i, prefix);
+    }
+    return true;
+}
+
+bool validIds(const Index* ids, Index n, Index nv) {
+    if (n && !ids)
+        return false;
+    for (Index j = 0; j < n; ++j) {
+        if (ids[j] >= nv)
+            return false;
     }
     return true;
 }
@@ -315,8 +305,7 @@ constexpr Index leafWidth = width / 2;
 constexpr Index leaves(Index n) {
     return (n + leafWidth - 1) / leafWidth;
 }
-template <Index Size>
-struct alignas(32) Columns {
+template <Index Size> struct alignas(32) Columns {
     float lx[Size], ly[Size], lz[Size], hx[Size], hy[Size], hz[Size];
     Index last[Size];
 };
@@ -359,9 +348,7 @@ struct Axis {
         }
     }
 
-    Word overlap(float a, float b) const {
-        return starts[address(b)] & ends[address(a)];
-    }
+    Word overlap(float a, float b) const { return starts[address(b)] & ends[address(a)]; }
 };
 
 // The same upper set acts on edge labels. It is fixed by topology.
@@ -387,8 +374,7 @@ struct Support {
         z.fill(b.lo.z, b.hi.z, c.lz, c.hz, count);
     }
 
-    template <bool Faces>
-    Word read(Box q, float r, Index owner) const {
+    template <bool Faces> Word read(Box q, float r, Index owner) const {
         const Word a = x.overlap(q.lo.x - r, q.hi.x + r);
         const Word b = y.overlap(q.lo.y - r, q.hi.y + r);
         const Word c = z.overlap(q.lo.z - r, q.hi.z + r);
@@ -416,10 +402,17 @@ struct Channel {
             outer[i].order(items, i * width * width * leafWidth, width * leafWidth, shift);
     }
 };
+struct Disposition {
+    Word reject, crease;
+};
 struct Scratch {
+    // One exclusion mask and one crease mask per 32 targets. Each row
+    // resets only the words it touched, including prior labels.
+    std::vector<Disposition> filter;
     Channel triangles, edges;
     explicit Scratch(const Topology& p)
-        : triangles(static_cast<Index>(p.triangles.size())), edges(static_cast<Index>(p.edges.size())) {
+        : filter(words(static_cast<Index>(std::max(p.triangles.size(), p.edges.size())))),
+          triangles(static_cast<Index>(p.triangles.size())), edges(static_cast<Index>(p.edges.size())) {
         edges.orderEdges(p.edges);
     }
 };
@@ -439,8 +432,7 @@ Box bounds(const Feature& f, Index id) {
 Box join(Box a, Box b) {
     return Box{low(a.lo, b.lo), high(a.hi, b.hi), std::max(a.last, b.last)};
 }
-template <Index Size>
-void deposit(Columns<Size>& c, Index k, Box b) {
+template <Index Size> void deposit(Columns<Size>& c, Index k, Box b) {
     c.lx[k] = b.lo.x;
     c.ly[k] = b.lo.y;
     c.lz[k] = b.lo.z;
@@ -541,19 +533,6 @@ bool nearby(const Topology& p, Index v, Primitive target) {
     }
     return false;
 }
-Block stencil(const Topology& p, Directory row, Index k) {
-    const Word bit = 1U << (k % width);
-    if (row.residues & bit) {
-        const Index slot = row.begin + pop(row.residues & (bit - 1));
-        Block b = p.blocks[slot];
-        while (b.packet != k && b.next)
-            b = p.blocks[b.next];
-        if (b.packet == k)
-            return b;
-    }
-    return Block{none, 0, 0, 0};
-}
-
 struct Best {
     Index id[rank] = {none, none, none, none};
     float d[rank], limit;
@@ -584,9 +563,14 @@ inline float distance(const Feature& a, const Feature& b) {
     return static_cast<float>(d2);
 }
 
+// The top bit records immutable crease membership. Geometry is never
+// cached here. A new query recomputes every distance and rank.
+constexpr Index creaseTag = 1U << 31;
+struct Previous {
+    Index id[rank] = {none, none, none, none};
+};
 struct Batch {
     Index slot[rank];
-    bool crease[rank];
     Index size = 0;
 };
 
@@ -597,35 +581,62 @@ void reduce(const Channel& c, const Feature& q, Batch& batch, Best& best) {
     const Index n = Complete ? rank : batch.size;
     float d[rank];
     for (Index j = 0; j < n; ++j) {
-        d[j] = distance<Faces>(q, c.geometry[batch.slot[j]]);
+        d[j] = distance<Faces>(q, c.geometry[batch.slot[j] & ~creaseTag]);
     }
     for (Index j = 0; j < n; ++j) {
-        if (!batch.crease[j] || d[j] < FCD_LOCAL_CREASE_R2)
+        if (!(batch.slot[j] & creaseTag) || d[j] < FCD_LOCAL_CREASE_R2)
             best.add(batch.slot[j], d[j]);
     }
     batch.size = 0;
 }
 
 template <bool Faces>
-void query(const Topology& p, const Channel& c, const float* xyz, float r2, fcd::SignedPairs& out) {
+void recheck(const Channel& c, const Feature& q, Previous old, Disposition* seen, Best& best) {
+    // The old set is removed from the fresh stream exactly once.
+    // Rejected labels cannot qualify later as the fourth distance shrinks.
+    Batch batch{};
+    for (Index entry : old.id) {
+        if (entry == none)
+            break;
+        const Index j = entry & ~creaseTag;
+        seen[j / width].reject |= 1U << (j % width);
+        batch.slot[batch.size] = entry;
+        ++batch.size;
+    }
+    if (batch.size == rank)
+        reduce<Faces, true>(c, q, batch, best);
+    else if (batch.size != 0)
+        reduce<Faces, false>(c, q, batch, best);
+}
+
+// Select topology storage and the reuse mode outside both primitive loops.
+template <bool Faces, bool Reuse, bool Direct>
+void rowQuery(const Topology& p, const Channel& c, const float* xyz, float r2, fcd::SignedPairs& out,
+              Previous* prior, Disposition* seen) {
     const std::vector<Primitive>& items = Faces ? p.triangles : p.edges;
     const Index n = static_cast<Index>(items.size());
     const Index nv = static_cast<Index>(p.vertices.size());
     const Index queries = Faces ? nv : n;
     const float radius = std::sqrt(expanded(r2));
-    const bool direct = p.rows.empty();
     for (Index i = 0; i < queries; ++i) {
         const Index v = Faces ? p.vertices[i] : 0;
         const Primitive key = Faces ? Primitive{v, v, v, v} : items[i];
         const Point a = point(xyz, key.a);
         const Feature q = Faces ? Feature{a, a, a} : c.geometry[i];
         const Box b = bounds(q, key.id);
-        const Directory row = direct ? Directory{} : p.rows[Faces ? i : nv + i];
+        const Directory row = Direct ? Directory{} : p.rows[Faces ? i : nv + i];
         const Index ownerBin = Faces ? 0 : key.id >> c.shift;
+        for (Index t = row.begin; t < row.begin + row.count; ++t) {
+            const Block mask = p.blocks[t];
+            seen[mask.packet] = Disposition{mask.exclude, mask.crease};
+        }
         Best best(r2);
+        if constexpr (Reuse)
+            recheck<Faces>(c, q, prior[i], seen, best);
+        const float aperture = Reuse ? std::sqrt(expanded(best.limit)) : radius;
         Batch batch{};
         for (Index h = 0; h < c.outer.size(); ++h) {
-            Word group = c.outer[h].read<Faces>(b, radius, ownerBin);
+            Word group = c.outer[h].read<Faces>(b, aperture, ownerBin);
             while (group) {
                 const Index g = h * width + take(group);
                 const float current = std::sqrt(expanded(best.limit));
@@ -638,19 +649,19 @@ void query(const Topology& p, const Channel& c, const float* xyz, float r2, fcd:
                         continue;
                     const Index first = k * leafWidth;
                     const Index shift = first % width;
-                    const Block exclusions = direct ? Block{} : stencil(p, row, first / width);
-                    const Word crease = exclusions.crease >> shift;
-                    Word members = hits.possible & ~(exclusions.exclude >> shift) & (~crease | hits.near);
+                    const Disposition mask = seen[first / width];
+                    const Word crease = mask.crease >> shift;
+                    Word members = hits.possible & ~(mask.reject >> shift) & (~crease | hits.near);
                     while (members) {
                         const Index lane = take(members);
                         const Index j = k * leafWidth + lane;
                         const Primitive target = items[j];
-                        if (direct && (contains(target, key.a) || contains(target, key.b)))
+                        if (Direct && (contains(target, key.a) || contains(target, key.b)))
                             continue;
-                        batch.slot[batch.size] = j;
-                        batch.crease[batch.size] =
-                            direct ? nearby(p, key.a, target) || (!Faces && nearby(p, key.b, target))
+                        const bool local =
+                            Direct ? nearby(p, key.a, target) || (!Faces && nearby(p, key.b, target))
                                    : (crease & (1U << lane)) != 0;
+                        batch.slot[batch.size] = j | (local ? creaseTag : 0U);
                         ++batch.size;
                         if (batch.size == rank)
                             reduce<Faces, true>(c, q, batch, best);
@@ -660,6 +671,16 @@ void query(const Topology& p, const Channel& c, const float* xyz, float r2, fcd:
         }
         if (batch.size)
             reduce<Faces, false>(c, q, batch, best);
+        if constexpr (Reuse) {
+            for (Index entry : prior[i].id) {
+                if (entry == none)
+                    break;
+                seen[(entry & ~creaseTag) / width] = {};
+            }
+            std::copy_n(best.id, rank, prior[i].id);
+        }
+        for (Index t = row.begin; t < row.begin + row.count; ++t)
+            seen[p.blocks[t].packet] = {};
         for (Index j : best.id) {
             if (j == none)
                 break;
@@ -667,18 +688,65 @@ void query(const Topology& p, const Channel& c, const float* xyz, float r2, fcd:
                 if (out.first)
                     out.first[out.count] = key.id;
                 if (out.second)
-                    out.second[out.count] = items[j].id;
+                    out.second[out.count] = items[j & ~creaseTag].id;
             }
             ++out.count;
         }
     }
 }
 
+template <bool Faces, bool Reuse>
+void query(const Topology& p, const Channel& c, const float* xyz, float r2, fcd::SignedPairs& out,
+           Previous* prior, Disposition* seen) {
+    if (p.rows.empty())
+        rowQuery<Faces, Reuse, true>(p, c, xyz, r2, out, prior, seen);
+    else
+        rowQuery<Faces, Reuse, false>(p, c, xyz, r2, out, prior, seen);
+}
+
 } // namespace
+
+struct FcdSignedTransport {
+    Topology plan;
+};
+
+extern "C" FcdSignedTransport* fcd_core_signed_build(const float* rest, Index nv, const Index* faces,
+                                                     Index nt, const Index* edges, Index ne,
+                                                     const Index* components) {
+    // Original IDs occupy one float channel during the device transform.
+    constexpr Index maxCount = (1U << 24) - 1;
+    if (!rest || !nv || nv > maxCount || nt > maxCount || ne > maxCount ||
+        !fcd::CollisionMesh::positionsAreFinite(rest, nv) || !validIds(faces, 3 * nt, nv) ||
+        !validIds(edges, 2 * ne, nv))
+        return nullptr;
+    try {
+        std::unique_ptr<FcdSignedTransport> handle = std::make_unique<FcdSignedTransport>();
+        prepare((*handle).plan, rest, nv, faces, nt, edges, ne, components);
+        return handle.release();
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+extern "C" FcdSignedView fcd_core_signed_view(const FcdSignedTransport* handle) {
+    if (!handle)
+        return FcdSignedView{};
+    const Topology& p = (*handle).plan;
+    return FcdSignedView{p.vertices.data(), p.triangles.data(),
+                         p.edges.data(),    p.rows.empty() ? nullptr : p.rows.data(),
+                         p.blocks.data(),   static_cast<Index>(p.blocks.size()),
+                         p.rings.data(),    p.neighbors.data()};
+}
+
+extern "C" void fcd_core_signed_destroy(FcdSignedTransport* handle) {
+    delete handle;
+}
 
 struct fcd::SignedTransport::Data {
     Topology plan;
     Scratch scratch;
+    // One register per query in material order, first vertices then edges.
+    std::vector<Previous> history;
 
     static Topology build(const CollisionMesh& mesh) {
         // One 32-bit label per original ID. Room for four emitted slots
@@ -699,6 +767,27 @@ fcd::SignedTransport::SignedTransport(const CollisionMesh& mesh) : data(std::mak
 }
 fcd::SignedTransport::~SignedTransport() = default;
 
+bool fcd::SignedTransport::setReuse(bool enabled) noexcept {
+    Data& state = *data;
+    if (!enabled) {
+        std::vector<Previous>().swap(state.history);
+        return true;
+    }
+    if (state.history.empty()) {
+        try {
+            state.history.resize(state.plan.vertices.size() + state.plan.edges.size());
+        } catch (...) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void fcd::SignedTransport::reset() noexcept {
+    std::vector<Previous>& history = (*data).history;
+    std::fill(history.begin(), history.end(), Previous{});
+}
+
 bool fcd::SignedTransport::detect(const float* xyz, float radius, SignedPairs& vt, SignedPairs& ee) noexcept {
     const float r2 = radius * radius;
     if (!xyz || !(radius > 0.f && std::isnormal(r2)))
@@ -709,7 +798,13 @@ bool fcd::SignedTransport::detect(const float* xyz, float radius, SignedPairs& v
     ee.count = 0;
     acquire(s.triangles, p.triangles, xyz);
     acquire(s.edges, p.edges, xyz);
-    query<true>(p, s.triangles, xyz, r2, vt);
-    query<false>(p, s.edges, xyz, r2, ee);
+    if (!(*data).history.empty()) {
+        Previous* prior = (*data).history.data();
+        query<true, true>(p, s.triangles, xyz, r2, vt, prior, s.filter.data());
+        query<false, true>(p, s.edges, xyz, r2, ee, prior + p.vertices.size(), s.filter.data());
+    } else {
+        query<true, false>(p, s.triangles, xyz, r2, vt, nullptr, s.filter.data());
+        query<false, false>(p, s.edges, xyz, r2, ee, nullptr, s.filter.data());
+    }
     return true;
 }

@@ -60,8 +60,15 @@ void fcd_destroy(FcdDetector* det) {
 void fcd_reset(FcdDetector* det) {
     if (!det)
         return;
+    (*det).transport.reset();
     (*det).foundVT = 0;
     (*det).foundEE = 0;
+}
+
+int32_t fcd_set_signed_transport_reuse(FcdDetector* det, int32_t enabled) {
+    if (!det || !(*det).transport.setReuse(enabled != 0))
+        return -1;
+    return 0;
 }
 
 void fcd_get_pair_capacity(const FcdDetector* det, uint32_t* vt, uint32_t* ee) {

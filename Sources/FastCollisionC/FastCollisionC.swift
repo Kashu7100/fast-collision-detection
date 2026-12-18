@@ -224,6 +224,22 @@ public func fcd_set_fast_budget(_ ptr: UnsafeMutableRawPointer?, _ enabled: Int3
     }
 }
 
+@_cdecl("fcd_set_signed_transport_reuse")
+public func fcd_set_signed_transport_reuse(_ ptr: UnsafeMutableRawPointer?, _ enabled: Int32) -> Int32 {
+    guard let ptr else { return -1 }
+    let box = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue()
+    guard case .general(let engine) = box.kind, engine.config.backend == .signedTransport else { return -1 }
+    let previous = engine.config.signedTransportReuse
+    engine.config.signedTransportReuse = enabled != 0
+    do {
+        try engine.prepareSignedTransport()
+        return 0
+    } catch {
+        engine.config.signedTransportReuse = previous
+        return -1
+    }
+}
+
 @_cdecl("fcd_set_bvh_high_recall")
 public func fcd_set_bvh_high_recall(_ ptr: UnsafeMutableRawPointer?, _ enabled: Int32) {
     guard let ptr = ptr else { return }
