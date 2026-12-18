@@ -14,7 +14,8 @@ typedef enum FcdBackend {
     FCD_BACKEND_ST_KNN    = 0, // Spatio-Temporal k-NN (Graph-JFA + lossy rotating hash sampler)
     FCD_BACKEND_BVH8      = 1, // 8-wide conservative FP16 Newton-style GPU BVH8
     FCD_BACKEND_GRID_HASH = 2, // Counting-sort uniform-grid spatial hash (exact baseline)
-    FCD_BACKEND_MESHLET_KNN = 3 // Meshlet Top-K discovery + temporal re-verification (Metal and CUDA)
+    FCD_BACKEND_MESHLET_KNN = 3, // Meshlet Top-K discovery + temporal re-verification
+    FCD_BACKEND_SIGNED_TRANSPORT = 4 // Current-pose Top-4 in the portable FastCollisionCPU library
 } FcdBackend;
 
 typedef struct FcdConfig {
@@ -30,13 +31,14 @@ typedef struct FcdConfig {
 typedef struct FcdDetectStats {
     uint32_t vt_count;
     uint32_t ee_count;
-    double gpu_ms;
+    double gpu_ms; // 0 when the selected backend does no GPU work
 } FcdDetectStats;
 
 // Fill a default configuration for the chosen backend.
 void fcd_default_config(FcdBackend backend, float query_radius, FcdConfig* out_config);
 
-// Create a GPU collision detector from triangle mesh topology + rest positions.
+// Create a collision detector from triangle mesh topology + rest positions.
+// Link FastCollisionCPU for SIGNED_TRANSPORT. It accepts that backend only.
 // rest_positions: float[vertex_count * 3] (x, y, z)
 // faces:          uint32_t[face_count * 3] (v0, v1, v2), each index < vertex_count
 // Returns NULL on failure (e.g., no GPU device) and on invalid input: a NULL rest_positions
@@ -77,6 +79,7 @@ FcdDetector* fcd_create_directed_vt(
 void fcd_destroy(FcdDetector* det);
 
 // Switch backend at runtime without rebuilding mesh topology.
+// A single-backend library retains its only backend.
 void fcd_set_backend(FcdDetector* det, FcdBackend backend);
 
 // Toggle ST-kNN Tier-3 fast propagation budget (0 = standard Tier-2 budget, non-zero = fast Tier-3 budget).
@@ -173,8 +176,8 @@ int32_t fcd_detect_directed_vt(
     FcdDetectStats* out_stats
 );
 
-#ifdef __APPLE__
-// Full Metal result capacity, including both Top-K lists on a fast swept frame.
+#if defined(__APPLE__) || defined(FCD_CPU)
+// Standalone result capacity. Includes both Top-K lists on a fast swept frame.
 // Explicit configuration limits apply to both detection entry points.
 void fcd_get_result_capacity(const FcdDetector* det, uint32_t* out_max_vt, uint32_t* out_max_ee);
 
