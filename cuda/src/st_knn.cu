@@ -1409,7 +1409,7 @@ __device__ __forceinline__ bool evalEdgeCand(
     const float gap2 = f3_dot(gap, gap);
     if (gap2 >= top.worstDist()) return false;
     const float eLenSq = f3_dot(d2, d2);
-    const float invE = (eLenSq > 1.0e-12f) ? (1.0f / eLenSq) : 0.0f;
+    const float invE = (eLenSq >= 0x1p-126f) ? (1.0f / eLenSq) : 0.0f;
     const float dist2 = closestEdgeEdgeDistSqFast(p0, d1, aLenSq, invA, q0, d2, eLenSq, invE);
     if (dist2 < top.worstDist()) {
         if (!bodyFilter(u).external && dist2 >= LOCAL_CREASE_R2 &&
@@ -1464,7 +1464,7 @@ __device__ __forceinline__ void wideCellScan(
         const float3 p1 = make_float3(g1.x, g1.y, g1.z);
         const float3 d1 = f3_sub(p1, p0);
         const float aLenSq = f3_dot(d1, d1);
-        const float invA = (aLenSq > 1.0e-12f) ? (1.0f / aLenSq) : 0.0f;
+        const float invA = (aLenSq >= 0x1p-126f) ? (1.0f / aLenSq) : 0.0f;
         const float3 loP = f3_min(p0, p1);
         const float3 hiP = f3_max(p0, p1);
         RingCache<kAdj> adjU0, adjU1;
@@ -1623,7 +1623,7 @@ FCD_ST_ENTRY(__launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7 : 
     }
     if (!__any_sync(0xFFFFFFFFu, active)) return;
 
-    const float invA = (aLenSq > 1.0e-12f) ? (1.0f / aLenSq) : 0.0f;
+    const float invA = (aLenSq >= 0x1p-126f) ? (1.0f / aLenSq) : 0.0f;
     const float3 p1 = f3_add(p0, d1);
     const float3 loP = f3_min(p0, p1);
     const float3 hiP = f3_max(p0, p1);
@@ -1921,7 +1921,7 @@ FCD_ST_ENTRY(__launch_bounds__(128, (!kFastMode && FCD_ST_KNN_SLOTS == 4) ? 7 : 
                                 const float3 gap = f3_max(f3_max(f3_sub(loP, qHi), f3_sub(qLo, hiP)), zero);
                                 if (f3_dot(gap, gap) < top.worstDist()) {
                                     const float eLenSq = f3_dot(d2, d2);
-                                    const float invE = (eLenSq > 1.0e-12f) ? (1.0f / eLenSq) : 0.0f;
+                                    const float invE = (eLenSq >= 0x1p-126f) ? (1.0f / eLenSq) : 0.0f;
                                     const float dist2 = closestEdgeEdgeDistSqFast(p0, d1, aLenSq, invA, q0, d2, eLenSq, invE);
                                     if (dist2 < top.worstDist()) {
                                         if (bodyFilter(u).external || dist2 < LOCAL_CREASE_R2 ||
@@ -2211,7 +2211,7 @@ FCD_ST_ENTRY(__launch_bounds__(128)) st_prop_ee_long_kernel(
         const float3 p1 = make_float3(selfP1.x, selfP1.y, selfP1.z);
         const float3 d1 = f3_sub(p1, p0);
         const float aLenSq = f3_dot(d1, d1);
-        const float invA = (aLenSq > 1.0e-12f) ? (1.0f / aLenSq) : 0.0f;
+        const float invA = (aLenSq >= 0x1p-126f) ? (1.0f / aLenSq) : 0.0f;
         const float3 loP = f3_min(p0, p1);
         const float3 hiP = f3_max(p0, p1);
 
