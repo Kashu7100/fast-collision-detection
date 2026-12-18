@@ -22,11 +22,16 @@ On a Mac with Xcode and a Metal device, run these commands from the repository r
 
 ~~~sh
 swift build -c release --product FastCollisionC
-FCD_SIGNED_SUITE=1 swift test -c release --filter SignedTransportTests
+FCD_SIGNED_SUITE=1 swift test -c release --filter SignedTransport
 FCD_SIGNED_TEST_METAL=1 python3 -B python/test_signed_transport.py
+bash scripts/score.sh --top-k 4 --signed-transport --json signed-metal.json
 ~~~
 
 The Swift suite checks both reuse settings against [the Swift oracle](../Sources/fcd-bench/Oracle.swift) on every pose. The combined Python test requires both libraries.
+
+The optional score flag adds three rows to the standard Suite v3 run. Compare `signed (reuse)` with `bvh8 (exact, s=1)` and `signed (reset)` with `bvh8 (s=1, reset)`. Both reset rows clear history before each pose. All four use the same frame arrays, scene radii, stride one and Top-4. GPU time covers the full detection command buffer, including the current bounds, traversal, projection and output. The harness excludes one-time host setup, host resets and readback, omits the first five poses from each timing average and takes the median of three passes per scene.
+
+The CUDA library rejects Signed Transport. Creation returns null, and after a runtime switch detection reports an error until the caller selects a supported backend. The C regression runs with `ctest --test-dir .build/cuda -R '^fcd-test-cuda-backend$' --output-on-failure` after a CUDA CMake build with `BUILD_TESTING=ON`. On Metal, setup failures after a switch return an error from both synchronous and zero-copy C detection. Python raises `RuntimeError` on detection. The same detector can switch back.
 
 ## Use
 
