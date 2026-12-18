@@ -352,6 +352,18 @@ public func fcd_get_edges(_ ptr: UnsafeRawPointer?, _ outEdges: UnsafeMutablePoi
     }
 }
 
+// A C caller can change backends through a void setter. Complete throwing
+// setup before entering either nonthrowing Swift detection path.
+private func prepareDetection(_ engine: FastCollisionEngine) -> Bool {
+    guard engine.config.backend == .signedTransport else { return true }
+    do {
+        try engine.prepareSignedTransport()
+        return true
+    } catch {
+        return false
+    }
+}
+
 @_cdecl("fcd_detect")
 public func fcd_detect(
     _ ptr: UnsafeMutableRawPointer?,
@@ -387,6 +399,7 @@ public func fcd_detect_sized(
     let box = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue()
     guard case .general(let engine) = box.kind else { return -1 }
     if queryRadius.isNaN || (queryRadius > 0 && !queryRadius.isFinite) { return -1 }
+    guard prepareDetection(engine) else { return -1 }
     let qR = queryRadius > 0 ? queryRadius : engine.config.queryRadius
     let r = engine.detectRaw(
         positionsPtr: positions,
@@ -552,6 +565,7 @@ public func fcd_metal_encode_detect(
     let box = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue()
     guard case .general(let engine) = box.kind else { return -1 }
     if queryRadius.isNaN || (queryRadius > 0 && !queryRadius.isFinite) { return -1 }
+    guard prepareDetection(engine) else { return -1 }
 
     let cmdBox = Unmanaged<FcdMetalCommandBox>.fromOpaque(cmdPtr).takeUnretainedValue()
     guard let enc = cmdBox.prepareEncoder() else { return -1 }

@@ -39,6 +39,7 @@ void fcd_default_config(FcdBackend backend, float query_radius, FcdConfig* out_c
 
 // Create a collision detector from triangle mesh topology + rest positions.
 // FastCollisionCPU accepts only SIGNED_TRANSPORT. FastCollisionC supports it alongside the other backends.
+// FastCollisionCUDA returns NULL for SIGNED_TRANSPORT and other unsupported backends.
 // rest_positions: float[vertex_count * 3] (x, y, z)
 // faces:          uint32_t[face_count * 3] (v0, v1, v2), each index < vertex_count
 // Returns NULL on failure (e.g., no GPU device) and on invalid input: a NULL rest_positions
@@ -80,6 +81,8 @@ void fcd_destroy(FcdDetector* det);
 
 // Switch backend at runtime without rebuilding mesh topology.
 // A single-backend library retains its only backend.
+// On CUDA an unsupported selection makes detection fail until a supported backend is selected.
+// On Metal, failure to prepare Signed Transport is reported by detection. The caller can switch back.
 void fcd_set_backend(FcdDetector* det, FcdBackend backend);
 
 // Toggle ST-kNN Tier-3 fast propagation budget (0 = standard Tier-2 budget, non-zero = fast Tier-3 budget).

@@ -43,7 +43,7 @@ let package = Package(
             dependencies: ["FastCollision"]
         ),
         .testTarget(name: "OracleTests", dependencies: ["fcd-bench", "FastCollision"]),
-        .testTarget(name: "FastCollisionTests", dependencies: ["FastCollision"]),
+        .testTarget(name: "FastCollisionTests", dependencies: ["FastCollision", "FastCollisionC"]),
     ],
     swiftLanguageVersions: [.v5],
     cxxLanguageStandard: .cxx17
