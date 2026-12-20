@@ -62,7 +62,10 @@ inline Projection edgeEdge(Vec a, Vec b, Vec c, Vec d) {
     const Real scale = directionScale(raw);
     const Vec n = raw * scale;
     const Real area = dot(n, n);
-    const Real s = dot(cross(w, v), n) * scale, t = dot(cross(w, u), n) * scale;
+    // The parameter numerators need the same compensated determinants as
+    // the normal. Cancellation can place a line intersection inside both
+    // segments even when their nearest endpoints are far apart.
+    const Real s = dot(normal(w, v), n) * scale, t = dot(normal(w, u), n) * scale;
     const bool high = t > area;
     const bool clipped = t < 0 || high || area == 0;
     const Vec fromA = high ? d - a : w;
