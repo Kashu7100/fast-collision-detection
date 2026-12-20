@@ -333,6 +333,27 @@ final class SignedTransportTests: XCTestCase {
         }
     }
 
+    func testNearlyCollinearSeparatedEdges() throws {
+        let d = try device()
+        // Reduced from the Newton crowded-sheet drop. Edges 0 and 3 are
+        // nearly parallel and coplanar, but their closest ends are 5.222 mm apart.
+        let positions: [Float] = [
+             0.0013, -0.026041936, 0, 0, -0.02377742, 0, 0.0018, -0.026141936, 0,
+            -0.0026, -0.019248387, 0, -0.0039, -0.01698387, 0, -0.0011, -0.019348387, 0
+        ]
+        let mesh = CollisionMesh(restPositions: positions, faces: [0, 1, 2, 3, 4, 5])
+        for reuse in [false, true] {
+            let config = CollisionConfig(backend: .signedTransport, signedTransportReuse: reuse)
+            let detector = try FastCollisionEngine(device: d, mesh: mesh, config: config)
+            for radius: Float in [0.005, 0.0053, 0.005] {
+                let result = detector.detect(positions: positions, queryRadius: radius)
+                check(result, mesh, positions, radius)
+                let found = zip(result.ee0, result.ee1).contains { $0 == 0 && $1 == 3 }
+                XCTAssertEqual(found, radius > 0.00522)
+            }
+        }
+    }
+
     func testNearlyParallelInteriorCanBeatBothEnds() throws {
         let d = try device()
         // Edge 3 passes over edge 0 at its midpoint. The angle is about
