@@ -75,7 +75,7 @@ if !external && benchTopK == 4 && args.contains("--meshlet-spatial") {
 }
 // The standard stride-one BVH8 row retains history. Its reset control
 // and both Signed Transport rows use the same frames, radius and Top-4.
-enum History { case standard, reset, signedReuse }
+enum History { case standard, reset, signedReuse, signedDiscovery }
 var runs = algoSpecs.map { (spec: $0, history: History.standard) }
 if args.contains("--signed-transport") {
     guard !external && benchTopK == 4 else {
@@ -85,6 +85,14 @@ if args.contains("--signed-transport") {
     runs.append((("bvh8 (s=1, reset)", .bvh8, 2, 1, false, false, false, false), .reset))
     runs.append((("signed (reset)", .signedTransport, 2, 1, false, false, false, false), .reset))
     runs.append((("signed (reuse)", .signedTransport, 2, 1, false, false, false, false), .signedReuse))
+}
+if args.contains("--st-signed") {
+    guard !external && [4, 8].contains(benchTopK) else {
+        fputs("ERROR: --st-signed requires native K4 or K8 scoring.\n", stderr)
+        exit(2)
+    }
+    runs.append((("st-knn (signed s=2)", .stKnn, 2, 1, false, false, false, false), .signedDiscovery))
+    runs.append((("st-knn (signed fast s=6)", .stKnn, 6, 1, false, false, false, true), .signedDiscovery))
 }
 var totals = runs.map { AlgoScore(label: $0.spec.label) }
 var jsonScenes = [[String: Any]]()
@@ -117,7 +125,8 @@ for sc in scenarios {
             meshletSpatialDiscovery: spec.meshletSpatial,
             fastBudget: spec.fastBudget,
             stTopK: benchTopK,
-            signedTransportReuse: run.history == .signedReuse
+            signedTransportReuse: run.history == .signedReuse,
+            stDiscovery: run.history == .signedDiscovery ? .signedTransport : .hash
         )
         let eng = external ? nil : try! FastCollisionEngine(device: device, mesh: mesh, config: cfg)
 

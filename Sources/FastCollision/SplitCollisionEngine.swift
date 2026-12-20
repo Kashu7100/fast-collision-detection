@@ -9,7 +9,8 @@ public struct SplitSearchConfig {
     public var topK: Int
     /// Optional query radius override (`<= 0` uses the default radius).
     public var queryRadius: Float
-    /// ST-kNN hash rebuild stride.
+    /// ST-kNN spatial discovery source and stride.
+    public var stDiscovery: StDiscovery
     public var hashStride: Int
     /// Meshlet-kNN high-recall preset.
     public var meshletHighRecall: Bool
@@ -22,11 +23,13 @@ public struct SplitSearchConfig {
         queryRadius: Float = 0.0075,
         hashStride: Int = 2,
         meshletHighRecall: Bool = false,
-        fastBudget: Bool = false
+        fastBudget: Bool = false,
+        stDiscovery: StDiscovery = .hash
     ) {
         self.backend = backend
         self.topK = topK == 8 ? 8 : 4
         self.queryRadius = queryRadius
+        self.stDiscovery = stDiscovery
         self.hashStride = hashStride
         self.meshletHighRecall = meshletHighRecall
         self.fastBudget = fastBudget
@@ -74,7 +77,8 @@ public final class SplitCollisionEngine {
                 meshletHighRecall: spec.meshletHighRecall,
                 fastBudget: spec.fastBudget,
                 stTopK: spec.topK,
-                bodyFilter: filter
+                bodyFilter: filter,
+                stDiscovery: spec.stDiscovery
             )
             return try FastCollisionEngine(device: device, queue: sharedQueue, mesh: mesh, config: cfg, bodyIds: bodyIds)
         }

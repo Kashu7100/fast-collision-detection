@@ -42,6 +42,28 @@ class SignedTransportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             det.set_backend("bvh8")
 
+    def test_discovery_requires_st_knn(self):
+        with self.assertRaises(ValueError):
+            CollisionDetector(self.pos, self.faces, backend="signed-transport", st_discovery="signed-transport")
+        with self.assertRaises(ValueError):
+            CollisionDetector(self.pos, self.faces, st_discovery="typo")
+
+    @unittest.skipUnless(os.getenv("FCD_SIGNED_TEST_METAL") == "1", "requires the Metal library and a device")
+    def test_metal_st_discovery(self):
+        det = CollisionDetector(self.pos, self.faces, backend="st-knn", st_discovery="signed-transport")
+        self.addCleanup(det.close)
+        vt, ee, _ = det.detect(self.pos)
+        self.assertIn((3, 0), set(map(tuple, vt)))
+        self.assertGreater(len(ee), 0)
+        det.set_st_discovery("hash")
+        det.set_backend("signed-transport-metal")
+        with self.assertRaises(RuntimeError):
+            det.set_st_discovery("signed-transport")
+        det.set_backend("st-knn")
+        det.set_st_discovery("signed-transport")
+        det.reset()
+        self.assertIn((3, 0), set(map(tuple, det.detect(self.pos)[0])))
+
     def test_reuse_toggle(self):
         self.check_reuse("signed-transport")
 

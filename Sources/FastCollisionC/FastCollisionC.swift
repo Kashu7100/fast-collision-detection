@@ -224,6 +224,22 @@ public func fcd_set_fast_budget(_ ptr: UnsafeMutableRawPointer?, _ enabled: Int3
     }
 }
 
+@_cdecl("fcd_set_st_signed_discovery")
+public func fcd_set_st_signed_discovery(_ ptr: UnsafeMutableRawPointer?, _ enabled: Int32) -> Int32 {
+    guard let ptr, enabled == 0 || enabled == 1 else { return -1 }
+    let box = Unmanaged<FcdBox>.fromOpaque(ptr).takeUnretainedValue()
+    guard case .general(let engine) = box.kind, engine.config.backend == .stKnn else { return -1 }
+    let previous = engine.config.stDiscovery
+    engine.config.stDiscovery = enabled == 0 ? .hash : .signedTransport
+    do {
+        if enabled != 0 { try engine.prepareSignedTransport() }
+        return 0
+    } catch {
+        engine.config.stDiscovery = previous
+        return -1
+    }
+}
+
 @_cdecl("fcd_set_signed_transport_reuse")
 public func fcd_set_signed_transport_reuse(_ ptr: UnsafeMutableRawPointer?, _ enabled: Int32) -> Int32 {
     guard let ptr else { return -1 }

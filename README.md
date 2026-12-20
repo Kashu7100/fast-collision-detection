@@ -1,12 +1,25 @@
-# FastCollision (`st-knn` vs. `bvh8` on Apple Metal)
+# FastCollision
 
-![ST-kNN Pipeline](docs/st_knn_fig1.svg)
+FastCollision finds nearby vertex–triangle (VT) and edge–edge (EE) pairs on deforming meshes. It also provides an open benchmark for comparing contact recall and GPU time.
 
-A standalone, zero-dependency GPU self-collision detection module & **crowdsourced open benchmark** for deformable meshes and cloth on Apple Silicon (Metal 3/4):
+## How discovery and caching fit together
 
-- **`st-knn`** (*Spatio-Temporal k-NN*): Graph-JFA Top-K temporal propagation + alternating lossy rotating spatial hash sampler. Read the 1-page mini-paper: **[docs/st_knn_paper.html](docs/st_knn_paper.html)**.
-- **`bvh8`** (*Newton-Style 8-Wide BVH8*): 96-byte conservative FP16 8-wide GPU BVH8 with component-aware spatial-median splits and 3-dispatch fused refit + query.
-- **`meshlet-knn`** (*2-Level FP16 Meshlet + Temporal Reuse*, Metal + CUDA, PR #58+): ≤32F/≤32V meshlets under a flat 2-level FP16 `SuperBox32`/`MeshletBox32` broadphase with CFL-gated `s=6` temporal reuse and VT-derived + Graph-JFA EE.
+**Spatial discovery** finds candidates from the current geometry. **Spatio-Temporal Neighbor Caching (STNC)** combines those proposals with earlier contacts and hints from nearby queries. Each query ranks eligible candidates by current distance, keeps up to K targets and emits pairs within the search radius. Cache order can change during propagation.
+
+For example, a new sheet can approach a vertex whose cached triangles all belong to another fold. A spatial refresh can introduce that sheet. Between refreshes, propagation may find it through neighboring vertices or miss it until the next search.
+
+| Configuration | Where new candidates come from | What happens between searches |
+|---|---|---|
+| STNC-Hash (`st-knn`, default) | Rotating spatial hash | Recheck the cache, propagate and refine candidates |
+| STNC-Meshlet (`meshlet-knn`) | Two-level meshlet hierarchy | Recheck cached candidates and update edge contacts |
+| STNC with Signed Transport (`st-knn`, opt-in Metal) | Directional masks over groups of triangles and edges | Same STNC update as the hash configuration |
+| Standalone `signed-transport` | Search the current pose for the nearest four eligible targets | Searches every step. Optional history narrows the search radius |
+| `bvh8` | Eight-way bounding volume hierarchy | Exact mode searches every step. Amortized modes can reuse pairs |
+| `grid-hash` | Counting-sort uniform grid | Searches every step |
+
+The [paper](docs/st_knn_paper.html) evaluates STNC-Hash and STNC-Meshlet. The [method](paper/sections/03_method.tex) calls the spatial discovery operator Ω. The experimental [Signed Transport option](#signed-transport-discovery-on-metal) changes that operator in `st-knn`. Hash discovery remains the default for `st-knn`.
+
+![STNC-Hash pipeline](docs/st_knn_fig1.svg)
 
 > **Crowdsourced Paper Experiment:** Want to become a co-author? Ship a PR that improves speed or quality of either `st-knn` or `bvh8`, adds a stronger baseline, or fixes a bug. See **[CONTRIBUTING.md](CONTRIBUTING.md)** and **[AUTHORS.md](AUTHORS.md)** — no need to DM, just paste your `bash scripts/score.sh` output in a PR!
 
@@ -17,11 +30,12 @@ A standalone, zero-dependency GPU self-collision detection module & **crowdsourc
 | Category | Mode / API | Queries | CUDA | Metal | Warp | Vulkan | Docs |
 |---|---|---|:-:|:-:|:-:|:-:|---|
 | **1. Surface Self-Collision** | `bvh8` (`exact, s=1` / `amort, s=2`) | All-pairs VT + EE | Yes (`K=4/8/16`) | Yes (`K=4/8/12`) | Yes (`K=4/8`) | Yes (`exact`) | [CUDA](docs/cuda.md) · [Warp](docs/warp.md) · [Vulkan](vulkan/README.md) |
-| *(single mesh)* | `st-knn` (`hash s=1/2` / `fast, s=6`) | All-pairs VT + EE | Yes (`K=4/8`) | Yes (`K=4`) | Yes (`K=4/8`) | — | [Paper](docs/st_knn_paper.html) · [CUDA](docs/cuda.md) · [Warp](docs/warp.md) |
-| | `meshlet-knn` (`s=6` / `s=6, high`) | All-pairs VT + EE | Yes (`K=4/8`) | Yes (`K=4`) | Yes (`K=4/8`) | — | [CUDA](docs/cuda.md) · [Warp](docs/warp.md) |
+| *(single mesh)* | `st-knn` (`hash s=1/2` / `fast, s=6`) | All-pairs VT + EE | Yes (`K=4/8`) | Yes (`K=4/8`) | Yes (`K=4/8`) | — | [Paper](docs/st_knn_paper.html) · [CUDA](docs/cuda.md) · [Warp](docs/warp.md) |
+| | `st-knn` with Signed Transport discovery | VT + EE, up to 4 fresh proposals per query | — | Yes (`K=4/8`) | — | — | [Setup](#signed-transport-discovery-on-metal) |
+| | `meshlet-knn` (`s=6` / `s=6, high`) | All-pairs VT + EE | Yes (`K=4/8`) | Yes (`K=4/8`) | Yes (`K=4/8`) | — | [CUDA](docs/cuda.md) · [Warp](docs/warp.md) |
 | | `grid-hash` (`exact` reference) | All-pairs VT + EE | Yes | Yes | — | — | — |
 | | `signed-transport` | Self VT + EE, optional label reuse | — | Yes (`K=4`) | — | — | [CPU and Metal](cpu/README.md) |
-| **2. Split Multi-Body** | `SplitCollisionDetector` / `SplitCollisionEngine` | Separate self & external VT + EE | Yes (`K=4/8`, Linux) | Yes (`K=4`) | Yes (`K=4/8`) | — | [docs/split.md](docs/split.md) |
+| **2. Split Multi-Body** | `SplitCollisionDetector` / `SplitCollisionEngine` | Separate self & external VT + EE | Yes (`K=4/8`, Linux) | Yes (`K=4/8`) | Yes (`K=4/8`) | — | [docs/split.md](docs/split.md) |
 | **3. Directed Point-to-Surface** | `fcd_create_directed_vt` (`bvh8` / `meshlet-knn` + optional active mask) | External points → mesh VT (`W` worlds) | Yes (`K=4/8/16`) | — | — | — | [docs/directed_vt.md](docs/directed_vt.md) |
 | **4. 1D Segments / Rods** | `fast_collision_segments.h` / `SegmentCollisionEngine` (stateless / temporal / tiles) | Segment–segment EE | Yes (Linux) | Yes | — | — | [docs/segments.md](docs/segments.md) |
 
@@ -133,6 +147,30 @@ collision.encodeDetect(
 ```
 
 For many independent copies of one ST-kNN scene, `try FastCollisionEngine(cloning: collision)` adds a world that shares the read-only topology and keeps its own state and outputs ([memory per world](bench/multi_env/metal/README.md#shared-st-knn-topology)).
+
+### Signed Transport discovery on Metal
+
+Choose `.stKnn` with `stDiscovery: .signedTransport` to keep STNC propagation and change how it finds new faces and edges. For a standalone Top-4 search every step, choose [`.signedTransport`](cpu/README.md) as the backend instead.
+
+```swift
+let config = CollisionConfig(backend: .stKnn, hashStride: 6, stTopK: 8,
+                             stDiscovery: .signedTransport)
+let engine = try FastCollisionEngine(device: device, mesh: mesh, config: config)
+```
+
+- **When to search.** The existing `hashStride` controls either discovery source. A positive stride refreshes on the first step and every N steps. Motion beyond half the radius or an increase in radius can trigger an earlier refresh. Zero disables spatial discovery.
+- **What the masks do.** Consider a vertex at x = 10 mm with a 2 mm query radius. A triangle ending at x = 7 mm is already too far away, whatever its y and z coordinates. For each group of up to 32 entries, two 1D tables per axis mark which intervals start early enough and end late enough. The same bit identifies an entry in all six masks. Their bitwise AND gives candidates for geometric distance tests. The [Metal kernel](Sources/FastCollision/Resources/SignedTransport.metal) repeats this at three levels.
+- **What K means.** A refresh replaces the four incoming reverse hints per query with up to four Signed Transport proposals. The existing cache, neighbor propagation and refinement still participate. A K8 cache can hold eight targets, but a cold isolated query may discover only four. The combined detector is approximate. The standalone `signedTransportReuse` setting has no effect here.
+- **Cost.** The opt-in mode allocates the Signed Transport hierarchy and an ID mapping alongside the STNC workspace. It also recomputes distances during STNC ranking. Compare cost and recall on your workload.
+
+K8 is available in Swift. The C and Python interfaces use K4 on Metal. Swift also accepts `stDiscovery` in each `SplitSearchConfig` using `.stKnn`. With the Metal C library, call `fcd_set_st_signed_discovery(det, 1)` on an ST-kNN detector and check for a zero return. Pass 0 to restore the hash. Python exposes `CollisionDetector(rest, faces, backend="st-knn", st_discovery="signed-transport", hash_stride=6)` and `det.set_st_discovery("hash")`.
+
+Run the optional comparisons with the same scenes and oracle. Both widths are scored against Top-4.
+
+```sh
+bash scripts/score.sh --top-k 4 --st-signed --signed-transport
+bash scripts/score.sh --top-k 8 --st-signed
+```
 
 ## C99 Interface (`include/fast_collision.h`)
 
