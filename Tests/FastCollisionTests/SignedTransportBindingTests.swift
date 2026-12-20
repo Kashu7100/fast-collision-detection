@@ -22,6 +22,10 @@ final class SignedTransportBindingTests: XCTestCase {
         XCTAssertEqual(detect(), 0)
         XCTAssertEqual(vertex, 3)
         XCTAssertEqual(face, 0)
+        XCTAssertNotEqual(fcd_set_st_signed_discovery(detector, 1), 0)
+        fcd_set_backend(detector, CollisionBackend.stKnn.rawValue)
+        XCTAssertNotEqual(fcd_set_st_signed_discovery(detector, 1), 0)
+        XCTAssertEqual(engine.config.stDiscovery, .hash)
         fcd_set_backend(detector, CollisionBackend.signedTransport.rawValue)
         vertex = .max
         face = .max

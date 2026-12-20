@@ -442,6 +442,10 @@ inline void resolve(constant Params& p, device const packed_float3* xyz, device 
         }
     }
     next = best.indices;
+#if SIGNED_DISCOVERY
+    // Return the material labels to the STNC seed writer, without emitting pairs.
+    return;
+#else
     const uint n = uint(dot(float4(best.indices != uint4(FCD_INVALID_ID)),float4(1.f)));
     if (n == 0) return;
     const uint first = atomic_fetch_add_explicit(counts,n,memory_order_relaxed);
@@ -450,8 +454,66 @@ inline void resolve(constant Params& p, device const packed_float3* xyz, device 
         firstID[first+j] = who.w;
         secondID[first+j] = items[best.indices[j] & ~tag].w;
     }
+#endif
 }
 
+#if SIGNED_DISCOVERY
+// Four indirect grids: leaf bounds, two reductions, then seed queries.
+// The preceding STNC motion check publishes one flag for the whole scene.
+kernel void signedSchedule(device const uint* flags [[buffer(0)]],
+                           constant uint& slot [[buffer(1)]],
+                           constant uint4& sizes [[buffer(2)]],
+                           device uint4* grids [[buffer(3)]]) {
+    for (uint i = 0; i < 4; ++i)
+        grids[i] = uint4(flags[slot] ? sizes[i] : 0u, 1u, 1u, 0u);
+}
+
+kernel void signedSeeds(constant Params& p [[buffer(0)]],
+                        device const packed_float3* xyz [[buffer(1)]],
+                        device const uint4* items [[buffer(2)]],
+                        device const Geometry* geometry [[buffer(3)]],
+                        device const Field* fine [[buffer(4)]],
+                        device const Field* bands [[buffer(6)]],
+                        device const uint* order [[buffer(7)]],
+                        device const uint2* rows [[buffer(8)]],
+                        device const packed_uint3* blocks [[buffer(9)]],
+                        device uint4* vtHints [[buffer(10)]],
+                        device uint4* eeHints [[buffer(11)]],
+                        device float4* reference [[buffer(12)]],
+                        device const uint* inverse [[buffer(13)]],
+                        device const Field* outer [[buffer(14)]],
+                        device const uint* bodies [[buffer(15)]],
+                        uint tid [[thread_position_in_grid]]) {
+    if (tid >= p.nv + p.ne) return;
+    const bool face = tid < p.nv;
+    const uint i = face ? tid : tid - p.nv;
+    uint4 labels(FCD_INVALID_ID);
+    if (face)
+        resolve<true>(p,xyz,items,geometry,fine,nullptr,bands,order,rows,blocks,nullptr,nullptr,
+                      outer,bodies,i,uint4(FCD_INVALID_ID),labels);
+    else
+        resolve<false>(p,xyz,items,geometry,fine,nullptr,bands,order,rows,blocks,nullptr,nullptr,
+                       outer,bodies,i,uint4(FCD_INVALID_ID),labels);
+
+    // Signed order -> original IDs -> STNC order. The high bit tags a local
+    // crease in Signed Transport and is never part of the target index.
+    const uint owner = face ? order[i] : items[p.nt + i].w;
+    const uint edgeBase = p.nv + p.nt;
+    const uint dst = inverse[(face ? 0 : edgeBase) + owner];
+    uint4 hints(FCD_INVALID_ID);
+    for (uint j = 0; j < 4; ++j) {
+        if (labels[j] == FCD_INVALID_ID) continue;
+        const uint target = items[(face ? 0 : p.nt) + (labels[j] & 0x7fffffffu)].w;
+        hints[j] = inverse[(face ? p.nv : edgeBase) + target];
+    }
+    if (face) {
+        vtHints[dst] = hints;
+        reference[dst] = float4(float3(xyz[owner]), 0.f);
+    } else {
+        eeHints[dst] = hints;
+    }
+}
+#else
 kernel void signedQuery(constant Params& p [[buffer(0)]],
                         device const packed_float3* xyz [[buffer(1)]],
                         device const uint4* items [[buffer(2)]],
@@ -475,3 +537,4 @@ kernel void signedQuery(constant Params& p [[buffer(0)]],
         resolve<false>(p,xyz,items,geometry,fine,count+1,bands,order,rows,blocks,ee0,ee1,outer,bodies,tid-p.nv,prior,next);
     if (p.reuse != 0u) retained[tid] = next;
 }
+#endif

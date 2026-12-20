@@ -128,6 +128,10 @@ def _get_lib(cpu: bool = False) -> ctypes.CDLL:
         lib.fcd_set_backend.argtypes = [ctypes.c_void_p, ctypes.c_int32]
         lib.fcd_set_backend.restype = None
 
+        if hasattr(lib, "fcd_set_st_signed_discovery"):
+            lib.fcd_set_st_signed_discovery.argtypes = [ctypes.c_void_p, ctypes.c_int32]
+            lib.fcd_set_st_signed_discovery.restype = ctypes.c_int32
+
         if hasattr(lib, "fcd_set_signed_transport_reuse"):
             lib.fcd_set_signed_transport_reuse.argtypes = [ctypes.c_void_p, ctypes.c_int32]
             lib.fcd_set_signed_transport_reuse.restype = ctypes.c_int32
@@ -197,8 +201,13 @@ class CollisionDetector:
         meshlet_high_recall: bool = False,
         bvh_high_recall: bool = False,
         signed_transport_reuse: bool = False,
+        st_discovery: Literal["hash", "signed-transport"] = "hash",
     ):
         b_id = BACKEND_MAP[backend.lower()]
+        if st_discovery not in ("hash", "signed-transport"):
+            raise ValueError("st_discovery must be hash or signed-transport")
+        if st_discovery == "signed-transport" and b_id != BACKEND_MAP["st-knn"]:
+            raise ValueError("Signed Transport discovery requires backend='st-knn'")
         if signed_transport_reuse and b_id != BACKEND_MAP["signed-transport"]:
             raise ValueError("signed_transport_reuse requires a Signed Transport backend")
         self._cpu = _cpu_backend(backend)
@@ -233,6 +242,12 @@ class CollisionDetector:
                 "or a NaN / infinite rest position)."
             )
         self._handle = handle
+        if st_discovery == "signed-transport":
+            try:
+                self.set_st_discovery(st_discovery)
+            except Exception:
+                self.close()
+                raise
         if signed_transport_reuse:
             self.set_signed_transport_reuse(True)
         if bvh_high_recall:
@@ -270,6 +285,15 @@ class CollisionDetector:
     def _check_provider(self, backend_id: int) -> None:
         if backend_id == BACKEND_MAP["signed-transport"] and not hasattr(self._lib, "fcd_set_signed_transport_reuse"):
             raise RuntimeError("The loaded FastCollision library does not provide Signed Transport")
+
+    def set_st_discovery(self, mode: Literal["hash", "signed-transport"]) -> None:
+        """Switch spatial proposals on a Metal st-knn detector, preserving its cache."""
+        if mode not in ("hash", "signed-transport"):
+            raise ValueError("st_discovery must be hash or signed-transport")
+        if not hasattr(self._lib, "fcd_set_st_signed_discovery"):
+            raise RuntimeError("Changing STNC discovery requires a Metal library with fcd_set_st_signed_discovery")
+        if self._lib.fcd_set_st_signed_discovery(self._handle, int(mode == "signed-transport")) != 0:
+            raise RuntimeError("Cannot change STNC discovery on this detector")
 
     def set_signed_transport_reuse(self, enabled: bool) -> None:
         """Reproject previous labels on every new pose. Disabling discards all history."""

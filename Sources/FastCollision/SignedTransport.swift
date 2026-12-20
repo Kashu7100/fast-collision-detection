@@ -36,17 +36,19 @@ private final class SignedPrograms {
     private static let cache = NSCache<NSString, SignedPrograms>()
     let deposit, combine, query: MTLComputePipelineState
 
-    static func load(_ device: MTLDevice, direct: Bool, filter: CollisionBodyFilter) throws -> SignedPrograms {
-        let key = "\(ObjectIdentifier(device))-\(direct)-\(filter.rawValue)" as NSString
+    let schedule: MTLComputePipelineState?
+
+    static func load(_ device: MTLDevice, direct: Bool, filter: CollisionBodyFilter, discovery: Bool) throws -> SignedPrograms {
+        let key = "\(ObjectIdentifier(device))-\(direct)-\(filter.rawValue)-\(discovery)" as NSString
         lock.lock()
         defer { lock.unlock() }
         if let cached = cache.object(forKey: key) { return cached }
-        let result = try SignedPrograms(device, direct: direct, filter: filter)
+        let result = try SignedPrograms(device, direct: direct, filter: filter, discovery: discovery)
         cache.setObject(result, forKey: key)
         return result
     }
 
-    private init(_ device: MTLDevice, direct: Bool, filter: CollisionBodyFilter) throws {
+    private init(_ device: MTLDevice, direct: Bool, filter: CollisionBodyFilter, discovery: Bool) throws {
         func resource(_ name: String, _ ext: String) throws -> String {
             guard let url = Bundle.module.url(forResource: name, withExtension: ext) else {
                 throw SignedTransportError.missingShader
@@ -58,6 +60,7 @@ private final class SignedPrograms {
             commonSrc: resource("fcd_gpu_common", "h"))
         let options = MTLCompileOptions()
         options.preprocessorMacros = ["DIRECT_RING": NSNumber(value: direct),
+                                      "SIGNED_DISCOVERY": NSNumber(value: discovery),
                                       "SIGNED_BODY": NSNumber(value: filter.rawValue)]
         let library = try device.makeLibrary(source: source, options: options)
         func pipeline(_ name: String) throws -> MTLComputePipelineState {
@@ -66,7 +69,8 @@ private final class SignedPrograms {
         }
         deposit = try pipeline("signedDeposit")
         combine = try pipeline("signedCombine")
-        query = try pipeline("signedQuery")
+        query = try pipeline(discovery ? "signedSeeds" : "signedQuery")
+        schedule = discovery ? try pipeline("signedSchedule") : nil
         guard min(deposit.maxTotalThreadsPerThreadgroup, combine.maxTotalThreadsPerThreadgroup) >= 32 else {
             throw SignedTransportError.unsupportedDispatch
         }
@@ -81,6 +85,7 @@ final class SignedTransportWorkspace {
     private let items, geometry, fine, bands, outer, order, directory, blocks: MTLBuffer
     private let bodies: MTLBuffer?
     private let emptyHistory: MTLBuffer
+    private let discoveryGrids: MTLBuffer?
     private var previous: MTLBuffer?
     private var hasPrevious = false
     var reuseEnabled: Bool { previous != nil }
@@ -107,7 +112,7 @@ final class SignedTransportWorkspace {
     // dispatch publishes a new register for every owner without reading it.
     func reset() { hasPrevious = false }
 
-    init(device: MTLDevice, mesh: CollisionMesh, bodyIds: [UInt32]?, bodyFilter: CollisionBodyFilter) throws {
+    init(device: MTLDevice, mesh: CollisionMesh, bodyIds: [UInt32]?, bodyFilter: CollisionBodyFilter, discovery: Bool = false) throws {
         let topology = try SignedTopology(mesh)
         defer { withExtendedLifetime(topology) {} }
         let view = topology.view
@@ -120,7 +125,7 @@ final class SignedTransportWorkspace {
         params = SignedParams(nv: UInt32(nv), nt: UInt32(nt), ne: UInt32(ne),
                               leafT: UInt32(lt), leafE: UInt32(le), bandsT: UInt32(bt), bandsE: UInt32(be),
                               outerT: UInt32(ot), outerE: UInt32(oe), preserve: 0, capacityT: 0, capacityE: 0, radius: 0, reuse: 0)
-        programs = try SignedPrograms.load(device, direct: direct, filter: bodyFilter)
+        programs = try SignedPrograms.load(device, direct: direct, filter: bodyFilter, discovery: discovery)
         func reserve(_ bytes: Int) throws -> MTLBuffer {
             // Bind a valid placeholder even for an explicitly empty edge list.
             guard bytes <= device.maxBufferLength,
@@ -136,6 +141,7 @@ final class SignedTransportWorkspace {
             return buffer
         }
         emptyHistory = try reserve(16)
+        discoveryGrids = discovery ? try reserve(4 * 16) : nil
         order = try copy(view.vertices, nv)
         items = try reserve(16 * (nt + ne))
         if nt != 0 { items.contents().copyMemory(from: view.triangles!, byteCount: 16 * nt) }
@@ -171,30 +177,77 @@ final class SignedTransportWorkspace {
         p.capacityE = UInt32(clamping: min(maxEePairs, eePair0.length / 4, eePair1.length / 4))
         p.radius = queryRadius
         p.reuse = previous == nil ? 0 : (hasPrevious ? 2 : 1)
+        encode(encoder: enc, positions: positions, counters: counters, params: p,
+               outputs: [vtPairV, vtPairF, eePair0, eePair1], indirect: nil)
+        hasPrevious = previous != nil
+    }
+
+    /// Seed the four hint slots of each STNC owner. A nil motion slot means
+    /// unconditional discovery. Otherwise skip all four grids on a quiet step.
+    func encodeDiscovery(encoder enc: MTLComputeCommandEncoder, positions: MTLBuffer,
+                         queryRadius: Float, counters: MTLBuffer, motionFlags: MTLBuffer,
+                         motionSlot: Int?, vtHints: MTLBuffer, eeHints: MTLBuffer,
+                         reference: MTLBuffer, inverse: MTLBuffer) {
+        var p = params
+        p.preserve = 1
+        p.radius = queryRadius
+        var indirect: MTLBuffer?
+        if let motionSlot {
+            let grids = discoveryGrids!
+            var slot = UInt32(motionSlot)
+            var sizes = SIMD4<UInt32>(p.leafT + p.leafE, p.bandsT + p.bandsE,
+                                      p.outerT + p.outerE, (p.nv + p.ne + 31) / 32)
+            enc.setComputePipelineState(programs.schedule!)
+            enc.setBuffer(motionFlags, offset: 0, index: 0)
+            enc.setBytes(&slot, length: 4, index: 1)
+            enc.setBytes(&sizes, length: 16, index: 2)
+            enc.setBuffer(grids, offset: 0, index: 3)
+            enc.dispatchThreads(MTLSize(width: 1, height: 1, depth: 1),
+                                threadsPerThreadgroup: MTLSize(width: 1, height: 1, depth: 1))
+            enc.memoryBarrier(scope: .buffers)
+            indirect = grids
+        }
+        encode(encoder: enc, positions: positions, counters: counters, params: p,
+               outputs: [vtHints, eeHints, reference, inverse], indirect: indirect)
+    }
+
+    private func encode(encoder enc: MTLComputeCommandEncoder, positions: MTLBuffer,
+                        counters: MTLBuffer, params: SignedParams, outputs: [MTLBuffer],
+                        indirect: MTLBuffer?) {
+        var p = params
         enc.setBytes(&p, length: MemoryLayout<SignedParams>.stride, index: 0)
-        let buffers = [positions, items, geometry, fine, counters, bands, order, directory, blocks,
-                       vtPairV, vtPairF, eePair0, eePair1, outer]
+        let buffers = [positions, items, geometry, fine, counters, bands, order, directory, blocks]
+            + outputs + [outer]
         for (i, b) in buffers.enumerated() { enc.setBuffer(b, offset: 0, index: i + 1) }
         if let bodies { enc.setBuffer(bodies, offset: 0, index: 15) }
-        func dispatch(_ program: MTLComputePipelineState, _ groups: Int) {
+        func dispatch(_ program: MTLComputePipelineState, _ groups: Int, _ slot: Int) {
             enc.setComputePipelineState(program)
-            enc.dispatchThreadgroups(MTLSize(width: groups, height: 1, depth: 1),
-                                     threadsPerThreadgroup: MTLSize(width: 32, height: 1, depth: 1))
+            let threads = MTLSize(width: 32, height: 1, depth: 1)
+            if let indirect {
+                enc.dispatchThreadgroups(indirectBuffer: indirect, indirectBufferOffset: slot * 16,
+                                         threadsPerThreadgroup: threads)
+            } else {
+                enc.dispatchThreadgroups(MTLSize(width: groups, height: 1, depth: 1),
+                                         threadsPerThreadgroup: threads)
+            }
             enc.memoryBarrier(scope: .buffers)
         }
-        dispatch(programs.deposit, max(1, Int(p.leafT + p.leafE)))
+        dispatch(programs.deposit, max(1, Int(p.leafT + p.leafE)), 0)
         var level: UInt32 = 0
         enc.setBytes(&level, length: 4, index: 16)
-        if p.bandsT + p.bandsE > 0 { dispatch(programs.combine, Int(p.bandsT + p.bandsE)) }
+        if p.bandsT + p.bandsE > 0 { dispatch(programs.combine, Int(p.bandsT + p.bandsE), 1) }
         level = 1
         enc.setBytes(&level, length: 4, index: 16)
-        if p.outerT + p.outerE > 0 { dispatch(programs.combine, Int(p.outerT + p.outerE)) }
+        if p.outerT + p.outerE > 0 { dispatch(programs.combine, Int(p.outerT + p.outerE), 2) }
+        if discoveryGrids != nil {
+            dispatch(programs.query, (Int(p.nv + p.ne) + 31) / 32, 3)
+            return
+        }
         let width = min(programs.query.maxTotalThreadsPerThreadgroup, programs.query.threadExecutionWidth * 4)
         enc.setBuffer(previous ?? emptyHistory, offset: 0, index: 17)
         enc.setComputePipelineState(programs.query)
         enc.dispatchThreads(MTLSize(width: Int(p.nv + p.ne), height: 1, depth: 1),
                             threadsPerThreadgroup: MTLSize(width: width, height: 1, depth: 1))
         enc.memoryBarrier(scope: .buffers)
-        hasPrevious = previous != nil
     }
 }

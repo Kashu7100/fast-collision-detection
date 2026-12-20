@@ -23,7 +23,7 @@ typedef struct FcdConfig {
     float query_radius;
     uint32_t max_vt_pairs;   // 0 = auto (vertex_count * K); query the result with fcd_get_pair_capacity
     uint32_t max_ee_pairs;   // 0 = auto (edge_count * K); K = 4, or min(16, 4 * bvh_stride) when bvh_stride > 1 (grid-hash stops at this cap)
-    uint32_t hash_stride;    // ST-kNN: rebuild hash every N steps (default 2; 1 = every step; 0 = hash-free)
+    uint32_t hash_stride;    // ST-kNN spatial discovery stride (default 2, 1 = every step, 0 = disabled)
     uint32_t bvh_stride;     // BVH8: refit+query every N steps (default 1 = exact every step; 2 = amortized, keeps 4*N nearest per query)
     uint32_t meshlet_high_recall; // Meshlet-kNN: 0 = fast default, 1 = high recall, 2 = CUDA opt-in direct EE spatial discovery
 } FcdConfig;
@@ -178,6 +178,12 @@ int32_t fcd_detect_directed_vt(
     uint32_t* out_vt_f,
     FcdDetectStats* out_stats
 );
+
+#if defined(__APPLE__) && !defined(FCD_CPU)
+// Metal ST_KNN only. Use Signed Transport for spatial proposals (1) or
+// restore hash discovery (0). Returns zero on success. Keeps the STNC cache.
+int32_t fcd_set_st_signed_discovery(FcdDetector* det, int32_t enabled);
+#endif
 
 #if defined(__APPLE__) || defined(FCD_CPU)
 // Retain four candidate IDs per query for Signed Transport (disabled by default).
