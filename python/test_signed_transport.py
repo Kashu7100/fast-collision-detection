@@ -3,17 +3,19 @@
 import os
 import unittest
 import warnings
+from unittest.mock import patch
 
 import numpy as np
 
-from fast_collision import CollisionDetector, _find_library
+import fast_collision as fc
+from fast_collision import CollisionDetector, _find_cpu_library
 
 
 class SignedTransportTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         try:
-            _find_library(cpu=True)
+            _find_cpu_library()
         except FileNotFoundError as error:
             raise unittest.SkipTest(str(error)) from error
 
@@ -21,6 +23,17 @@ class SignedTransportTests(unittest.TestCase):
         self.pos = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0],
                              [0.1, 0.1, 0.001], [0.5, 0, 0.001], [0.5, 1, 0.001]], dtype=np.float32)
         self.faces = np.array([[0, 1, 2], [3, 4, 5]], dtype=np.uint32)
+
+    def test_benchmark_library_override(self):
+        # K sweeps override only the Metal/CUDA path with a zero-argument callable.
+        def missing_benchmark_build():
+            raise FileNotFoundError("benchmark build")
+
+        with patch.object(fc, "_find_library", missing_benchmark_build), \
+                patch.object(fc, "_LIB", None), patch.object(fc, "_CPU_LIB", None):
+            with self.assertRaisesRegex(FileNotFoundError, "benchmark build"):
+                fc._get_lib()
+            self.assertIsNotNone(fc._get_lib(cpu=True))
 
     def test_original_ids_and_motion(self):
         det = CollisionDetector(self.pos, self.faces, backend="signed-transport")

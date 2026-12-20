@@ -48,18 +48,19 @@ BACKEND_MAP = {
 }
 
 
-def _find_library(cpu: bool = False) -> Path:
-    if cpu:
-        root = Path(__file__).resolve().parent.parent / ".build" / "cpu"
-        name = {"darwin": "libFastCollisionCPU.dylib", "win32": "FastCollisionCPU.dll"}.get(
-            sys.platform, "libFastCollisionCPU.so"
-        )
-        for directory in (root, root / "Release", root / "Debug"):
-            if (directory / name).is_file():
-                return directory / name
-        raise FileNotFoundError("Build Signed Transport with cmake -S cpu -B .build/cpu "
-                                "and cmake --build .build/cpu --config Release")
+def _find_cpu_library() -> Path:
+    root = Path(__file__).resolve().parent.parent / ".build" / "cpu"
+    name = {"darwin": "libFastCollisionCPU.dylib", "win32": "FastCollisionCPU.dll"}.get(
+        sys.platform, "libFastCollisionCPU.so"
+    )
+    for directory in (root, root / "Release", root / "Debug"):
+        if (directory / name).is_file():
+            return directory / name
+    raise FileNotFoundError("Build Signed Transport with cmake -S cpu -B .build/cpu "
+                            "and cmake --build .build/cpu --config Release")
 
+
+def _find_library() -> Path:
     if "FCD_WARP_BUILD" in os.environ:
         return Path(os.environ["FCD_WARP_BUILD"]).resolve() / "libFastCollisionCUDA.so"
     root = Path(__file__).resolve().parent.parent
@@ -101,7 +102,7 @@ def _get_lib(cpu: bool = False) -> ctypes.CDLL:
     global _LIB, _CPU_LIB
     lib = _CPU_LIB if cpu else _LIB
     if lib is None:
-        lib_path = _find_library(cpu)
+        lib_path = _find_cpu_library() if cpu else _find_library()
         if sys.platform == "win32" and hasattr(os, "add_dll_directory"):
             _DLL_DIRS.append(os.add_dll_directory(str(lib_path.parent)))
             cuda_path = None if cpu else os.environ.get("CUDA_PATH")
